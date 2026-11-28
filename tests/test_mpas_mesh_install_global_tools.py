@@ -57,7 +57,7 @@ async def test_real_installs(mesh_test_directory, launch_mesh_agent, config_file
     }
     for name, marker in markers.items():
         assert COMMIT.fullmatch(marker.read_text().strip()), name
-    assert markers["jigsaw"].parent.name == "3777fe7f00815295a94065cdcaca27bcb3c2106e"
+    assert markers["jigsaw"].parent.name == "da5fdf41f842278152db4b3c1955ce21f3e3c66f"
     assert markers["sphtri_subdiv"].read_text().strip() == (
         "4967f0fbb278584c11b3057c3eb4396d199f030b"
     )

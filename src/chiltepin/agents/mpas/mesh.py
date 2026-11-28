@@ -50,9 +50,10 @@ _VERSION_RE = re.compile(r"[0-9][0-9a-zA-Z._-]*")
 _REF_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/-]*")
 # What the tools that make global meshes are installed from, unless the agent is
 # given others. JIGSAW and sphtri_subdiv have no release to name, so they are the
-# commits that were tested. mkgrid is from the branch of the fork that has the
-# fixes it needs, until that is tagged.
-_JIGSAW_COMMIT = "3777fe7f00815295a94065cdcaca27bcb3c2106e"
+# commits that were tested. JIGSAW's is from GSL's fork, which stores its marks in
+# signed char so that it works where plain char is unsigned, as on ARM. mkgrid is
+# from the branch of the fork that has the fixes it needs, until that is tagged.
+_JIGSAW_COMMIT = "da5fdf41f842278152db4b3c1955ce21f3e3c66f"
 _MKGRID_REF = "feature/nesting"
 _MESH_TOOLS_COMMIT = "4967f0fbb278584c11b3057c3eb4396d199f030b"
 # Names of the downloaded global mesh files, which a mesh name must not reuse
@@ -173,8 +174,8 @@ class _MeshBehavior:
             Nominatim service when a prompt names a place Natural Earth lacks,
             such as a city. Without it, such places are not looked up.
         jigsaw_version : str, optional
-            Branch, tag or full commit of JIGSAW (``dengwirda/jigsaw``) to install,
-            by default the commit tested, ``3777fe7f00815295a94065cdcaca27bcb3c2106e``.
+            Branch, tag or full commit of JIGSAW (``NOAA-GSL/jigsaw``) to install,
+            by default the commit tested, ``da5fdf41f842278152db4b3c1955ce21f3e3c66f``.
         mkgrid_version : str, optional
             Branch, tag or full commit of the ``mpas_jigsaw`` fork
             (``christopherwharrop-noaa/mpas_jigsaw``) that ``mkgrid`` is built
@@ -256,7 +257,7 @@ class _MeshBehavior:
         # the repository, which tests may point elsewhere.
         self.jigsaw_version = jigsaw_version
         self.jigsaw_built = False
-        self.jigsaw_url = "https://github.com/dengwirda/jigsaw.git"
+        self.jigsaw_url = "https://github.com/NOAA-GSL/jigsaw.git"
         self.mkgrid_version = mkgrid_version
         self.mkgrid_built = False
         self.mkgrid_url = "https://github.com/christopherwharrop-noaa/mpas_jigsaw.git"

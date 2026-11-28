@@ -93,10 +93,13 @@ Pass these arguments to ``manager.launch(MeshAgent, ...)``:
    leading ``v``, such as ``2.2``. Defaults to ``2.2``. Anything else raises
    ``ValueError``.
 
-``kwargs={"jigsaw_version": "3777fe7f00815295a94065cdcaca27bcb3c2106e"}``
+``kwargs={"jigsaw_version": "da5fdf41f842278152db4b3c1955ce21f3e3c66f"}``
    Optional agent argument. The JIGSAW revision to install, a branch, a tag or
-   a commit given in full, from ``github.com/dengwirda/jigsaw``. JIGSAW has no
-   recent release to name, so this defaults to the commit that was tested.
+   a commit given in full, from ``github.com/NOAA-GSL/jigsaw``, GSL's fork of
+   ``github.com/dengwirda/jigsaw``. The fork stores JIGSAW's marks in
+   ``signed char``, without which JIGSAW runs until it is killed where plain
+   ``char`` is unsigned, as on ARM. JIGSAW has no recent release to name, so
+   this defaults to the fork's commit that was tested.
    Anything that is not a plain branch, tag or commit name raises
    ``ValueError``.
 ``kwargs={"mkgrid_version": "feature/nesting"}``

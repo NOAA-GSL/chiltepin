@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     still cuts only a downloaded mesh
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
-    `install_global_mesh_tools`, each recording the commit it was built from
+    `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes
+    from GSL's fork, `NOAA-GSL/jigsaw`, which stores its marks in `signed char` so that it
+    works on ARM, where plain `char` is unsigned
   - Checks a mesh with `check_mesh_quality`: errors for connectivity, Voronoi and area
     inconsistencies and the 12 pentagons a closed mesh needs, and warnings for red flags in
     cell shapes and size changes, which the user weighs. It writes `<name>.quality.json`

@@ -122,10 +122,10 @@ def mock_tasks(monkeypatch, behavior, tool, download=None, build=None):
 
 
 def test_defaults(behavior):
-    assert behavior.jigsaw_version == "3777fe7f00815295a94065cdcaca27bcb3c2106e"
+    assert behavior.jigsaw_version == "da5fdf41f842278152db4b3c1955ce21f3e3c66f"
     assert behavior.mkgrid_version == "feature/nesting"
     assert behavior.mesh_tools_version == "4967f0fbb278584c11b3057c3eb4396d199f030b"
-    assert behavior.jigsaw_url == "https://github.com/dengwirda/jigsaw.git"
+    assert behavior.jigsaw_url == "https://github.com/NOAA-GSL/jigsaw.git"
     assert behavior.mesh_tools_url == "https://github.com/mgduda/mesh_tools.git"
     assert behavior.mkgrid_url.endswith("/christopherwharrop-noaa/mpas_jigsaw.git")
     assert not (
@@ -517,7 +517,7 @@ def test_the_download_scripts_name_the_repositories(scratch):
     assert (
         f"build='{behavior.work_dir}/jigsaw/.build/{behavior.jigsaw_version}'" in jigsaw
     )
-    assert "remote add origin https://github.com/dengwirda/jigsaw.git" in jigsaw
+    assert "remote add origin https://github.com/NOAA-GSL/jigsaw.git" in jigsaw
     assert f"fetch -q --depth 1 origin {behavior.jigsaw_version}" in jigsaw
     mkgrid = _MeshBehavior._download_mkgrid.func(behavior)
     assert f"{behavior.work_dir}/mkgrid/.build/feature%2Fnesting" in mkgrid
