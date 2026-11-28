@@ -53,7 +53,7 @@ _REF_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/-]*")
 # commits that were tested. JIGSAW's is from GSL's fork, which stores its marks in
 # signed char so that it works where plain char is unsigned, as on ARM. mkgrid is
 # from the branch of the fork that has the fixes it needs, until that is tagged.
-_JIGSAW_COMMIT = "da5fdf41f842278152db4b3c1955ce21f3e3c66f"
+_JIGSAW_COMMIT = "ce6a88a33f518490c9f429fa5fa7df2874645f32"
 _MKGRID_REF = "feature/nesting"
 _MESH_TOOLS_COMMIT = "4967f0fbb278584c11b3057c3eb4396d199f030b"
 # Names of the downloaded global mesh files, which a mesh name must not reuse
@@ -175,7 +175,7 @@ class _MeshBehavior:
             such as a city. Without it, such places are not looked up.
         jigsaw_version : str, optional
             Branch, tag or full commit of JIGSAW (``NOAA-GSL/jigsaw``) to install,
-            by default the commit tested, ``da5fdf41f842278152db4b3c1955ce21f3e3c66f``.
+            by default the commit tested, ``ce6a88a33f518490c9f429fa5fa7df2874645f32``.
         mkgrid_version : str, optional
             Branch, tag or full commit of the ``mpas_jigsaw`` fork
             (``christopherwharrop-noaa/mpas_jigsaw``) that ``mkgrid`` is built

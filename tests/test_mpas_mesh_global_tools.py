@@ -122,7 +122,7 @@ def mock_tasks(monkeypatch, behavior, tool, download=None, build=None):
 
 
 def test_defaults(behavior):
-    assert behavior.jigsaw_version == "da5fdf41f842278152db4b3c1955ce21f3e3c66f"
+    assert behavior.jigsaw_version == "ce6a88a33f518490c9f429fa5fa7df2874645f32"
     assert behavior.mkgrid_version == "feature/nesting"
     assert behavior.mesh_tools_version == "4967f0fbb278584c11b3057c3eb4396d199f030b"
     assert behavior.jigsaw_url == "https://github.com/NOAA-GSL/jigsaw.git"

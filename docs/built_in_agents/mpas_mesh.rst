@@ -93,7 +93,7 @@ Pass these arguments to ``manager.launch(MeshAgent, ...)``:
    leading ``v``, such as ``2.2``. Defaults to ``2.2``. Anything else raises
    ``ValueError``.
 
-``kwargs={"jigsaw_version": "da5fdf41f842278152db4b3c1955ce21f3e3c66f"}``
+``kwargs={"jigsaw_version": "ce6a88a33f518490c9f429fa5fa7df2874645f32"}``
    Optional agent argument. The JIGSAW revision to install, a branch, a tag or
    a commit given in full, from ``github.com/NOAA-GSL/jigsaw``, GSL's fork of
    ``github.com/dengwirda/jigsaw``. The fork stores JIGSAW's marks in
