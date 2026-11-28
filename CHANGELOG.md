@@ -24,9 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with MPAS-Limited-Area's `create_region`
   - Draws an image of a mesh with `plot_mesh`, or with `"plot": True` in a request, where a
     plot that fails does not fail the request
+  - Makes global meshes at any resolution from 0.91km to 5120km, with `generate_mesh`, as Duda's
+    "Generating meshes for MPAS-Atmosphere" describes: `sphtri_subdiv` divides an icosahedron,
+    JIGSAW meshes the sphere from its points, and `mkgrid`, run on an `mpi` resource, makes the
+    MPAS mesh, which has 12 pentagons and otherwise hexagons, and a quality warning says if
+    it does not. The 16 UCAR resolutions are still downloaded. A made
+    mesh's result has `generated`, how it was made, and `quality`, its quality report, and a
+    mesh with errors in its report is not kept. A prompt can ask for one too. `create_region`
+    still cuts only a downloaded mesh
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
-    `install_global_mesh_tools`, each recording the commit it was built from
+    `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes
+    from GSL's fork, `NOAA-GSL/jigsaw`, which stores its marks in `signed char` so that it
+    works on ARM, where plain `char` is unsigned
   - Checks a mesh with `check_mesh_quality`: errors for connectivity, Voronoi and area
     inconsistencies and the 12 pentagons a closed mesh needs, and warnings for red flags in
     cell shapes and size changes, which the user weighs. It writes `<name>.quality.json`

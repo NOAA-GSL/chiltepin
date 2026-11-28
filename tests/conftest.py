@@ -40,6 +40,47 @@ def mesh_test_directory(config_file, request):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def agent_logs(logs, limit=4000):
+    """Return the end of each log the agent's programs wrote, as one text.
+
+    Each log is cut to its last ``limit`` characters. Empty logs are left out. The
+    logs of the programs a request ran, named ``<program>.<id>.*``, come before
+    the logs of the installs, which are named ``<tool>_<stage>.*``.
+    """
+    if not logs.is_dir():
+        return ""
+    parts = []
+    files = sorted(
+        logs.iterdir(), key=lambda log: ("_" in log.name.split(".")[0], log.name)
+    )
+    for log in files:
+        if not log.is_file() or log.stat().st_size == 0:
+            continue
+        text = log.read_text(errors="replace")
+        parts.append(f"===== {log} ({log.stat().st_size} bytes) =====\n{text[-limit:]}")
+    return "\n".join(parts)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Add the agent's program logs to the report of a real mesh test that fails.
+
+    CI keeps only what a job prints, and the logs of the programs the agent runs,
+    such as JIGSAW's, are in the test's directory, which is lost when the job ends.
+    They are shown with the failure, right under the error, as "agent program
+    logs", ahead of the captured logs.
+    """
+    outcome = yield
+    report = outcome.get_result()
+    directory = getattr(item, "funcargs", {}).get("mesh_test_directory")
+    if report.failed and directory is not None:
+        text = agent_logs(Path(directory) / "work" / "logs")
+        if text:
+            # First, above the captured Parsl logs, which can be long enough for
+            # a viewer of the job's log to cut what follows them
+            report.sections.insert(0, ("agent program logs", text))
+
+
 @pytest.fixture(scope="module")
 def launch_mesh_agent(config_file, mesh_test_directory):
     """Return a function that launches a MeshAgent on the platform's resources.
@@ -49,8 +90,9 @@ def launch_mesh_agent(config_file, mesh_test_directory):
     its ``tag``, and all launches in a module share ``work`` in
     ``mesh_test_directory``, so a later one finds what an earlier one installed.
     ``service_environment`` adds commands to the ``service`` resource's
-    environment, such as reading a model's credentials. Extra keyword arguments
-    are passed to the agent, such as tool versions.
+    environment, such as reading a model's credentials. ``with_mpi`` adds the
+    platform's ``mpi`` resource, which global meshes need. Extra keyword
+    arguments are passed to the agent, such as tool versions.
     """
     import chiltepin.configure
     from chiltepin import AgentRuntime, Workflow
@@ -59,11 +101,13 @@ def launch_mesh_agent(config_file, mesh_test_directory):
     directory = mesh_test_directory
 
     @asynccontextmanager
-    async def launch(tag, service_environment=(), **agent_kwargs):
+    async def launch(tag, service_environment=(), with_mpi=False, **agent_kwargs):
         platform = chiltepin.configure.parse_file(config_file)
         src = Path(__file__).parent.parent.resolve() / "src"
         agent_config = {}
-        for name in ("service", "compute"):
+        # The mpi resource is only for tests that run MPI programs, since it
+        # starts a block of nodes
+        for name in ("service", "compute", *(("mpi",) if with_mpi else ())):
             resource = dict(platform[name])
             resource["environment"] = list(resource.get("environment", [])) + [
                 f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
