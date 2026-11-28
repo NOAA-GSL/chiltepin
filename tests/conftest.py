@@ -43,12 +43,17 @@ def mesh_test_directory(config_file, request):
 def agent_logs(logs, limit=4000):
     """Return the end of each log the agent's programs wrote, as one text.
 
-    Each log is cut to its last ``limit`` characters. Empty logs are left out.
+    Each log is cut to its last ``limit`` characters. Empty logs are left out. The
+    logs of the programs a request ran, named ``<program>.<id>.*``, come before
+    the logs of the installs, which are named ``<tool>_<stage>.*``.
     """
     if not logs.is_dir():
         return ""
     parts = []
-    for log in sorted(logs.iterdir()):
+    files = sorted(
+        logs.iterdir(), key=lambda log: ("_" in log.name.split(".")[0], log.name)
+    )
+    for log in files:
         if not log.is_file() or log.stat().st_size == 0:
             continue
         text = log.read_text(errors="replace")
@@ -62,7 +67,8 @@ def pytest_runtest_makereport(item, call):
 
     CI keeps only what a job prints, and the logs of the programs the agent runs,
     such as JIGSAW's, are in the test's directory, which is lost when the job ends.
-    They are shown with the failure, under the error, as "agent program logs".
+    They are shown with the failure, right under the error, as "agent program
+    logs", ahead of the captured logs.
     """
     outcome = yield
     report = outcome.get_result()
@@ -70,7 +76,9 @@ def pytest_runtest_makereport(item, call):
     if report.failed and directory is not None:
         text = agent_logs(Path(directory) / "work" / "logs")
         if text:
-            report.sections.append(("agent program logs", text))
+            # First, above the captured Parsl logs, which can be long enough for
+            # a viewer of the job's log to cut what follows them
+            report.sections.insert(0, ("agent program logs", text))
 
 
 @pytest.fixture(scope="module")
