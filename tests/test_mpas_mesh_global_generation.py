@@ -989,12 +989,18 @@ async def test_named_meshes_of_one_resolution_share_the_made_mesh(
     meshes = str(tmp_path / "meshes")
     first = await behavior.generate_mesh({**CONFIG, "name": "a"}, meshes)
     runs = len(pipeline.calls)
-    second = await behavior.generate_mesh({"resolution": "7.30km", "name": "b"}, meshes)
+    second = await behavior.generate_mesh(
+        {"resolution": "7.301km", "name": "b"}, meshes
+    )
     # Made once, and linked by both
     assert len(pipeline.calls) == runs
     assert "reused" not in second
     assert Path(first["static"]).resolve() == Path(second["static"]).resolve()
-    assert second["generated"] == first["generated"]
+    # Each says what it asked for
+    assert second["generated"] == {
+        **first["generated"],
+        "requested_resolution_km": 7.301,
+    }
     assert second["quality"] == first["quality"]
 
 

@@ -277,10 +277,13 @@ Actions
    ``.x1.<cells>.<key>.new-<id>`` directory beside it and renamed into place
    once complete, so requests of one agent that need it at the same time wait
    for one to make it, and a request that finds it made by another agent first
-   uses that one. A request that fails leaves nothing there. Something in its
-   place that is not a finished made mesh raises ``RuntimeError`` naming it, to
-   be removed so the mesh is made again. Removing or replacing a named mesh
-   leaves the made mesh alone.
+   uses that one. A request that fails leaves nothing there, but an agent that
+   is killed while it makes one can leave a ``.x1.<cells>.<key>.new-<id>``
+   directory, which nothing removes. Something in its place that is not a
+   finished made mesh raises ``RuntimeError`` naming it, to be removed so the
+   mesh is made again. Removing or replacing a named mesh leaves the made mesh
+   alone. A named mesh's ``generated`` has its own ``requested_resolution_km``,
+   and a cut's ``source`` has that of the request that made the global mesh.
 
    With ``regional``, a regional mesh is generated. ``regional`` must be a
    dictionary with exactly one key, ``project_hexes`` or ``create_region``,

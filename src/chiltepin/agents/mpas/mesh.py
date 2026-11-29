@@ -3879,7 +3879,14 @@ class _MeshBehavior:
                 else:
                     # At a resolution UCAR does not have, made with JIGSAW
                     paths = await self._made_global_mesh(resolution, mesh_data_dir)
-                    generated = paths["generated"]
+                    # The made mesh is shared, so its record has the resolution
+                    # of the request that made it, and this one has its own
+                    generated = {
+                        **paths["generated"],
+                        "requested_resolution_km": self._parse_resolution_km(
+                            resolution
+                        ),
+                    }
                     result["generated"] = generated
                     if "quality" in paths:
                         result["quality"] = paths["quality"]
