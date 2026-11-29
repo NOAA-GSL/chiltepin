@@ -6,6 +6,7 @@ requests, the files that are left, the record and every failure are tested
 without them. The real integration test makes a mesh with the tools.
 """
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -161,12 +162,30 @@ def pipeline(monkeypatch, behavior):
 
 CONFIG = {"resolution": "7.3km"}
 PARTS = 1052
+CELLS = 10 * PARTS**2 + 2
+NAME = f"x1.{CELLS}"
+
+
+def made_entry(behavior, meshes):
+    """Return the directory of the made 7.3km mesh in a mesh_data_dir."""
+    entry, name = behavior._made_entry("7.3km", Path(meshes))
+    assert name == NAME
+    return entry
+
+
+def leftovers(meshes):
+    """Return what is in the made directory that is not a finished mesh."""
+    made = Path(meshes) / "made"
+    if not made.is_dir():
+        return []
+    return sorted(path.name for path in made.iterdir() if path.name.startswith("."))
 
 
 async def test_a_mesh_is_made_with_the_tools(behavior, pipeline, tmp_path):
     meshes = tmp_path / "meshes"
     result = await behavior.generate_mesh(CONFIG, str(meshes))
     mesh_dir = meshes / "mesh_7.3km"
+    entry = made_entry(behavior, meshes)
     spacing = 7680 / PARTS
     assert pipeline.steps() == [
         "sphtri_subdiv",
@@ -177,11 +196,15 @@ async def test_a_mesh_is_made_with_the_tools(behavior, pipeline, tmp_path):
     ]
     # The icosahedron is cut into one part fewer than the mesh has
     sphtri = pipeline.calls[0]
-    assert sphtri[1:3] == (str(mesh_dir), PARTS - 1)
+    # It is made in a new directory beside where the made mesh goes
+    build = Path(sphtri[1])
+    assert build.parent == entry.parent == meshes / "made"
+    assert build.name.startswith(f".{entry.name}.new-")
+    assert sphtri[2] == PARTS - 1
     assert sphtri[3]["executor"] == ["compute"]
-    assert pipeline.calls[1][1] == str(mesh_dir)
+    assert pipeline.calls[1][1] == str(build)
     assert pipeline.calls[2][1:] == (
-        str(mesh_dir),
+        str(build),
         7.3,
         PARTS,
         spacing,
@@ -196,12 +219,16 @@ async def test_a_mesh_is_made_with_the_tools(behavior, pipeline, tmp_path):
         "num_ranks": 4,
         "ranks_per_node": 4,
     }
-    assert pipeline.calls[4][1:] == (str(mesh_dir / "mesh_7.3km.static.nc"), spacing)
+    assert pipeline.calls[4][1:] == (str(build / f"{NAME}.static.nc"), spacing)
+    # The named mesh links to the made mesh, as to a downloaded one
     assert result["static"] == str(mesh_dir / "mesh_7.3km.static.nc")
     assert result["graph"] == str(mesh_dir / "mesh_7.3km.graph.info")
+    assert Path(result["static"]).resolve() == entry / f"{NAME}.static.nc"
+    assert Path(result["graph"]).resolve() == entry / f"{NAME}.graph.info"
+    # The report is the made mesh's, where it is now
     assert result["quality"] == {
         **REPORT,
-        "report_file": str(mesh_dir / "mesh_7.3km.quality.json"),
+        "report_file": str(entry / f"{NAME}.quality.json"),
     }
     assert result["generated"] == {
         "requested_resolution_km": 7.3,
@@ -214,24 +241,34 @@ async def test_a_mesh_is_made_with_the_tools(behavior, pipeline, tmp_path):
     assert "reused" not in result
 
 
-async def test_the_directory_keeps_only_what_the_mesh_needs(
+async def test_the_directories_keep_only_what_the_meshes_need(
     behavior, pipeline, tmp_path
 ):
-    await behavior.generate_mesh(CONFIG, str(tmp_path / "meshes"))
-    mesh_dir = tmp_path / "meshes" / "mesh_7.3km"
+    meshes = tmp_path / "meshes"
+    await behavior.generate_mesh(CONFIG, str(meshes))
+    mesh_dir = meshes / "mesh_7.3km"
     assert sorted(path.name for path in mesh_dir.iterdir()) == [
+        "mesh_7.3km.graph.info",
+        "mesh_7.3km.mesh.json",
+        "mesh_7.3km.static.nc",
+    ]
+    assert (mesh_dir / "mesh_7.3km.static.nc").is_symlink()
+    assert (mesh_dir / "mesh_7.3km.graph.info").is_symlink()
+    entry = made_entry(behavior, meshes)
+    assert sorted(path.name for path in (meshes / "made").iterdir()) == [entry.name]
+    assert sorted(path.name for path in entry.iterdir()) == [
         "GEOM.msh",
         "ICOS.msh",
         "MESH.jig",
-        "mesh_7.3km.graph.info",
-        "mesh_7.3km.mesh.json",
-        "mesh_7.3km.quality.json",
-        "mesh_7.3km.static.nc",
+        f"{NAME}.graph.info",
+        f"{NAME}.mesh.json",
+        f"{NAME}.quality.json",
+        f"{NAME}.static.nc",
     ]
     # The sphere and the icosahedron are those the install keeps
-    assert (mesh_dir / "ICOS.msh").read_text() == "mkgrid share/ICOS.msh\n"
-    assert (mesh_dir / "GEOM.msh").read_text() == "mkgrid share/GEOM.msh\n"
-    assert (mesh_dir / "MESH.jig").read_text() == global_mesh.jig_text()
+    assert (entry / "ICOS.msh").read_text() == "mkgrid share/ICOS.msh\n"
+    assert (entry / "GEOM.msh").read_text() == "mkgrid share/GEOM.msh\n"
+    assert (entry / "MESH.jig").read_text() == global_mesh.jig_text()
 
 
 async def test_the_size_file_and_configuration_are_written_before_the_programs(
@@ -265,6 +302,14 @@ async def test_the_record_holds_how_the_mesh_was_made(behavior, pipeline, tmp_pa
         "mesh_tools_version": behavior.mesh_tools_version,
     }
     assert record["generated"]["tools"] == COMMITS
+    # The made mesh's own record has its identity and how it was made
+    entry = made_entry(behavior, tmp_path / "meshes")
+    made = json.loads((entry / f"{NAME}.mesh.json").read_text())
+    assert made == {
+        "mesh": behavior._made_identity("7.3km"),
+        "partitions": {},
+        "generated": record["generated"],
+    }
 
 
 async def test_a_named_mesh(behavior, pipeline, tmp_path):
@@ -346,6 +391,7 @@ async def test_a_failed_program_fails_the_request_and_frees_the_name(
         await behavior.generate_mesh(CONFIG, str(meshes))
     assert f"{program}." in str(info.value) and ".stderr" in str(info.value)
     assert not (meshes / "mesh_7.3km").exists()
+    assert not made_entry(behavior, meshes).exists() and leftovers(meshes) == []
     # The same request works once the program does
     pipeline.fail.clear()
     result = await behavior.generate_mesh(CONFIG, str(meshes))
@@ -368,6 +414,7 @@ async def test_a_program_that_writes_nothing_is_an_error(
     with pytest.raises(RuntimeError, match=f"did not write {missing}"):
         await behavior.generate_mesh(CONFIG, str(tmp_path / "meshes"))
     assert not (tmp_path / "meshes" / "mesh_7.3km").exists()
+    assert leftovers(tmp_path / "meshes") == []
 
 
 async def test_inputs_that_cannot_be_prepared_are_an_error(
@@ -402,6 +449,8 @@ async def test_a_mesh_with_errors_in_its_report_is_not_kept(
     ):
         await behavior.generate_mesh(CONFIG, str(tmp_path / "meshes"))
     assert not (tmp_path / "meshes" / "mesh_7.3km").exists()
+    assert not made_entry(behavior, tmp_path / "meshes").exists()
+    assert leftovers(tmp_path / "meshes") == []
 
 
 async def test_a_mesh_with_warnings_is_kept(behavior, pipeline, tmp_path):
@@ -458,30 +507,13 @@ async def test_a_finished_mesh_is_reused(behavior, pipeline, tmp_path):
     assert second["quality"] == first["quality"]
 
 
-async def test_a_reused_replaced_mesh_names_where_its_report_is_now(
-    behavior, pipeline, tmp_path
-):
-    meshes = str(tmp_path / "meshes")
-    await behavior.generate_mesh(CONFIG, meshes)
-    await behavior.generate_mesh(CONFIG, meshes, overwrite=True)
-    again = await behavior.generate_mesh(CONFIG, meshes)
-    report_file = again["quality"]["report_file"]
-    # The stored report was written before the new mesh's directory was renamed
-    stored = json.loads(Path(report_file).read_text())
-    assert ".new-" in stored["report_file"]
-    assert report_file == str(
-        tmp_path / "meshes" / "mesh_7.3km" / "mesh_7.3km.quality.json"
-    )
-    assert Path(report_file).is_file()
-
-
 async def test_a_reused_mesh_has_no_report_if_there_is_none(
     behavior, pipeline, tmp_path
 ):
     meshes = str(tmp_path / "meshes")
     await behavior.generate_mesh(CONFIG, meshes)
+    report = made_entry(behavior, meshes) / f"{NAME}.quality.json"
     for text in (None, "not json", "[1]"):
-        report = tmp_path / "meshes" / "mesh_7.3km" / "mesh_7.3km.quality.json"
         report.unlink(missing_ok=True)
         if text is not None:
             report.write_text(text)
@@ -549,24 +581,21 @@ async def test_partitions_are_added_to_a_reused_mesh_and_keep_how_it_was_made(
     assert record["partitions"] == {"4": behavior.metis_version}
 
 
-async def test_a_mesh_can_be_replaced(behavior, pipeline, tmp_path):
+async def test_a_replaced_mesh_links_the_made_mesh_again(behavior, pipeline, tmp_path):
+    """The made mesh is shared, so replacing a named mesh does not make it again."""
     meshes = str(tmp_path / "meshes")
     first = await behavior.generate_mesh(CONFIG, meshes)
     runs = pipeline.steps().count("jigsaw")
     result = await behavior.generate_mesh(CONFIG, meshes, overwrite=True)
-    assert pipeline.steps().count("jigsaw") == runs + 1
+    assert pipeline.steps().count("jigsaw") == runs
     assert Path(result["static"]).is_file() and "reused" not in result
-    # How it was made and its report come back, with the report's path in the
-    # directory the mesh was moved to, not the one it was made in
+    assert result["static"] == first["static"]
     assert result["generated"] == first["generated"]
-    assert result["quality"]["passed"]
-    assert result["quality"]["report_file"] == str(
-        Path(result["static"]).with_name("mesh_7.3km.quality.json")
-    )
-    assert ".new-" not in result["quality"]["report_file"]
+    assert result["quality"] == first["quality"]
+    assert leftovers(meshes) == []
 
 
-async def test_a_replaced_mesh_whose_report_could_not_be_written(
+async def test_a_mesh_whose_report_could_not_be_written(
     behavior, pipeline, tmp_path, monkeypatch
 ):
     async def quality(path, resolution_km=None):
@@ -574,9 +603,10 @@ async def test_a_replaced_mesh_whose_report_could_not_be_written(
 
     monkeypatch.setattr(behavior, "check_mesh_quality", quality)
     meshes = str(tmp_path / "meshes")
-    await behavior.generate_mesh(CONFIG, meshes)
-    result = await behavior.generate_mesh(CONFIG, meshes, overwrite=True)
-    assert result["quality"]["report_file"] is None
+    result = await behavior.generate_mesh(CONFIG, meshes)
+    # The report the check returned, which is not on disk to be read again
+    assert result["quality"] == {**REPORT, "report_file": None}
+    assert "quality" not in await behavior.generate_mesh(CONFIG, meshes)
 
 
 # Requests
@@ -617,19 +647,6 @@ def test_the_limits_of_the_tools_are_in_the_message(behavior):
     behavior._validate_mesh_config({"resolution": f"{7680 / 8460.4}km"})
 
 
-def test_create_region_still_cuts_only_a_downloaded_mesh(behavior):
-    config = {
-        "resolution": "7.3km",
-        "regional": {
-            "create_region": {
-                "circle": {"center_lat": 39, "center_lon": -105, "radius_km": 400}
-            }
-        },
-    }
-    with pytest.raises(ValueError, match="not supported. Available"):
-        behavior._validate_mesh_config(config)
-
-
 def test_project_hexes_is_unchanged(behavior):
     behavior._validate_mesh_config(
         {
@@ -646,12 +663,19 @@ def test_project_hexes_is_unchanged(behavior):
     )
 
 
-def test_which_requests_are_made_and_which_downloaded(behavior):
-    assert behavior._is_generated_global({"resolution": "7.3km"})
-    assert not behavior._is_generated_global({"resolution": "10km"})
-    assert not behavior._is_generated_global({})  # 120km by default
-    assert not behavior._is_generated_global(
+def test_which_requests_use_a_made_mesh_and_which_a_downloaded_one(behavior):
+    assert behavior._uses_made_mesh({"resolution": "7.3km"})
+    assert not behavior._uses_made_mesh({"resolution": "10km"})
+    assert not behavior._uses_made_mesh({})  # 120km by default
+    assert not behavior._uses_made_mesh(
         {"resolution": "7.3km", "regional": {"project_hexes": {}}}
+    )
+    # A cut is cut from the global mesh of its resolution
+    assert behavior._uses_made_mesh(
+        {"resolution": "7.3km", "regional": {"create_region": {}}}
+    )
+    assert not behavior._uses_made_mesh(
+        {"resolution": "10km", "regional": {"create_region": {}}}
     )
 
 
@@ -841,7 +865,7 @@ async def test_the_cells_are_the_ones_the_division_gives(behavior, pipeline, tmp
 async def test_a_ucar_resolution_is_downloaded_however_it_is_written(
     behavior, pipeline, tmp_path, monkeypatch, written
 ):
-    assert not behavior._is_generated_global({"resolution": written})
+    assert not behavior._uses_made_mesh({"resolution": written})
     behavior._validate_mesh_config({"resolution": written})
     download = AsyncMock(return_value={"static": "/s", "graph": "/g"})
     monkeypatch.setattr(behavior, "download_global_mesh", download)
@@ -926,3 +950,324 @@ async def test_a_project_hexes_mesh_keeps_its_resolution_as_written(
     # The name and the record are as they were before meshes could be made
     assert (tmp_path / "meshes" / "mesh_15.0km").is_dir()
     assert made.await_args.args[2] == "15.0km"
+
+
+# The made meshes are shared
+
+
+CIRCLE = {"center_lat": 39.0, "center_lon": -105.0, "radius_km": 400.0}
+
+
+def cut_config(resolution="7.3km", name="cut", circle=CIRCLE):
+    return {
+        "resolution": resolution,
+        "name": name,
+        "regional": {"create_region": {"circle": dict(circle)}},
+    }
+
+
+@pytest.fixture
+def cutter(monkeypatch, behavior):
+    """A create_region that writes the cut and records the parent it saw."""
+    parents = []
+
+    def run(mesh_dir, **kwargs):
+        directory = Path(mesh_dir)
+        parents.append((directory / "parent.static.nc").resolve())
+        for name in ("region.static.nc", "region.graph.info"):
+            (directory / name).write_text(f"cut {name}")
+        return done_future()
+
+    monkeypatch.setattr(behavior, "install_limited_area", AsyncMock())
+    monkeypatch.setattr(behavior, "_run_create_region", Mock(side_effect=run))
+    return parents
+
+
+async def test_named_meshes_of_one_resolution_share_the_made_mesh(
+    behavior, pipeline, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    first = await behavior.generate_mesh({**CONFIG, "name": "a"}, meshes)
+    runs = len(pipeline.calls)
+    second = await behavior.generate_mesh(
+        {"resolution": "7.301km", "name": "b"}, meshes
+    )
+    # Made once, and linked by both
+    assert len(pipeline.calls) == runs
+    assert "reused" not in second
+    assert Path(first["static"]).resolve() == Path(second["static"]).resolve()
+    # Each says what it asked for
+    assert second["generated"] == {
+        **first["generated"],
+        "requested_resolution_km": 7.301,
+    }
+    assert second["quality"] == first["quality"]
+
+
+async def test_a_named_mesh_removed_leaves_the_made_mesh(behavior, pipeline, tmp_path):
+    meshes = tmp_path / "meshes"
+    result = await behavior.generate_mesh(CONFIG, str(meshes))
+    shutil.rmtree(meshes / "mesh_7.3km")
+    assert not Path(result["static"]).exists()
+    assert (made_entry(behavior, meshes) / f"{NAME}.static.nc").is_file()
+    runs = len(pipeline.calls)
+    await behavior.generate_mesh(CONFIG, str(meshes))
+    assert len(pipeline.calls) == runs
+
+
+async def test_concurrent_requests_make_the_mesh_once(
+    behavior, pipeline, cutter, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    results = await asyncio.gather(
+        behavior.generate_mesh({**CONFIG, "name": "a"}, meshes),
+        behavior.generate_mesh({**CONFIG, "name": "b"}, meshes),
+        behavior.generate_mesh(cut_config(), meshes),
+    )
+    assert pipeline.steps().count("jigsaw") == 1
+    assert [result.get("reused") for result in results] == [None, None, None]
+    # One of them made it, and the others found it
+    sources = [Path(r["static"]).resolve() for r in results[:2]]
+    assert sources == [Path(results[2]["source"]["static"])] * 2
+
+
+async def test_tools_of_other_versions_make_their_own_mesh(
+    behavior, pipeline, tmp_path, monkeypatch
+):
+    meshes = tmp_path / "meshes"
+    await behavior.generate_mesh({**CONFIG, "name": "a"}, str(meshes))
+    other = _MeshBehavior(str(tmp_path / "work"), jigsaw_version="v1.0")
+    mark_tools_installed(other)
+    monkeypatch.setattr(other, "install_global_mesh_tools", AsyncMock())
+    Pipeline(monkeypatch, other)
+    await other.generate_mesh({**CONFIG, "name": "b"}, str(meshes))
+    entries = sorted(path.name for path in (meshes / "made").iterdir())
+    assert len(entries) == 2 and all(e.startswith(f"{NAME}.") for e in entries)
+    assert made_entry(behavior, meshes) != made_entry(other, meshes)
+
+
+async def test_something_in_the_place_of_the_made_mesh_is_an_error(
+    behavior, pipeline, tmp_path
+):
+    meshes = tmp_path / "meshes"
+    entry = made_entry(behavior, meshes)
+    entry.mkdir(parents=True)
+    (entry / "partial").write_text("x")
+    with pytest.raises(RuntimeError, match="exists but is not a finished global mesh"):
+        await behavior.generate_mesh(CONFIG, str(meshes))
+    assert pipeline.calls == [] and not (meshes / "mesh_7.3km").exists()
+
+
+@pytest.mark.parametrize("damage", ["record", "identity", "static", "graph"])
+async def test_a_damaged_made_mesh_is_not_used(behavior, pipeline, tmp_path, damage):
+    meshes = tmp_path / "meshes"
+    await behavior.generate_mesh({**CONFIG, "name": "a"}, str(meshes))
+    entry = made_entry(behavior, meshes)
+    record = entry / f"{NAME}.mesh.json"
+    if damage == "record":
+        record.write_text("not json")
+    elif damage == "identity":
+        made = json.loads(record.read_text())
+        made["mesh"]["division"] = 1
+        record.write_text(json.dumps(made))
+    else:
+        suffix = "static.nc" if damage == "static" else "graph.info"
+        (entry / f"{NAME}.{suffix}").unlink()
+    with pytest.raises(RuntimeError, match="is not a finished global mesh"):
+        await behavior.generate_mesh({**CONFIG, "name": "b"}, str(meshes))
+
+
+async def test_a_mesh_another_agent_puts_in_place_first_is_used(
+    behavior, pipeline, tmp_path, monkeypatch
+):
+    meshes = tmp_path / "meshes"
+    await behavior.generate_mesh({**CONFIG, "name": "a"}, str(meshes))
+    entry = made_entry(behavior, meshes)
+    theirs = tmp_path / "theirs"
+    entry.rename(theirs)
+    original = pipeline.report
+
+    async def quality(path, resolution_km=None):
+        # While this one is being made, the other agent's is put in place
+        theirs.rename(entry)
+        report_file = _MeshBehavior._quality_path(Path(path))
+        report_file.write_text(json.dumps(original))
+        return dict(original)
+
+    monkeypatch.setattr(behavior, "check_mesh_quality", quality)
+    result = await behavior.generate_mesh({**CONFIG, "name": "b"}, str(meshes))
+    assert Path(result["static"]).resolve() == entry / f"{NAME}.static.nc"
+    assert leftovers(meshes) == []
+
+
+async def test_a_failed_rename_into_place_is_an_error(
+    behavior, pipeline, tmp_path, monkeypatch
+):
+    meshes = tmp_path / "meshes"
+    entry = made_entry(behavior, meshes)
+
+    async def quality(path, resolution_km=None):
+        # Something that is not a mesh takes the place while it is made
+        entry.mkdir()
+        (entry / "partial").write_text("x")
+        return dict(REPORT)
+
+    monkeypatch.setattr(behavior, "check_mesh_quality", quality)
+    with pytest.raises(OSError):
+        await behavior.generate_mesh(CONFIG, str(meshes))
+    assert leftovers(meshes) == [] and not (meshes / "mesh_7.3km").exists()
+
+
+def test_made_is_not_a_mesh_name(behavior):
+    with pytest.raises(ValueError, match="directory of the made global meshes"):
+        behavior._validate_mesh_config({**CONFIG, "name": "made"})
+
+
+# Cuts from a made mesh
+
+
+async def test_a_cut_is_cut_from_the_made_mesh(behavior, pipeline, cutter, tmp_path):
+    meshes = tmp_path / "meshes"
+    result = await behavior.generate_mesh(cut_config(), str(meshes))
+    entry = made_entry(behavior, meshes)
+    assert pipeline.steps() == [
+        "sphtri_subdiv",
+        "jigsaw",
+        "prepare",
+        "mkgrid",
+        "quality",
+    ]
+    assert cutter == [entry / f"{NAME}.static.nc"]
+    mesh_dir = meshes / "cut"
+    assert result["static"] == str(mesh_dir / "cut.static.nc")
+    assert result["graph"] == str(mesh_dir / "cut.graph.info")
+    source = result["source"]
+    assert source["static"] == str(entry / f"{NAME}.static.nc")
+    assert source["graph"] == str(entry / f"{NAME}.graph.info")
+    assert source["cells"] == CELLS
+    assert source["generated"]["division"] == PARTS
+    # A pointer to the report of the mesh it was cut from
+    assert source["quality"]["report_file"] == str(entry / f"{NAME}.quality.json")
+    assert source["reused"] is False
+    # A cut has no report of its own
+    assert "quality" not in result and "generated" not in result
+    record = json.loads((mesh_dir / "cut.mesh.json").read_text())
+    assert record["mesh"]["division"] == PARTS
+    assert record["source"] == {
+        key: source[key] for key in ("static", "graph", "cells", "generated")
+    }
+
+
+async def test_cuts_and_a_global_mesh_share_one_made_mesh(
+    behavior, pipeline, cutter, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    await behavior.generate_mesh(cut_config(name="one"), meshes)
+    runs = len(pipeline.calls)
+    other = {**CIRCLE, "radius_km": 800.0}
+    second = await behavior.generate_mesh(cut_config(name="two", circle=other), meshes)
+    whole = await behavior.generate_mesh(CONFIG, meshes)
+    assert len(pipeline.calls) == runs
+    assert second["source"]["reused"] is True
+    assert Path(whole["static"]).resolve() == Path(second["source"]["static"])
+    assert len(cutter) == 2 and cutter[0] == cutter[1]
+
+
+async def test_a_reused_cut_points_to_its_source(behavior, pipeline, cutter, tmp_path):
+    meshes = str(tmp_path / "meshes")
+    first = await behavior.generate_mesh(cut_config(), meshes)
+    again = await behavior.generate_mesh(cut_config(resolution="7.30km"), meshes)
+    assert again["reused"] is True and len(cutter) == 1
+    assert again["source"] == {**first["source"], "reused": True}
+    # Without its report, the source is still named
+    Path(first["source"]["quality"]["report_file"]).unlink()
+    again = await behavior.generate_mesh(cut_config(), meshes)
+    assert "quality" not in again["source"]
+    assert again["source"]["static"] == first["source"]["static"]
+
+
+@pytest.mark.parametrize("source", ["not a dict", {"graph": "/g"}, {"static": 3}])
+async def test_a_record_with_a_source_no_request_writes(
+    behavior, pipeline, cutter, tmp_path, source
+):
+    meshes = tmp_path / "meshes"
+    await behavior.generate_mesh(cut_config(), str(meshes))
+    path = meshes / "cut" / "cut.mesh.json"
+    record = json.loads(path.read_text())
+    record["source"] = source
+    path.write_text(json.dumps(record))
+    again = await behavior.generate_mesh(cut_config(), str(meshes))
+    assert again["reused"] is True and "source" not in again
+
+
+async def test_partitions_added_to_a_reused_cut_keep_its_source(
+    behavior, pipeline, cutter, tmp_path, monkeypatch
+):
+    meshes = tmp_path / "meshes"
+    first = await behavior.generate_mesh(cut_config(), str(meshes))
+
+    async def partition(graph, ranks):
+        for rank in ranks:
+            Path(f"{graph}.part.{rank}").write_text("p")
+        return {rank: f"{graph}.part.{rank}" for rank in ranks}
+
+    monkeypatch.setattr(behavior, "partition_mesh", partition)
+    again = await behavior.generate_mesh({**cut_config(), "init_ranks": 4}, str(meshes))
+    assert again["source"]["static"] == first["source"]["static"]
+    record = json.loads((meshes / "cut" / "cut.mesh.json").read_text())
+    assert record["source"]["generated"] == first["source"]["generated"]
+
+
+async def test_a_replaced_cut_keeps_its_source(behavior, pipeline, cutter, tmp_path):
+    meshes = str(tmp_path / "meshes")
+    first = await behavior.generate_mesh(cut_config(), meshes)
+    other = {**CIRCLE, "radius_km": 800.0}
+    result = await behavior.generate_mesh(
+        cut_config(circle=other), meshes, overwrite=True
+    )
+    assert result["source"] == {**first["source"], "reused": True}
+    assert len(cutter) == 2 and pipeline.steps().count("jigsaw") == 1
+
+
+async def test_a_cut_of_another_division_is_not_reused(
+    behavior, pipeline, cutter, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    await behavior.generate_mesh(cut_config(), meshes)
+    with pytest.raises(FileExistsError, match=f"it has {PARTS} divisions, not 1038"):
+        await behavior.generate_mesh(cut_config(resolution="7.4km"), meshes)
+
+
+async def test_a_failed_cut_keeps_the_made_mesh(behavior, pipeline, cutter, tmp_path):
+    meshes = tmp_path / "meshes"
+    behavior._run_create_region.side_effect = lambda mesh_dir, **kw: done_future(
+        error=BashExitFailure("create_region", 1)
+    )
+    with pytest.raises(RuntimeError, match="create_region failed"):
+        await behavior.generate_mesh(cut_config(), str(meshes))
+    assert not (meshes / "cut").exists()
+    # The made mesh is whole, so the next cut uses it
+    assert (made_entry(behavior, meshes) / f"{NAME}.static.nc").is_file()
+
+
+@pytest.mark.parametrize("missing", ["service", "compute", "mpi"])
+async def test_a_cut_from_a_made_mesh_needs_its_resources(
+    monkeypatch, behavior, pipeline, cutter, tmp_path, missing
+):
+    resources = {"service", "compute", "mpi", "_parsl_internal"} - {missing}
+    define_resources(monkeypatch, *resources)
+    with pytest.raises(RuntimeError, match=f"'{missing}'"):
+        await behavior.generate_mesh(cut_config(), str(tmp_path / "meshes"))
+    assert pipeline.calls == [] and not (tmp_path / "meshes").exists()
+
+
+def test_the_identity_of_a_cut_from_a_made_mesh(behavior):
+    identity = behavior._mesh_identity(cut_config())
+    assert identity == {
+        "resolution": "7.3km",
+        "regional": cut_config()["regional"],
+        "limited_area_version": behavior.limited_area_version,
+        **behavior._made_identity("7.3km"),
+    }
+    # A cut from a downloaded mesh's is what it was before
+    assert "division" not in behavior._mesh_identity(cut_config(resolution="10km"))

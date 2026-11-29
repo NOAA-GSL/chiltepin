@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Makes rectangular regional meshes at any resolution with MPAS-Tools' `project_hexes`,
     optionally rotated with `grid_rotate`
   - Cuts circle, ellipse, polygon and latitude-channel regional meshes from a global mesh
-    with MPAS-Limited-Area's `create_region`
+    with MPAS-Limited-Area's `create_region`, at any resolution a global mesh can be made at,
+    from the downloaded or made global mesh of that resolution. The result's `source` names
+    that mesh and, for a made one, points to its quality report
   - Draws an image of a mesh with `plot_mesh`, or with `"plot": True` in a request, where a
     plot that fails does not fail the request
   - Makes global meshes at any resolution from 0.91km to 5120km, with `generate_mesh`, as Duda's
@@ -30,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     MPAS mesh, which has 12 pentagons and otherwise hexagons, and a quality warning says if
     it does not. The 16 UCAR resolutions are still downloaded. A made
     mesh's result has `generated`, how it was made, and `quality`, its quality report, and a
-    mesh with errors in its report is not kept. A prompt can ask for one too. `create_region`
-    still cuts only a downloaded mesh
+    mesh with errors in its report is not kept. A prompt can ask for one too. A made mesh is
+    kept once in `mesh_data_dir/made`, which global meshes and cuts at its resolution share
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
     `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes
@@ -43,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Makes the mesh a prompt such as "a 15 km mesh of Japan" describes, when a request has a
     `prompt` and the `model` that reads it. An LLM reads the prompt, the places are looked up
     in Natural Earth, and in Nominatim with the agent's `nominatim_contact`, and the region is
-    fitted to a shape. `mesh_config_from_prompt` reads a prompt without making the mesh
+    fitted to a shape. `mesh_config_from_prompt` reads a prompt without making the mesh. The
+    mesh is a `project_hexes` rectangle unless the prompt names `create_region` or a shape only
+    it cuts, and a region `project_hexes` cannot make is cut instead, with `fallback` in the
+    result saying why, unless the prompt names `project_hexes`
   - Builds each tool once in `work_dir`, at the versions `metis_version`,
     `mpas_tools_version` and `limited_area_version` choose, and checks each request before
     installing or downloading anything

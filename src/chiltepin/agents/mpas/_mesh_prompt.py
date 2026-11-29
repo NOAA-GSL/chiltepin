@@ -264,15 +264,13 @@ class MeshPromptResponse(BaseModel):
         return not self.region_names and self.shape != "channel"
 
 
-def system_prompt(resolutions: Sequence[str]) -> str:
-    """Return the instructions the model gets, with the global resolutions."""
+def system_prompt() -> str:
+    """Return the instructions the model gets."""
     return (
         "You turn a request for an MPAS weather model mesh into the fields of the "
         "MeshPromptResponse tool. Answer only by calling that tool.\n"
-        "A global mesh can have any resolution the user asks for. A rectangular "
-        "regional mesh can too. A circle, ellipse, polygon or channel is cut from "
-        "a global mesh that is already made, so it can have only one of these "
-        f"resolutions: {', '.join(resolutions)}.\n"
+        "A global or regional mesh of any shape can have any resolution the user "
+        "asks for.\n"
         "- resolution: the resolution the user asks for, such as '15km'. If they "
         "give none, use '60km'.\n"
         "- name: a short name for the mesh, made of letters, digits and "
@@ -328,7 +326,6 @@ def redact(text: str) -> str:
 def ask(
     prompt: str,
     model: str,
-    resolutions: Sequence[str],
     timeout: float = 120,
     reasoning_effort: Optional[str] = None,
     correction: Optional[Tuple[MeshPromptResponse, str]] = None,
@@ -369,7 +366,7 @@ def ask(
 
     client = instructor.from_litellm(completion)
     messages = [
-        {"role": "system", "content": system_prompt(resolutions)},
+        {"role": "system", "content": system_prompt()},
         {"role": "user", "content": prompt},
     ]
     if correction is not None:
@@ -409,8 +406,8 @@ def ask(
 # Shapes create_region cuts, which project_hexes cannot make
 CUT_SHAPES = ("circle", "ellipse", "polygon", "channel")
 
-# What a regional mesh is made as when the model's choice cannot be made, in
-# order: a project_hexes rectangle, then create_region shapes, the last a
+# What a regional mesh is made as when what the prompt asks for cannot be made,
+# in order: a project_hexes rectangle, then create_region shapes, the last a
 # rectangle, for one asked for that project_hexes cannot draw
 FALLBACKS = (
     ("project_hexes", "rectangle"),
@@ -500,35 +497,28 @@ def shapes_named(prompt: str, places: Sequence[str] = ()) -> set:
 
 
 def method_choices(
-    answer: MeshPromptResponse,
-    downloadable: Sequence[str],
-    prompt: Optional[str] = None,
+    answer: MeshPromptResponse, prompt: Optional[str] = None
 ) -> List[Tuple[Optional[str], Optional[str]]]:
     """Return the methods and shapes to try to make a mesh with, in order.
 
-    A global mesh is made as ``(None, None)``, at any resolution: it is
-    downloaded if its resolution is one of ``downloadable``, and made with
-    JIGSAW if not. A circle, an ellipse, a polygon and a channel are cut from a
-    global mesh with ``create_region``, so their resolution must be one of
-    ``downloadable``. A
-    rectangle, or a region of no shape, is made with ``project_hexes`` unless
-    ``create_region`` is chosen, which cuts a polygon around it.
+    A global mesh is made as ``(None, None)``. A regional mesh is made as the
+    prompt asks: with the method it names, as the shape it names, or a shape
+    ``MADE_AS`` makes it as. A circle, an ellipse, a polygon and a channel are
+    cut with ``create_region``. A region of no method or shape is a
+    ``project_hexes`` rectangle. ``FALLBACKS`` come after, for a region the
+    first cannot be made as, so a region ``project_hexes`` cannot make is cut
+    with ``create_region``, unless the prompt asks for ``project_hexes``.
 
-    The model's choice comes first, and then ``FALLBACKS``, for when its
-    choice cannot be made: a cut at a resolution that cannot be downloaded,
-    or a shape the region does not fit. What the prompt asks for, the method
-    and shape it names, stays, so a fallback never changes it, except that a
-    polygon can be made as a rectangle, as ``MADE_AS`` has it. Without a
-    prompt, the answer's method and shape count as asked for.
+    The answer's method and shape count only if the prompt names them, so the
+    model's own guess never chooses one, except that a channel needs no word
+    for it. Without a prompt, the answer's method and shape count as asked for.
 
     Raises
     ------
     ValueError
-        If nothing can be made as asked for, such as a circle at a resolution
-        that cannot be downloaded. The message says what to ask for instead.
+        If nothing can be made as asked for, such as a circle made with
+        ``project_hexes``. The message says what to ask for instead.
     """
-    available = ", ".join(downloadable)
-    downloaded = answer.resolution in downloadable
     if prompt is None:
         asked_method, asked_shape = answer.method, answer.shape
     else:
@@ -555,15 +545,12 @@ def method_choices(
             )
         return [(None, None)]
 
-    method = answer.method or (
-        "create_region" if answer.shape in CUT_SHAPES else "project_hexes"
+    method = asked_method or (
+        "create_region" if asked_shape in CUT_SHAPES else "project_hexes"
     )
-    shape = answer.shape or ("rectangle" if method == "project_hexes" else "polygon")
+    shape = asked_shape or ("rectangle" if method == "project_hexes" else "polygon")
     choices = []
-    # A shape only create_region cuts is cut with it if the model chose
-    # project_hexes for it
-    cut = [("create_region", shape)] if shape in CUT_SHAPES else []
-    for candidate in [(method, shape), *cut, *FALLBACKS]:
+    for candidate in [(method, shape), *FALLBACKS]:
         candidate_method, candidate_shape = candidate
         if (
             candidate in choices
@@ -573,38 +560,37 @@ def method_choices(
                 asked_shape
                 and candidate_shape not in MADE_AS.get(asked_shape, (asked_shape,))
             )
-            or (candidate_method == "create_region" and not downloaded)
         ):
             continue
         choices.append(candidate)
-    if choices:
-        return choices
-    if asked_method == "project_hexes" and asked_shape in CUT_SHAPES:
+    if not choices:
+        # project_hexes, asked for, with a shape only create_region cuts
         raise ValueError(
             f"project_hexes makes only rectangles, not a {asked_shape}. Ask for a "
             "rectangle, or for create_region."
         )
-    raise ValueError(
-        f"create_region cuts a downloaded global mesh, which is available at "
-        f"{available}, not {answer.resolution}. Ask for one of those, or for "
-        "a rectangle made with project_hexes."
-    )
+    return choices
 
 
-def mesh_config(
+def mesh_request(
     answer: MeshPromptResponse,
-    downloadable: Sequence[str],
     data_dir,
     buffer_km: float,
     nominatim_contact: Optional[str] = None,
     cache_dir=None,
     prompt: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Return the mesh request an answer describes, as ``generate_mesh`` takes.
+) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+    """Return the mesh request an answer describes, and the fallback it took.
 
-    The places are looked up in ``data_dir``, and Nominatim with a contact,
-    and the region is fitted to the first of ``method_choices()`` for the
-    ``prompt`` it fits, with a margin of ``buffer_km``.
+    The request is as ``generate_mesh`` takes it. The places are looked up in
+    ``data_dir``, and Nominatim with a contact, and the region is fitted to
+    the first of ``method_choices()`` for the ``prompt`` it fits, with a
+    margin of ``buffer_km``.
+
+    The fallback is None unless the region was to be a ``project_hexes``
+    rectangle, which it does not fit, and is cut with ``create_region``
+    instead. Then it is ``{"from": "project_hexes rectangle", "to":
+    "create_region <shape>", "reason": why the rectangle does not fit}``.
 
     Raises
     ------
@@ -620,15 +606,15 @@ def mesh_config(
         regional_config,
     )
 
-    choices = method_choices(answer, downloadable, prompt)
+    choices = method_choices(answer, prompt)
     config: Dict[str, Any] = {"resolution": answer.resolution, "name": answer.name}
     ((method, shape), *_) = choices
     if method is None:
-        return config
+        return config, None
     if shape == "channel":
         block = {"upper_lat": answer.upper_lat, "lower_lat": answer.lower_lat}
         config["regional"] = {"create_region": {"channel": block}}
-        return config
+        return config, None
     region = lookup_region(
         answer.region_names,
         data_dir,
@@ -645,18 +631,25 @@ def mesh_config(
             config["regional"] = regional_config(
                 region, method, shape, resolution_km, buffer_km
             )
-            return config
         except (RegionTooLarge, RegionTooSmall) as e:
             errors.append(e)
-    raise _no_fit(errors, choices, answer.resolution, downloadable)
+            continue
+        fallback = None
+        if method == "create_region" and choices[0][0] == "project_hexes":
+            fallback = {
+                "from": " ".join(choices[0]),
+                "to": f"{method} {shape}",
+                "reason": getattr(errors[0], "reason", str(errors[0])),
+            }
+        return config, fallback
+    raise _no_fit(errors, choices)
 
 
-def _no_fit(errors, choices, resolution: str, downloadable: Sequence[str]):
+def _no_fit(errors, choices):
     """Return the error for a region that fits none of the ways it was tried.
 
     It gives each way's reason, the ways of one reason together, and of the
-    ways the reasons suggest, those not tried, with what makes them: a
-    resolution that can be downloaded, or a prompt asking for them.
+    ways the reasons suggest, those not tried, which a prompt can ask for.
     """
     from chiltepin.agents.mpas._region_shapes import ways_named
 
@@ -682,13 +675,7 @@ def _no_fit(errors, choices, resolution: str, downloadable: Sequence[str]):
             for tried, tried_shape in choices
         )
     ]
-    if untried and resolution in downloadable:
+    if untried:
         # The prompt asks for another way
         message += f" Ask for {ways_named(untried)} instead."
-    elif untried:
-        shapes = ways_named([way for way in untried if way[1]]) or "the region"
-        message += (
-            f" create_region can cut {shapes} from a global mesh at "
-            f"{', '.join(downloadable)}, not {resolution}."
-        )
     return type(errors[0])(message)

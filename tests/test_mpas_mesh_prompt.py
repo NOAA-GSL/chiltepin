@@ -15,8 +15,6 @@ from pydantic import ValidationError
 from chiltepin.agents.mpas import _mesh_prompt as prompt
 from chiltepin.agents.mpas._mesh_prompt import MeshPromptResponse
 
-RESOLUTIONS = ["480km", "120km", "60km", "15km"]
-
 
 def response(**fields):
     """Return a valid response, with some fields changed."""
@@ -212,12 +210,10 @@ def test_latitudes_without_a_channel_are_dropped():
     assert (answer.upper_lat, answer.lower_lat) == (None, None)
 
 
-def test_system_prompt_says_which_resolutions_each_mesh_can_have():
-    text = prompt.system_prompt(RESOLUTIONS)
-    assert "A global mesh can have any resolution the user asks for" in text
-    # Only cuts need one of the downloaded resolutions
-    cuts = text.split("A circle, ellipse, polygon or channel is cut from")[1]
-    assert "can have only one of these resolutions: 480km, 120km, 60km, 15km" in cuts
+def test_system_prompt_says_every_mesh_can_have_any_resolution():
+    text = prompt.system_prompt()
+    assert "A global or regional mesh of any shape can have any resolution" in text
+    assert "only one of these resolutions" not in text
     assert "MeshPromptResponse" in text
     assert "'Europe' does not include Russia" in text
     assert "'Georgia (country)'" in text
@@ -297,7 +293,7 @@ def test_ask(model):
     model.answers = [
         {"resolution": "15 km", "name": "Texas", "region_names": ["Texas"]}
     ]
-    answer = prompt.ask("A 15 km mesh over Texas", "bedrock/model", RESOLUTIONS, 30)
+    answer = prompt.ask("A 15 km mesh over Texas", "bedrock/model", timeout=30)
     # instructor keeps the raw response with the answer, so compare the fields
     assert answer.model_dump() == response(name="Texas").model_dump()
     (call,) = model.calls
@@ -308,7 +304,7 @@ def test_ask(model):
     assert call["drop_params"] is True
     assert call["tool_choice"]["function"]["name"] == "MeshPromptResponse"
     system, user = call["messages"]
-    assert system == {"role": "system", "content": prompt.system_prompt(RESOLUTIONS)}
+    assert system == {"role": "system", "content": prompt.system_prompt()}
     assert user == {"role": "user", "content": "A 15 km mesh over Texas"}
     assert litellm.suppress_debug_info is True
 
@@ -316,8 +312,8 @@ def test_ask(model):
 def test_reasoning_effort_is_passed_only_when_given(model):
     answer = {"resolution": "15km", "name": "texas", "region_names": ["Texas"]}
     model.answers = [answer, answer]
-    prompt.ask("Texas", "ollama_chat/qwen3:8b", RESOLUTIONS)
-    prompt.ask("Texas", "ollama_chat/qwen3:8b", RESOLUTIONS, reasoning_effort="none")
+    prompt.ask("Texas", "ollama_chat/qwen3:8b")
+    prompt.ask("Texas", "ollama_chat/qwen3:8b", reasoning_effort="none")
     assert "reasoning_effort" not in model.calls[0]
     assert model.calls[1]["reasoning_effort"] == "none"
 
@@ -326,9 +322,7 @@ def test_correction_tells_the_model_why(model):
     answer = {"resolution": "15km", "name": "florida", "region_names": ["Florida"]}
     model.answers = [answer]
     earlier = response(name="florida", region_names=["Florida"])
-    prompt.ask(
-        "Florida", "m", RESOLUTIONS, correction=(earlier, "Florida is ambiguous")
-    )
+    prompt.ask("Florida", "m", correction=(earlier, "Florida is ambiguous"))
     messages = model.calls[0]["messages"]
     assert messages[2] == {"role": "assistant", "content": earlier.model_dump_json()}
     assert messages[3]["role"] == "user"
@@ -342,7 +336,7 @@ def test_invalid_answer_is_sent_back(model):
         {"resolution": "fifteen", "name": "texas", "region_names": ["Texas"]},
         {"resolution": "15km", "name": "texas", "region_names": ["Texas"]},
     ]
-    answer = prompt.ask("Texas", "m", RESOLUTIONS)
+    answer = prompt.ask("Texas", "m")
     assert answer.model_dump() == response().model_dump()
     # The second request tells the model what was wrong
     retry = json.dumps(model.calls[1]["messages"])
@@ -353,7 +347,7 @@ def test_answers_that_stay_invalid(model):
     invalid = {"resolution": "fifteen", "name": "texas"}
     model.answers = [invalid] * (prompt.VALIDATION_RETRIES + 1)
     with pytest.raises(RuntimeError, match="The LLM request failed"):
-        prompt.ask("Texas", "m", RESOLUTIONS)
+        prompt.ask("Texas", "m")
 
 
 def test_content_filter_refusals_are_tried_again(model):
@@ -361,7 +355,7 @@ def test_content_filter_refusals_are_tried_again(model):
         "Blocked by the content filtering policy", "bedrock", "m"
     )
     model.answers = [refused, refused, {"resolution": "15km", "name": "texas"}]
-    assert prompt.ask("Texas", "m", RESOLUTIONS).name == "texas"
+    assert prompt.ask("Texas", "m").name == "texas"
     assert model.sleeps == [2, 4]
 
 
@@ -371,7 +365,7 @@ def test_content_filter_refusals_give_up(model):
     )
     model.answers = [refused] * prompt.FILTER_ATTEMPTS
     with pytest.raises(RuntimeError, match="content filtering policy"):
-        prompt.ask("Texas", "m", RESOLUTIONS)
+        prompt.ask("Texas", "m")
     assert len(model.calls) == prompt.FILTER_ATTEMPTS
 
 
@@ -383,7 +377,7 @@ def test_errors_hold_no_credentials(model, monkeypatch):
         )
     ]
     with pytest.raises(RuntimeError) as error:
-        prompt.ask("Texas", "m", RESOLUTIONS)
+        prompt.ask("Texas", "m")
     assert "bedrock-api-key-123456" not in str(error.value)
     assert "<redacted>" in str(error.value)
     # The original error, which can hold the request, is not kept
@@ -394,12 +388,15 @@ def test_errors_hold_no_credentials(model, monkeypatch):
 # Choosing the method
 
 
-DOWNLOADABLE = ["480km", "120km", "60km", "15km"]
 PH = ("project_hexes", "rectangle")
 POLYGON = ("create_region", "polygon")
 CIRCLE = ("create_region", "circle")
 ELLIPSE = ("create_region", "ellipse")
 CUT_RECTANGLE = ("create_region", "rectangle")
+CHANNEL = ("create_region", "channel")
+# A region of no method or shape: a project_hexes rectangle, then the
+# create_region shapes, for a region it cannot make
+DEFAULT = [PH, POLYGON, CIRCLE, ELLIPSE, CUT_RECTANGLE]
 
 
 @pytest.mark.parametrize(
@@ -409,27 +406,16 @@ CUT_RECTANGLE = ("create_region", "rectangle")
         ({"region_names": []}, [(None, None)]),
         ({"region_names": [], "resolution": "7km"}, [(None, None)]),
         ({"region_names": [], "resolution": "0.5km"}, [(None, None)]),
-        # A region of no shape is a project_hexes rectangle first, with the
-        # create_region shapes after
-        ({}, [PH, POLYGON, CIRCLE, ELLIPSE, CUT_RECTANGLE]),
-        # At a resolution that cannot be downloaded, only the rectangle
-        ({"resolution": "7km"}, [PH]),
-        # The model's choice comes first
-        ({"shape": "circle"}, [CIRCLE, PH, POLYGON, ELLIPSE, CUT_RECTANGLE]),
-        ({"method": "create_region"}, [POLYGON, PH, CIRCLE, ELLIPSE, CUT_RECTANGLE]),
-        (
-            {"method": "create_region", "shape": "rectangle"},
-            [CUT_RECTANGLE, PH, POLYGON, CIRCLE, ELLIPSE],
-        ),
-        (
-            {"shape": "channel", "upper_lat": 10, "lower_lat": -10},
-            [("create_region", "channel")],
-        ),
-        # A cut shape the model chose project_hexes for is cut
-        (
-            {"method": "project_hexes", "shape": "circle"},
-            [CIRCLE, PH, POLYGON, ELLIPSE, CUT_RECTANGLE],
-        ),
+        ({}, DEFAULT),
+        # At any resolution
+        ({"resolution": "7km"}, DEFAULT),
+        # The model's own method and shape do not count
+        ({"shape": "circle"}, DEFAULT),
+        ({"method": "create_region"}, DEFAULT),
+        ({"method": "create_region", "shape": "rectangle"}, DEFAULT),
+        ({"method": "project_hexes", "shape": "circle"}, DEFAULT),
+        # A channel needs no word for it
+        ({"shape": "channel", "upper_lat": 10, "lower_lat": -10}, [CHANNEL]),
         (
             {
                 "method": "project_hexes",
@@ -437,39 +423,36 @@ CUT_RECTANGLE = ("create_region", "rectangle")
                 "upper_lat": 10,
                 "lower_lat": -10,
             },
-            [("create_region", "channel")],
+            [CHANNEL],
         ),
     ],
 )
 def test_method_choices_of_what_the_model_chose(fields, choices):
     # The prompt names no shape or method, so the model chose them
     text = "a mesh over Texas"
-    assert prompt.method_choices(response(**fields), DOWNLOADABLE, text) == choices
+    assert prompt.method_choices(response(**fields), text) == choices
 
 
 @pytest.mark.parametrize(
     ("text", "fields", "choices"),
     [
-        # What the model chose on its own falls back to what can be made: a
-        # cut at a resolution that cannot be downloaded becomes a rectangle
-        (
-            "a 20 km mesh over Florida in Uruguay",
-            {"resolution": "20km", "method": "create_region"},
-            [PH],
-        ),
-        ("a 20 km mesh over Texas", {"resolution": "20km", "shape": "circle"}, [PH]),
-        (
-            "a 20 km mesh over Texas",
-            {"resolution": "20km", "method": "create_region", "shape": "ellipse"},
-            [PH],
-        ),
-        # What the prompt asks for stays
+        # What the prompt asks for stays, at any resolution
         (
             "a 15 km limited area mesh over Texas",
             {"method": "create_region"},
             [POLYGON, CIRCLE, ELLIPSE, CUT_RECTANGLE],
         ),
+        (
+            "a 7 km LAM over Texas",
+            {"resolution": "7km", "method": "create_region"},
+            [POLYGON, CIRCLE, ELLIPSE, CUT_RECTANGLE],
+        ),
         ("a 15 km circle mesh over Texas", {"shape": "circle"}, [CIRCLE]),
+        (
+            "a 7 km ellipse over Texas",
+            {"resolution": "7km", "shape": "ellipse"},
+            [ELLIPSE],
+        ),
         ("a 15 km hex projection mesh over Texas", {"method": "project_hexes"}, [PH]),
         ("a 15 km rectangle over Texas", {"shape": "rectangle"}, [PH, CUT_RECTANGLE]),
         # A polygon can be made as a rectangle, which is one
@@ -481,7 +464,7 @@ def test_method_choices_of_what_the_model_chose(fields, choices):
         (
             "a 7 km polygonal mesh of Japan",
             {"resolution": "7km", "shape": "polygon"},
-            [PH],
+            [POLYGON, PH, CUT_RECTANGLE],
         ),
         (
             "a 7 km polygon made with project_hexes",
@@ -492,6 +475,12 @@ def test_method_choices_of_what_the_model_chose(fields, choices):
             "a 15 km limited area polygon of Japan",
             {"shape": "polygon", "method": "create_region"},
             [POLYGON, CUT_RECTANGLE],
+        ),
+        # What the prompt names counts, and the model's other guess does not
+        (
+            "a 15 km circle over Texas",
+            {"shape": "circle", "method": "project_hexes"},
+            [CIRCLE],
         ),
         # A method or shape the model added to a global mesh is no matter
         (
@@ -504,7 +493,7 @@ def test_method_choices_of_what_the_model_chose(fields, choices):
             },
             [(None, None)],
         ),
-        # A channel needs no word for it, as for the tropics
+        # A channel needs no word for it, as for the tropics, at any resolution
         (
             "a 30 km mesh of the tropics",
             {
@@ -513,18 +502,12 @@ def test_method_choices_of_what_the_model_chose(fields, choices):
                 "upper_lat": 23.4,
                 "lower_lat": -23.4,
             },
-            None,
+            [CHANNEL],
         ),
     ],
 )
 def test_method_choices_keep_what_the_prompt_asks_for(text, fields, choices):
-    answer = response(**fields)
-    if choices is None:
-        # 30km is not downloadable here, and a channel can only be cut
-        with pytest.raises(ValueError, match="create_region cuts a downloaded"):
-            prompt.method_choices(answer, DOWNLOADABLE, text)
-    else:
-        assert prompt.method_choices(answer, DOWNLOADABLE, text) == choices
+    assert prompt.method_choices(response(**fields), text) == choices
 
 
 @pytest.mark.parametrize(
@@ -544,17 +527,8 @@ def test_method_choices_keep_what_the_prompt_asks_for(text, fields, choices):
         (
             "a circle made with project_hexes",
             {"shape": "circle", "method": "project_hexes"},
-            "project_hexes makes only rectangles, not a circle",
-        ),
-        (
-            "a 7 km ellipse",
-            {"shape": "ellipse", "resolution": "7km"},
-            "create_region cuts a downloaded",
-        ),
-        (
-            "a 7 km limited area mesh",
-            {"method": "create_region", "resolution": "7km"},
-            "or for a rectangle",
+            "project_hexes makes only rectangles, not a circle. Ask for a "
+            "rectangle, or for create_region.",
         ),
         # A mesh around the globe cannot leave places out
         (
@@ -578,13 +552,15 @@ def test_method_choices_keep_what_the_prompt_asks_for(text, fields, choices):
 )
 def test_method_choices_refuse_what_cannot_be_made(text, fields, message):
     with pytest.raises(ValueError, match=message):
-        prompt.method_choices(response(**fields), DOWNLOADABLE, text)
+        prompt.method_choices(response(**fields), text)
 
 
 def test_method_choices_without_a_prompt_count_the_answer_as_asked():
     answer = response(resolution="7km", shape="circle")
-    with pytest.raises(ValueError, match="create_region cuts a downloaded"):
-        prompt.method_choices(answer, DOWNLOADABLE)
+    assert prompt.method_choices(answer) == [CIRCLE]
+    answer = response(shape="circle", method="project_hexes")
+    with pytest.raises(ValueError, match="project_hexes makes only rectangles"):
+        prompt.method_choices(answer)
 
 
 @pytest.mark.parametrize(
@@ -637,10 +613,10 @@ def test_words_of_places_name_no_method_or_shape():
     assert prompt.shapes_named("a mesh around Round Rock", places) == set()
     assert prompt.methods_named(text, places) == set()
     assert prompt.methods_named(text) == {"create_region"}
-    # So the model's circle around Round Rock can fall back
+    # So the model's circle around Round Rock is its own guess, which does not
+    # count
     answer = response(region_names=places, shape="circle")
-    choices = prompt.method_choices(answer, DOWNLOADABLE, "a mesh of Round Rock")
-    assert choices[0] == ("create_region", "circle") and len(choices) > 1
+    assert prompt.method_choices(answer, "a mesh of Round Rock") == DEFAULT
 
 
 # Building the request
@@ -666,16 +642,16 @@ def region_tools(monkeypatch):
     return calls
 
 
-def test_mesh_config_of_a_global_mesh(region_tools):
+def test_mesh_request_of_a_global_mesh(region_tools):
     answer = response(region_names=[], resolution="120km", name="global")
-    config = prompt.mesh_config(answer, DOWNLOADABLE, "/data", 50)
+    config, fallback = prompt.mesh_request(answer, "/data", 50)
     assert config == {"resolution": "120km", "name": "global"}
-    assert region_tools == {}
+    assert fallback is None and region_tools == {}
 
 
-def test_mesh_config_of_a_channel(region_tools):
+def test_mesh_request_of_a_channel(region_tools):
     answer = response(shape="channel", upper_lat=-20, lower_lat=20, name="band")
-    config = prompt.mesh_config(answer, DOWNLOADABLE, "/data", 50)
+    config, fallback = prompt.mesh_request(answer, "/data", 50)
     assert config == {
         "resolution": "15km",
         "name": "band",
@@ -683,10 +659,13 @@ def test_mesh_config_of_a_channel(region_tools):
             "create_region": {"channel": {"upper_lat": 20.0, "lower_lat": -20.0}}
         },
     }
-    assert region_tools == {}
+    assert fallback is None and region_tools == {}
 
 
-def test_mesh_config_falls_back_when_the_region_does_not_fit(monkeypatch, region_tools):
+@pytest.mark.parametrize("resolution", ["15km", "7km"])
+def test_a_region_project_hexes_cannot_make_is_cut(
+    monkeypatch, region_tools, resolution
+):
     from chiltepin.agents.mpas import _region_shapes
 
     tried = []
@@ -698,12 +677,57 @@ def test_mesh_config_falls_back_when_the_region_does_not_fit(monkeypatch, region
         return {method: {"fitted": shape}}
 
     monkeypatch.setattr(_region_shapes, "regional_config", fit)
-    config = prompt.mesh_config(response(), DOWNLOADABLE, "/data", 50, prompt="Texas")
+    answer = response(resolution=resolution)
+    config, fallback = prompt.mesh_request(answer, "/data", 50, prompt="Texas")
     assert config["regional"] == {"create_region": {"fitted": "polygon"}}
     assert tried == [PH, POLYGON]
+    # The result says so, and why
+    assert fallback == {
+        "from": "project_hexes rectangle",
+        "to": "create_region polygon",
+        "reason": "It reaches the pole.",
+    }
 
 
-def test_mesh_config_when_no_shape_fits(monkeypatch, region_tools):
+def test_a_region_project_hexes_is_asked_for_and_cannot_make_is_refused(
+    monkeypatch, region_tools
+):
+    from chiltepin.agents.mpas import _region_shapes
+
+    def fit(region, method, shape, resolution_km, buffer_km):
+        raise _region_shapes.RegionTooLarge(
+            "It reaches the pole.", [("create_region", None)]
+        )
+
+    monkeypatch.setattr(_region_shapes, "regional_config", fit)
+    answer = response(resolution="7km", method="project_hexes")
+    with pytest.raises(_region_shapes.RegionTooLarge) as error:
+        prompt.mesh_request(answer, "/data", 50, prompt="a hex projection of Texas")
+    assert str(error.value) == "It reaches the pole. Ask for create_region instead."
+
+
+def test_only_a_fallback_from_project_hexes_is_reported(monkeypatch, region_tools):
+    from chiltepin.agents.mpas import _region_shapes
+
+    def fit(region, method, shape, resolution_km, buffer_km):
+        if shape == "polygon":
+            raise _region_shapes.RegionTooLarge("No polygon.")
+        return {method: {"fitted": shape}}
+
+    monkeypatch.setattr(_region_shapes, "regional_config", fit)
+    # A cut that becomes another cut
+    answer = response(method="create_region")
+    config, fallback = prompt.mesh_request(answer, "/data", 50, prompt="a LAM")
+    assert config["regional"] == {"create_region": {"fitted": "circle"}}
+    assert fallback is None
+    # A polygon asked for that is made as a rectangle
+    answer = response(shape="polygon")
+    config, fallback = prompt.mesh_request(answer, "/data", 50, prompt="a polygon")
+    assert config["regional"] == {"project_hexes": {"fitted": "rectangle"}}
+    assert fallback is None
+
+
+def test_mesh_request_when_no_shape_fits(monkeypatch, region_tools):
     from chiltepin.agents.mpas import _region_shapes
 
     def fit(region, method, shape, resolution_km, buffer_km):
@@ -711,12 +735,8 @@ def test_mesh_config_when_no_shape_fits(monkeypatch, region_tools):
 
     monkeypatch.setattr(_region_shapes, "regional_config", fit)
     with pytest.raises(_region_shapes.RegionTooLarge) as error:
-        prompt.mesh_config(
-            response(shape="rectangle"),
-            DOWNLOADABLE,
-            "/data",
-            50,
-            prompt="a rectangle of Texas",
+        prompt.mesh_request(
+            response(shape="rectangle"), "/data", 50, prompt="a rectangle of Texas"
         )
     # Each reason once, with its ways
     assert str(error.value) == (
@@ -726,7 +746,7 @@ def test_mesh_config_when_no_shape_fits(monkeypatch, region_tools):
     # With only one choice, its reason alone
     answer = response(shape="circle")
     with pytest.raises(_region_shapes.RegionTooLarge) as error:
-        prompt.mesh_config(answer, DOWNLOADABLE, "/data", 50, prompt="a circle")
+        prompt.mesh_request(answer, "/data", 50, prompt="a circle")
     assert str(error.value) == "No circle."
 
 
@@ -736,23 +756,13 @@ CUT = [("create_region", "circle"), ("create_region", "ellipse")]
 @pytest.mark.parametrize(
     ("text", "fields", "suggest", "advice"),
     [
-        # Ways the resolution rules out are named with the resolutions they
-        # can be made at
+        # Ways the prompt rules out are to be asked for, at any resolution
         (
             "a 7 km polygon of Texas",
             {"resolution": "7km", "shape": "polygon"},
             CUT,
-            "Reason. create_region can cut a circle or an ellipse from a global "
-            "mesh at 480km, 120km, 60km, 15km, not 7km.",
+            "Ask for a circle or an ellipse instead.",
         ),
-        (
-            "a 7 km mesh of Texas",
-            {"resolution": "7km"},
-            [("create_region", None)],
-            "Reason. create_region can cut the region from a global mesh at "
-            "480km, 120km, 60km, 15km, not 7km.",
-        ),
-        # Ways the prompt rules out are to be asked for
         (
             "a hex projection mesh of Texas",
             {"method": "project_hexes"},
@@ -763,7 +773,7 @@ CUT = [("create_region", "circle"), ("create_region", "ellipse")]
         ("a mesh of Texas", {"shape": "circle"}, CUT, None),
     ],
 )
-def test_mesh_config_advises_only_ways_not_tried(
+def test_mesh_request_advises_only_ways_not_tried(
     monkeypatch, region_tools, text, fields, suggest, advice
 ):
     from chiltepin.agents.mpas import _region_shapes
@@ -773,15 +783,15 @@ def test_mesh_config_advises_only_ways_not_tried(
 
     monkeypatch.setattr(_region_shapes, "regional_config", fit)
     with pytest.raises(_region_shapes.RegionTooLarge) as error:
-        prompt.mesh_config(response(**fields), DOWNLOADABLE, "/data", 50, prompt=text)
+        prompt.mesh_request(response(**fields), "/data", 50, prompt=text)
     if advice:
-        assert str(error.value) == advice
+        assert str(error.value).endswith(advice)
     else:
         assert "Ask for" not in str(error.value)
         assert "Use " not in str(error.value)
 
 
-def test_mesh_config_falls_back_for_a_region_too_small(monkeypatch, region_tools):
+def test_mesh_request_falls_back_for_a_region_too_small(monkeypatch, region_tools):
     from chiltepin.agents.mpas import _region_shapes
 
     # A long, thin region can be too small across for a rectangle or polygon
@@ -795,9 +805,14 @@ def test_mesh_config_falls_back_for_a_region_too_small(monkeypatch, region_tools
         return {method: {"fitted": shape}}
 
     monkeypatch.setattr(_region_shapes, "regional_config", fit)
-    config = prompt.mesh_config(response(), DOWNLOADABLE, "/data", 50, prompt="Texas")
+    config, fallback = prompt.mesh_request(response(), "/data", 50, prompt="Texas")
     assert config["regional"] == {"create_region": {"fitted": "circle"}}
     assert tried == ["rectangle", "polygon", "circle"]
+    assert fallback == {
+        "from": "project_hexes rectangle",
+        "to": "create_region circle",
+        "reason": "Ask for smaller cells.",
+    }
 
     # Too small as every shape, with each shape's reason
     def too_small(region, method, shape, resolution_km, buffer_km):
@@ -805,7 +820,7 @@ def test_mesh_config_falls_back_for_a_region_too_small(monkeypatch, region_tools
 
     monkeypatch.setattr(_region_shapes, "regional_config", too_small)
     with pytest.raises(_region_shapes.RegionTooSmall) as error:
-        prompt.mesh_config(response(), DOWNLOADABLE, "/data", 50, prompt="Texas")
+        prompt.mesh_request(response(), "/data", 50, prompt="Texas")
     assert str(error.value) == (
         "The region fits none of the ways it could be made. As a project_hexes "
         "rectangle or create_region polygon or create_region circle or "
@@ -813,7 +828,7 @@ def test_mesh_config_falls_back_for_a_region_too_small(monkeypatch, region_tools
     )
 
 
-def test_mesh_config_of_a_region_too_small_for_every_shape(monkeypatch):
+def test_mesh_request_of_a_region_too_small_for_every_shape(monkeypatch):
     # Real fits of a region about 30 km across, too small for 120 km cells
     from shapely.geometry import box
 
@@ -824,27 +839,28 @@ def test_mesh_config_of_a_region_too_small_for_every_shape(monkeypatch):
     )
     answer = response(resolution="120km", region_names=["Luxembourg"])
     with pytest.raises(_region_shapes.RegionTooSmall) as error:
-        prompt.mesh_config(answer, DOWNLOADABLE, "/data", 0, prompt="Luxembourg")
+        prompt.mesh_request(answer, "/data", 0, prompt="Luxembourg")
     message = str(error.value)
-    for method, shape in prompt.method_choices(answer, DOWNLOADABLE, "Luxembourg"):
+    for method, shape in prompt.method_choices(answer, "Luxembourg"):
         assert f"{method} {shape}" in message
     assert message.count("As a ") == message.count("Ask for smaller cells")
 
 
-def test_mesh_config_of_a_region(region_tools):
+def test_mesh_request_of_a_region(region_tools):
     answer = response(
         resolution="7.5km",
         region_names=["United States of America"],
         exclude_names=["Alaska"],
     )
-    config = prompt.mesh_config(
-        answer, DOWNLOADABLE, "/data", 80, "me@example.org", "/cache"
+    config, fallback = prompt.mesh_request(
+        answer, "/data", 80, "me@example.org", "/cache"
     )
     assert config == {
         "resolution": "7.5km",
         "name": "texas",
         "regional": {"project_hexes": {"fitted": "rectangle"}},
     }
+    assert fallback is None
     assert region_tools["lookup"] == (
         ["United States of America"],
         "/data",
