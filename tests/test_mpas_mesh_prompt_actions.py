@@ -291,20 +291,20 @@ def stand_ins(monkeypatch):
     Set ``failures`` to errors the request builder raises, in turn, before it
     returns the request.
     """
-    calls = {"ask": [], "failures": []}
+    calls = {"ask": [], "failures": [], "fallback": None}
 
-    def ask(prompt, model, resolutions, reasoning_effort=None, correction=None):
-        calls["ask"].append((prompt, model, resolutions, reasoning_effort, correction))
+    def ask(prompt, model, reasoning_effort=None, correction=None):
+        calls["ask"].append((prompt, model, reasoning_effort, correction))
         return f"answer {len(calls['ask'])}"
 
-    def mesh_config(answer, downloadable, data_dir, buffer_km, **kwargs):
-        calls["mesh_config"] = (answer, downloadable, data_dir, buffer_km, kwargs)
+    def mesh_request(answer, data_dir, buffer_km, **kwargs):
+        calls["mesh_request"] = (answer, data_dir, buffer_km, kwargs)
         if calls["failures"]:
             raise calls["failures"].pop(0)
-        return dict(CONFIG)
+        return dict(CONFIG), calls["fallback"]
 
     monkeypatch.setattr(_mesh_prompt, "ask", ask)
-    monkeypatch.setattr(_mesh_prompt, "mesh_config", mesh_config)
+    monkeypatch.setattr(_mesh_prompt, "mesh_request", mesh_request)
     return calls
 
 
@@ -312,11 +312,9 @@ def test_read_prompt(tmp_path, stand_ins):
     behavior = _MeshBehavior(str(tmp_path), nominatim_contact="me@example.org")
     result = _MeshBehavior._read_prompt.func(behavior, "Texas", MODEL, 75.0, "low")
     assert result == {"mesh_config": CONFIG}
-    resolutions = list(behavior.resolution_cells)
-    assert stand_ins["ask"] == [("Texas", MODEL, resolutions, "low", None)]
-    assert stand_ins["mesh_config"] == (
+    assert stand_ins["ask"] == [("Texas", MODEL, "low", None)]
+    assert stand_ins["mesh_request"] == (
         "answer 1",
-        resolutions,
         behavior._boundaries_dir,
         75.0,
         {
@@ -333,10 +331,17 @@ def test_read_prompt_asks_again_when_places_are_not_found(behavior, stand_ins):
     assert result == {"mesh_config": CONFIG}
     # The model is told its answer and why it could not be used
     first, second = stand_ins["ask"]
-    assert first[4] is None
-    assert second[3] == "none"
-    assert second[4] == ("answer 1", "No place is named 'Florida'")
-    assert stand_ins["mesh_config"][0] == "answer 2"
+    assert first[3] is None
+    assert second[2] == "none"
+    assert second[3] == ("answer 1", "No place is named 'Florida'")
+    assert stand_ins["mesh_request"][0] == "answer 2"
+
+
+def test_read_prompt_returns_the_fallback_it_took(behavior, stand_ins):
+    fallback = {"from": "project_hexes rectangle", "to": "create_region polygon"}
+    stand_ins["fallback"] = {**fallback, "reason": "It reaches the pole."}
+    result = _MeshBehavior._read_prompt.func(behavior, "Arctic", MODEL, 50.0)
+    assert result == {"mesh_config": CONFIG, "fallback": stand_ins["fallback"]}
 
 
 def test_read_prompt_asks_again_only_once(behavior, stand_ins):
@@ -539,6 +544,25 @@ async def test_generate_mesh_from_a_prompt(monkeypatch, behavior, options, chang
     assert result == {"static": "/m/texas.static.nc", "mesh_config": expected}
     made.assert_called_once_with(expected, "/meshes", overwrite=False)
     task.assert_called_once_with("Texas", MODEL, 60.0, "low", executor=["service"])
+
+
+async def test_generate_mesh_from_a_prompt_says_which_fallback_it_took(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    fallback = {
+        "from": "project_hexes rectangle",
+        "to": "create_region polygon",
+        "reason": "It reaches the pole.",
+    }
+    fake_read_prompt(
+        monkeypatch, behavior, {"mesh_config": dict(CONFIG), "fallback": fallback}
+    )
+    fake_full_generate(monkeypatch, behavior)
+    result = await behavior.generate_mesh({"prompt": "Arctic", "model": MODEL}, "/m")
+    assert result["fallback"] == fallback
+    # The request alone has none
+    assert await behavior.mesh_config_from_prompt("Arctic", MODEL) == CONFIG
 
 
 async def test_generate_mesh_from_a_prompt_overwrites(monkeypatch, behavior):

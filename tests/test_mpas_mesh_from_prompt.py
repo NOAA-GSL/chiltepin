@@ -56,8 +56,8 @@ def distance_km(lat1, lon1, lat2, lon2):
 def assert_covers_the_contiguous_states(config):
     """Check a request covers the 48 contiguous states, without Alaska.
 
-    A model can make it a project_hexes rectangle or a create_region shape,
-    since the prompt names neither.
+    The prompt names neither a method nor a shape, so it is a project_hexes
+    rectangle, or a create_region shape if a rectangle cannot be made.
     """
     regional = config["regional"]
     if "project_hexes" in regional:

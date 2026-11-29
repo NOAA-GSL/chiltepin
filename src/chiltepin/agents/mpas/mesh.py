@@ -2190,39 +2190,41 @@ class _MeshBehavior:
         Runs on ``service``, whose environment holds the model's credentials.
         If the places of the model's answer cannot be looked up, the model is
         told why, and asked once more. The request is returned as
-        ``{"mesh_config": ...}``, or why the prompt cannot be made into a mesh
-        as ``{"error": ...}``, which every executor returns as it is. Other
+        ``{"mesh_config": ...}``, with ``"fallback"`` if the region is cut
+        because ``project_hexes`` cannot make it, as ``mesh_request()``
+        returns it, or why the prompt cannot be made into a mesh as
+        ``{"error": ...}``, which every executor returns as it is. Other
         failures raise a RuntimeError. Neither holds credentials.
         """
         from chiltepin.agents.mpas._geo_lookup import RegionNotFound
-        from chiltepin.agents.mpas._mesh_prompt import ask, mesh_config, redact
+        from chiltepin.agents.mpas._mesh_prompt import ask, mesh_request, redact
 
-        resolutions = list(self.resolution_cells)
-
-        def config_of(answer):
-            return mesh_config(
+        def request_of(answer):
+            config, fallback = mesh_request(
                 answer,
-                resolutions,
                 self._boundaries_dir,
                 buffer_km,
                 nominatim_contact=self.nominatim_contact,
                 cache_dir=self._nominatim_cache_dir,
                 prompt=prompt,
             )
+            request: Dict[str, Any] = {"mesh_config": config}
+            if fallback is not None:
+                request["fallback"] = fallback
+            return request
 
         try:
-            answer = ask(prompt, model, resolutions, reasoning_effort=reasoning_effort)
+            answer = ask(prompt, model, reasoning_effort=reasoning_effort)
             try:
-                return {"mesh_config": config_of(answer)}
+                return request_of(answer)
             except RegionNotFound as e:
                 answer = ask(
                     prompt,
                     model,
-                    resolutions,
                     reasoning_effort=reasoning_effort,
                     correction=(answer, str(e)),
                 )
-                return {"mesh_config": config_of(answer)}
+                return request_of(answer)
         except ValueError as e:
             return {"error": redact(str(e))}
         except Exception as e:
@@ -3013,6 +3015,23 @@ class _MeshBehavior:
             If prompting cannot be installed, the ``service`` resource is not
             defined, or the model cannot be reached or gives no valid answer.
         """
+        mesh_config, _ = await self._request_from_prompt(
+            prompt, model, buffer_km, reasoning_effort
+        )
+        return mesh_config
+
+    async def _request_from_prompt(
+        self,
+        prompt: str,
+        model: str,
+        buffer_km: float,
+        reasoning_effort: Optional[str],
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+        """Return the request a prompt describes, and the fallback it took.
+
+        As ``mesh_config_from_prompt()`` returns and raises, with the fallback
+        of ``_mesh_prompt.mesh_request()``, or None.
+        """
         margin = self._validate_prompt(prompt, model, buffer_km, reasoning_effort)
         await self.install_prompting()
         self._require_resources("Reading a prompt", "service")
@@ -3035,7 +3054,7 @@ class _MeshBehavior:
                 "a full request"
             )
         self._validate_mesh_config(mesh_config)
-        return mesh_config
+        return mesh_config, result.get("fallback")
 
     @agent_action
     async def ensure_tools_installed(self, mesh_config: Dict[str, Any]) -> None:
@@ -3623,9 +3642,9 @@ class _MeshBehavior:
 
         The prompt is read into a request, the request's own keys are added to
         it, and the mesh is made from that, which is returned with the result
-        as ``mesh_config``.
+        as ``mesh_config``, and the fallback it took, if any, as ``fallback``.
         """
-        made_config = await self.mesh_config_from_prompt(
+        made_config, fallback = await self._request_from_prompt(
             mesh_config["prompt"],
             mesh_config["model"],
             mesh_config.get("buffer_km", _DEFAULT_BUFFER_KM),
@@ -3637,7 +3656,10 @@ class _MeshBehavior:
         result = await self.generate_mesh(
             dict(made_config), mesh_data_dir, overwrite=overwrite
         )
-        return {**result, "mesh_config": made_config}
+        result = {**result, "mesh_config": made_config}
+        if fallback is not None:
+            result["fallback"] = fallback
+        return result
 
     @agent_action
     async def generate_mesh(
@@ -3727,6 +3749,10 @@ class _MeshBehavior:
               request). A cut has no quality report of its own.
             - mesh_config: for a request with a prompt, the request it was
               made into, which makes the same mesh again without the prompt
+            - fallback: for a request with a prompt whose region was to be a
+              ``project_hexes`` rectangle, which cannot be made, and is cut
+              with ``create_region`` instead: ``{"from": "project_hexes
+              rectangle", "to": "create_region <shape>", "reason": why}``
             - reused: True, present only if the mesh existed and was reused
 
         Raises
