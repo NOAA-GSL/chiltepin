@@ -246,7 +246,8 @@ Actions
      most 200 bytes long, which is 200 characters unless it has non-ASCII
      characters, must not contain control characters such as a newline, and
      must not be that of a downloaded global mesh file, such as
-     ``x1.2562.graph.info``. ``plot`` is ``True`` or ``False``, by default
+     ``x1.2562.graph.info``, or ``made``, the directory of the made global
+     meshes. ``plot`` is ``True`` or ``False``, by default
      ``False``. Any other key raises ``ValueError``, so a misspelled key is
      not silently ignored. Or a dictionary with a ``prompt``, which describes
      the mesh instead, as in `Meshes from Prompts`_.
@@ -264,8 +265,22 @@ Actions
    ``check_mesh_quality``. Warnings, such as a quasi-uniform mesh that does not
    have exactly 12 pentagons, are only reported. A mesh whose report has errors
    is not kept, and the request raises ``RuntimeError`` naming them. A reused
-   made mesh's result has both too, with the report that was written next to
-   it.
+   made mesh's result has both too.
+
+   A made global mesh is kept in ``mesh_data_dir/made/x1.<cells>.<key>/``, as
+   ``x1.<cells>.static.nc`` and ``x1.<cells>.graph.info`` with its record and
+   its quality report, ``x1.<cells>.quality.json``. ``<key>`` is a hash of its
+   division and the tool versions, so meshes that other versions make are kept
+   apart. Like a downloaded mesh, it is shared: the named mesh's files are links
+   to it, and every global request and ``create_region`` cut at its resolution
+   in that ``mesh_data_dir`` uses it, so it is made once. It is made in a
+   ``.x1.<cells>.<key>.new-<id>`` directory beside it and renamed into place
+   once complete, so requests of one agent that need it at the same time wait
+   for one to make it, and a request that finds it made by another agent first
+   uses that one. A request that fails leaves nothing there. Something in its
+   place that is not a finished made mesh raises ``RuntimeError`` naming it, to
+   be removed so the mesh is made again. Removing or replacing a named mesh
+   leaves the made mesh alone.
 
    With ``regional``, a regional mesh is generated. ``regional`` must be a
    dictionary with exactly one key, ``project_hexes`` or ``create_region``,
@@ -329,12 +344,19 @@ Actions
    ``grid_rotate.<id>.*`` in ``work_dir/logs``, and a failure names both of
    its log files.
 
-   ``create_region`` cuts a region out of a global mesh, which is downloaded to
-   ``mesh_data_dir`` unless it is already there and is kept for reuse.
-   Requests that need the same global mesh in the same ``mesh_data_dir`` at the
-   same time wait for one download, so none replaces a file another is reading.
-   The region keeps the global mesh's cells, so its ``resolution`` must be one of
-   the supported global resolutions listed below. Its value is a dictionary
+   ``create_region`` cuts a region out of the global mesh of its
+   ``resolution``, which is the downloaded mesh at one of the 16 supported
+   global resolutions, and the made one at any other, as a global request has
+   it, so it can be any resolution a global mesh can be made at, ``0.91km`` to
+   ``5120km``. A downloaded mesh goes to ``mesh_data_dir`` unless it is already
+   there, and is kept for reuse. Requests that need the same global mesh in the
+   same ``mesh_data_dir`` at the same time wait for one download, so none
+   replaces a file another is reading. A made one is made, or found, in
+   ``mesh_data_dir/made`` as above, so cuts and global requests at one
+   resolution share it. A cut at a fine resolution makes the whole global mesh
+   first, so a cut at ``2km`` needs a global mesh of about 147 million cells,
+   which the costs under `Supported global resolutions`_ apply to. Its value is
+   a dictionary
    with exactly one shape, whose value holds that shape's numbers. Sizes are in
    kilometers, latitudes from -90 to 90 degrees, and longitudes from -180 to 360
    degrees:
@@ -386,6 +408,14 @@ Actions
    MPAS-Limited-Area is installed first if it is not already installed. Each
    run writes its own logs, ``create_region.<id>.*`` in ``work_dir/logs``.
 
+   The result of a ``create_region`` mesh also has ``"source"``, the global mesh
+   it was cut from: its ``static``, ``graph`` and ``cells``, and for a made one
+   its ``generated``, its ``quality`` report, with the ``report_file`` it is in,
+   and ``reused``, whether it was made before this request. The cut is not
+   checked itself, so its result has no ``quality``, and ``source`` points to
+   the report of the mesh it was cut from. A reused cut's result has its
+   ``source`` too, without ``quality`` if that report is gone.
+
    If partitions are requested, the result also has ``"partitions"``, a
    dictionary mapping each rank count to its partition file in the mesh
    subdirectory. Metis is installed first if it is not already installed.
@@ -402,7 +432,8 @@ Actions
    Before it creates anything or downloads anything, the action checks that the
    workflow defines the resources the request needs: ``service`` for a global
    or ``create_region`` mesh, ``compute`` for a regional mesh, a made global
-   mesh, or if partitions are requested, and ``mpi`` for a made global mesh. If
+   mesh, or if partitions are requested, and ``mpi`` for a global mesh or a cut
+   at a resolution that is made, even if the made mesh is there already. If
    one is missing it raises ``RuntimeError`` naming it. Installing a tool that
    is missing also needs both ``service`` and ``compute``, and checks for them
    when it runs.
@@ -412,8 +443,9 @@ Actions
    name that exists in ``mesh_data_dir`` reuses that mesh if it matches: the
    same ``resolution`` and ``regional`` block, and for a regional mesh the
    same ``mpas_tools_version`` or ``limited_area_version`` that made it, and
-   for a made global mesh the same number of divisions, however the resolution is
-   written, so ``7.3km`` and ``7.30km`` are one mesh, and the same
+   for a made global mesh, or a cut from one, the same number of divisions,
+   however the resolution is written, so ``7.3km`` and ``7.30km`` are one mesh,
+   and the same
    ``jigsaw_version``, ``mkgrid_version`` and ``mesh_tools_version``, which are
    compared as given, not as the commits they resolved to. The
    rank counts and ``plot`` do not count. Partitions the mesh lacks, or that
@@ -428,7 +460,9 @@ Actions
    new ``.<name>.new-<id>`` directory beside the old one. Only once it is
    complete is whatever has the name moved aside, the new mesh moved in, and
    the old one removed, so a request that fails leaves the old mesh as it was.
-   A link of the name is removed, not what it points to. An agent that is
+   A link of the name is removed, not what it points to. A made global mesh is
+   not made again, since other names share it: a global mesh is linked to it
+   again, and a cut is cut from it again. An agent that is
    killed while it overwrites can leave a ``.<name>.new-<id>`` directory, or a
    ``.<name>.old-<id>`` one holding the old mesh, which nothing removes.
 
@@ -441,8 +475,8 @@ Actions
    If a request that makes a mesh fails, its mesh subdirectory and everything
    in it are removed so the name can be used again. A reused mesh stays as it
    was, except that a partition that fails is made again by the next request.
-   Global mesh files already downloaded to ``mesh_data_dir`` are kept for
-   reuse. If cleanup itself fails, for example because the request was
+   Global mesh files already downloaded to ``mesh_data_dir``, and made global
+   meshes in its ``made`` directory, are kept for reuse. If cleanup itself fails, for example because the request was
    interrupted while a partition was still running, the agent logs a warning
    naming the leftover directory, which must be removed before the name can be
    used again. An invalid ``mesh_config`` raises ``ValueError`` before anything
@@ -753,9 +787,9 @@ A global mesh without ``regional`` can have any resolution from ``0.91km`` to
 ``5120km``. These 16 are downloaded from UCAR: ``480km``, ``384km``, ``240km``,
 ``120km``, ``60km``, ``48km``, ``30km``, ``24km``, ``15km``, ``12km``, ``10km``,
 ``7.5km``, ``5km``, ``4km``, ``3.75km``, and ``3km``, however they are written, so
-``120.0km`` is ``120km``. Any other is made. Only
-the downloaded ones can be cut with ``create_region``, so a ``create_region``
-mesh needs one of them.
+``120.0km`` is ``120km``. Any other is made. A ``create_region`` mesh can have
+any of them too, and is cut from the downloaded or made global mesh of its
+resolution.
 
 A made mesh follows Duda's "Generating meshes for MPAS-Atmosphere". Each edge of
 an icosahedron is cut into ``N`` parts, with ``N`` the whole number nearest
@@ -775,9 +809,9 @@ JIGSAW alone makes thousands of pentagon and heptagon pairs. If a mesh does not,
 its quality report warns, and the mesh is kept. The mesh's
 ``mesh_config`` attribute and ``densityFunctionCode`` variable record how it was
 made, in the form the ``mpas_jigsaw`` repository writes them. The large files
-the steps pass along are removed once the mesh is complete, and the directory
-keeps ``GEOM.msh``, ``ICOS.msh``, ``MESH.jig``, JIGSAW's own ``MESH.log``, and
-the logs, which are
+the steps pass along are removed once the mesh is complete, and its directory in
+``mesh_data_dir/made`` keeps ``GEOM.msh``, ``ICOS.msh``, ``MESH.jig``, JIGSAW's
+own ``MESH.log``, and the logs, which are
 ``sphtri_subdiv.<id>.*``, ``jigsaw.<id>.*`` and ``mkgrid.<id>.*`` in
 ``work_dir/logs``.
 
@@ -798,7 +832,11 @@ its ranks. Those two are extrapolated, not measured. Give the ``compute``
 resource a node with that memory and enough walltime, and ``mpi`` enough ranks
 or nodes. The mesh directory holds several GB of files while the mesh is made, 5 GB
 or more at ``10km``. Nothing in the agent limits the size, so a request that asks for more
-than the resources have fails when the scheduler stops the task.
+than the resources have fails when the scheduler stops the task. The same
+costs apply to a ``create_region`` mesh at a resolution that is made, however
+small its region, since the whole global mesh is made first. A regional mesh at
+a fine resolution costs far less made with ``project_hexes``, which makes only
+the region.
 
 Meshes from Prompts
 -------------------
@@ -845,23 +883,28 @@ A prompt is read with an LLM on the ``service`` resource:
    Answers written in different ways, such as ``"15 km"`` or ``"limited area"``,
    are normalized, and an answer that cannot be is sent back to the model with
    the reason, up to three times.
-2. The method follows from the answer. A prompt naming no places asks for a
-   global mesh, which is downloaded or made, at any resolution the tools can
-   make. A circle, ellipse, polygon or channel is cut
-   from a global mesh with ``create_region``, so it needs a global resolution
-   too. A rectangle, or a region of no shape, is made with ``project_hexes`` at
-   any resolution, unless ``create_region`` is chosen, which then cuts a
-   polygon around the region. The model may choose a method or shape the
-   prompt does not name. If that choice cannot be made, such as a cut at a
-   resolution that cannot be downloaded, or a shape the region does not fit
-   or that is too small for its cells, the mesh is made the first other way
-   that works: a ``project_hexes`` rectangle, or a ``create_region`` polygon,
-   circle, ellipse or rectangle. What the prompt names stays as it is,
-   except that a polygon it names can be made as a rectangle, which is one,
-   so "a 7 km polygon" is a ``project_hexes`` rectangle. A prompt names a
-   method or shape by its words, such as "limited area", "circles" or
-   "polygonal", but not by the names of its places, so "Round Rock" names no
-   circle.
+2. The method follows from what the prompt names, at any resolution the
+   tools can make. A prompt naming no places asks for a global mesh, which is
+   downloaded or made. A regional mesh is made with ``project_hexes`` as a
+   rectangle, unless the prompt names ``create_region``, or a shape only it
+   cuts: a circle, ellipse, polygon or channel. Then it is cut from the global
+   mesh of its resolution, downloaded or made. A method or shape the model
+   gives that the prompt does not name does not count, except a channel, which
+   needs no word for it, as for "the tropics". If the region cannot be made as
+   the first of these, such as a rectangle that ``project_hexes`` cannot draw
+   around a pole, or a shape the region does not fit or that is too small for
+   its cells, it is made the first other way that works: a ``project_hexes``
+   rectangle, or a ``create_region`` polygon, circle, ellipse or rectangle.
+   What the prompt names stays as it is, except that a polygon it names can be
+   made as a rectangle, which is one. So a region ``project_hexes`` cannot make
+   is cut with ``create_region``, unless the prompt names ``project_hexes``,
+   and then it is refused. A region cut because ``project_hexes`` cannot make
+   it has ``"fallback"`` in its result, ``{"from": "project_hexes rectangle",
+   "to": "create_region <shape>", "reason": ...}``, with why the rectangle
+   could not be made, and its ``source`` says how many cells the global mesh
+   it was cut from has. A prompt names a method or
+   shape by its words, such as "limited area", "circles" or "polygonal", but
+   not by the names of its places, so "Round Rock" names no circle.
 3. The places are looked up in Natural Earth's detailed countries,
    continents, and states or provinces. A continent stands for its countries,
    and "Europe" leaves Russia out unless Russia is named too. Natural Earth
@@ -892,13 +935,12 @@ A prompt is read with an LLM on the ``service`` resource:
    region needs small cells.
 
 A prompt that asks for a mesh that cannot be made raises ``ValueError`` saying
-why, such as a place that is not found, a circle it names at a resolution that
-cannot be downloaded, a rectangle it names made with ``project_hexes`` around
-a pole, a global mesh or channel that leaves out places, or a region too small
-for its cells as every shape it could be made as. When several ways were
-tried, the message gives each one's reason. It names other ways only if they
-could work, with what they need: a resolution that can be downloaded, or a
-prompt asking for them. A model that cannot be reached, or gives no valid
+why, such as a place that is not found, a circle it names made with
+``project_hexes``, a region around a pole it names ``project_hexes`` for, a
+global mesh or channel that leaves out places, or a region too small for its
+cells as every shape it could be made as. When several ways were tried, the
+message gives each one's reason. It names other ways the prompt could ask for
+only if they could work. A model that cannot be reached, or gives no valid
 answer, raises ``RuntimeError``. A request made from a prompt is then checked
 as any other is.
 

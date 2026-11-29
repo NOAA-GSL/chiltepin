@@ -6,6 +6,7 @@ needs internet access to GitHub, ``compute`` needs CMake, C and C++ compilers,
 MPI and PnetCDF, which JIGSAW, mkgrid and sphtri_subdiv are built with, and the
 chiltepin ``mpas`` extra, and ``mpi`` runs mkgrid on the same MPI and PnetCDF.
 Partitioning builds Metis, which needs cmake and a C compiler on ``compute``.
+Cutting builds MPAS-Limited-Area, whose ``create_region`` runs on ``compute``.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time, and the mocked tests in ``test_mpas_mesh.py`` keep one loaded.
@@ -40,8 +41,15 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
 
         result = await agent.generate_mesh(REQUEST, mesh_data_dir)
         mesh_dir = mesh_test_directory / "meshes" / "globe"
+        made = sorted((mesh_test_directory / "meshes" / "made").iterdir())
+        assert [entry.name.split(".")[:2] for entry in made] == [["x1", str(CELLS)]]
+        entry = made[0]
+        name = f"x1.{CELLS}"
         assert result["static"] == str(mesh_dir / "globe.static.nc")
         assert result["graph"] == str(mesh_dir / "globe.graph.info")
+        # The named mesh links to the made mesh, which global meshes and cuts
+        # at its resolution share
+        assert Path(result["static"]).resolve() == entry / f"{name}.static.nc"
         assert Path(result["partitions"][4]).is_file()
         generated = result["generated"]
         assert (generated["division"], generated["cells"]) == (PARTS, CELLS)
@@ -56,6 +64,7 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert measurements["cells"] == CELLS
         assert measurements["cell_sides"] == {"5": 12, "6": CELLS - 12}
         assert measurements["euler_sum"] == 12
+        assert quality["report_file"] == str(entry / f"{name}.quality.json")
         assert Path(quality["report_file"]).is_file()
 
         # What it was made from is in the file, and the large files are gone
@@ -70,16 +79,21 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
             assert config["chiltepin"]["jigsaw"] == generated["tools"]["jigsaw"]
             code = mesh["densityFunctionCode"][:].tobytes().decode()
             assert f"hfun_min = {SPACING!r}" in code
-        assert sorted(path.name for path in mesh_dir.iterdir() if path.is_file()) == [
+        assert sorted(path.name for path in mesh_dir.iterdir()) == [
+            "globe.graph.info",
+            "globe.graph.info.part.4",
+            "globe.mesh.json",
+            "globe.static.nc",
+        ]
+        assert sorted(path.name for path in entry.iterdir()) == [
             "GEOM.msh",
             "ICOS.msh",
             "MESH.jig",
             "MESH.log",
-            "globe.graph.info",
-            "globe.graph.info.part.4",
-            "globe.mesh.json",
-            "globe.quality.json",
-            "globe.static.nc",
+            f"{name}.graph.info",
+            f"{name}.mesh.json",
+            f"{name}.quality.json",
+            f"{name}.static.nc",
         ]
         record = json.loads((mesh_dir / "globe.mesh.json").read_text())
         assert record["generated"] == generated
@@ -102,21 +116,90 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert again["quality"]["passed"]
         assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
 
-    # A new agent finds it too, and with overwrite makes it again
+    # A new agent finds it too. With overwrite, the named mesh is made again
+    # from the made mesh, which is shared, so it is not made again.
     async with launch_mesh_agent("restart", with_mpi=True) as agent:
         again = await agent.generate_mesh(REQUEST, mesh_data_dir)
         assert again["reused"] is True
         replaced = await agent.generate_mesh(REQUEST, mesh_data_dir, overwrite=True)
         assert "reused" not in replaced
-        assert replaced["generated"]["cells"] == CELLS
-        assert replaced["quality"]["passed"]
-        # The report is where the replaced mesh is, whether the request that
-        # replaced it or one that reuses it is asked, though it was written
-        # before the new mesh's directory was renamed
-        report_file = str(mesh_dir / "globe.quality.json")
-        assert replaced["quality"]["report_file"] == report_file
-        reused = await agent.generate_mesh(REQUEST, mesh_data_dir)
-        assert reused["reused"] is True
-        assert reused["quality"]["report_file"] == report_file
-        assert Path(report_file).is_file()
-    assert len(list((work / "logs").glob("jigsaw.*.stderr"))) == runs + 1
+        assert replaced["generated"] == generated
+        assert replaced["quality"]["report_file"] == quality["report_file"]
+        assert Path(replaced["partitions"][4]).is_file()
+    assert len(list((work / "logs").glob("jigsaw.*.stderr"))) == runs
+
+
+# 7680 / 500 = 15.4 divisions, so 15, with 10 * 15^2 + 2 cells
+CUT_RESOLUTION = "500km"
+CUT_CELLS = 2252
+# A region must reach at least two cells from its center
+CIRCLE = {"center_lat": 39.0, "center_lon": -105.0, "radius_km": 2500.0}
+ELLIPSE = {
+    "center_lat": 39.0,
+    "center_lon": -105.0,
+    "semi_major_axis_km": 3000.0,
+    "semi_minor_axis_km": 2000.0,
+}
+
+
+def cut(name, shape, block):
+    return {
+        "resolution": CUT_RESOLUTION,
+        "name": name,
+        "regional": {"create_region": {shape: dict(block)}},
+    }
+
+
+@pytest.mark.asyncio
+async def test_real_cuts_from_a_made_global_mesh(
+    mesh_test_directory, launch_mesh_agent
+):
+    """Cut a region at a made resolution, then share its global mesh."""
+    meshes = mesh_test_directory / "meshes"
+    mesh_data_dir = str(meshes)
+    logs = mesh_test_directory / "work" / "logs"
+    runs = len(list(logs.glob("jigsaw.*.stderr")))
+    async with launch_mesh_agent("cut", with_mpi=True) as agent:
+        # The cut makes the global mesh of its resolution first
+        circle = await agent.generate_mesh(
+            cut("circle", "circle", CIRCLE), mesh_data_dir
+        )
+        assert len(list(logs.glob("jigsaw.*.stderr"))) == runs + 1
+        source = circle["source"]
+        assert source["reused"] is False and source["cells"] == CUT_CELLS
+        assert source["generated"]["cells"] == CUT_CELLS
+        # The cut has no report of its own, but points to its source's
+        assert "quality" not in circle
+        assert source["quality"]["passed"], source["quality"]
+        assert Path(source["quality"]["report_file"]).is_file()
+        assert Path(source["static"]).parent.parent == meshes / "made"
+        with Dataset(circle["static"]) as mesh:
+            cells = mesh.dimensions["nCells"].size
+        assert 0 < cells < CUT_CELLS
+        record = json.loads((meshes / "circle" / "circle.mesh.json").read_text())
+        assert record["source"]["static"] == source["static"]
+
+        # A global mesh at the resolution links the same made mesh
+        globe = await agent.generate_mesh(
+            {"resolution": CUT_RESOLUTION, "name": "globe500"}, mesh_data_dir
+        )
+        assert Path(globe["static"]).resolve() == Path(source["static"])
+        assert globe["generated"] == source["generated"]
+
+        # Another cut is cut from it too, and nothing is made again
+        ellipse = await agent.generate_mesh(
+            cut("ellipse", "ellipse", ELLIPSE), mesh_data_dir
+        )
+        assert ellipse["source"]["reused"] is True
+        assert ellipse["source"]["static"] == source["static"]
+        assert len(list(logs.glob("jigsaw.*.stderr"))) == runs + 1
+
+        # A reused cut still points to its source and its report
+        again = await agent.generate_mesh(
+            cut("circle", "circle", CIRCLE), mesh_data_dir
+        )
+        assert again["reused"] is True
+        assert (
+            again["source"]["quality"]["report_file"]
+            == (source["quality"]["report_file"])
+        )
