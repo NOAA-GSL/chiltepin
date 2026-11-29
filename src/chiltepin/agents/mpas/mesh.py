@@ -3,6 +3,7 @@
 """Generate MPAS meshes."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -58,6 +59,9 @@ _MKGRID_REF = "feature/nesting"
 _MESH_TOOLS_COMMIT = "4967f0fbb278584c11b3057c3eb4396d199f030b"
 # Names of the downloaded global mesh files, which a mesh name must not reuse
 _SHARED_MESH_FILE_RE = re.compile(r"x1\.[0-9]+\.(static\.nc|graph\.info)")
+# Directory in mesh_data_dir of the made global meshes, which named global
+# meshes and cuts share, so a mesh name must not be it
+_MADE_DIR = "made"
 
 
 # Longest prompt a prompt action takes, in characters
@@ -280,6 +284,9 @@ class _MeshBehavior:
         # Serializes downloads of each global mesh to each directory, so a
         # request never replaces a mesh file another one is reading
         self._download_locks: Dict[Any, asyncio.Lock] = {}
+        # Serializes making each made global mesh, so concurrent requests for
+        # it make it once
+        self._made_locks: Dict[str, asyncio.Lock] = {}
 
         # Mesh data
         self.mesh_data_url = "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes"
@@ -312,6 +319,7 @@ class _MeshBehavior:
         state = self.__dict__.copy()
         del state["_install_lock"]
         del state["_download_locks"]
+        del state["_made_locks"]
         return state
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
@@ -319,6 +327,7 @@ class _MeshBehavior:
         self.__dict__.update(state)
         self._install_lock = asyncio.Lock()
         self._download_locks = {}
+        self._made_locks = {}
 
     # -------------------------------------------------------------------------
     # Helpers
@@ -391,9 +400,10 @@ class _MeshBehavior:
         """Return what makes a validated request's mesh: what an existing one must match.
 
         That is the resolution, the ``regional`` block, and the version of the
-        tool that makes a regional mesh. A global mesh that is made, not
-        downloaded, also has its number of divisions and the versions of the three
-        tools that make it. Rank counts and ``plot`` are not part
+        tool that makes a regional mesh. A mesh that is, or is cut from, a
+        global mesh that is made, not downloaded, also has the made mesh's
+        identity: its number of divisions and the versions of the three tools
+        that make it. Rank counts and ``plot`` are not part
         of it, since they add to a mesh without changing it. Optional numbers
         are filled in with their defaults, and an ellipse's orientation is
         written within one turn, as the mesh is made with them, so a request
@@ -417,17 +427,24 @@ class _MeshBehavior:
             identity["mpas_tools_version"] = self.mpas_tools_version
         if regional is not None and "create_region" in regional:
             identity["limited_area_version"] = self.limited_area_version
-        if self._is_generated_global(mesh_config):
-            # Made by JIGSAW, so the tools that make it are part of it. Refs are
-            # compared, not the commits they resolved to, so a request needs no
-            # install to find its mesh. The commits are in the record.
-            identity["division"] = _global_mesh.division(
-                self._parse_resolution_km(identity["resolution"])
-            )
-            identity["jigsaw_version"] = self.jigsaw_version
-            identity["mkgrid_version"] = self.mkgrid_version
-            identity["mesh_tools_version"] = self.mesh_tools_version
+        if self._uses_made_mesh(mesh_config):
+            identity.update(self._made_identity(identity["resolution"]))
         return identity
+
+    def _made_identity(self, resolution: str) -> Dict[str, Any]:
+        """Return what makes the made global mesh of a resolution.
+
+        That is its number of divisions and the versions of the three tools
+        that make it. Refs are compared, not the commits they resolved to, so a
+        request needs no install to find its mesh. The commits are in the
+        record.
+        """
+        return {
+            "division": _global_mesh.division(self._parse_resolution_km(resolution)),
+            "jigsaw_version": self.jigsaw_version,
+            "mkgrid_version": self.mkgrid_version,
+            "mesh_tools_version": self.mesh_tools_version,
+        }
 
     def _canonical_resolution(self, resolution: Any) -> Any:
         """Return a downloaded mesh's resolution as it is named, however it is written.
@@ -442,17 +459,19 @@ class _MeshBehavior:
                     return name
         return resolution
 
-    def _is_generated_global(self, mesh_config: Dict[str, Any]) -> bool:
-        """Whether a validated request is for a global mesh that is made, not downloaded.
+    def _uses_made_mesh(self, mesh_config: Dict[str, Any]) -> bool:
+        """Whether a validated request needs a global mesh that is made, not downloaded.
 
-        A global mesh is downloaded if its resolution is one of the UCAR meshes,
-        and made with JIGSAW at any other.
+        That is a global mesh, or a ``create_region`` cut from one, at a
+        resolution that is not one of the UCAR meshes. Those are downloaded,
+        and any other is made with JIGSAW.
         """
+        regional = mesh_config.get("regional")
         return (
-            mesh_config.get("regional") is None
-            and self._canonical_resolution(mesh_config.get("resolution", "120km"))
-            not in self.resolution_cells
-        )
+            regional is None or "create_region" in regional
+        ) and self._canonical_resolution(
+            mesh_config.get("resolution", "120km")
+        ) not in self.resolution_cells
 
     @staticmethod
     def _mesh_record_path(mesh_dir: Path, mesh_name: str) -> Path:
@@ -467,12 +486,14 @@ class _MeshBehavior:
         identity: Dict[str, Any],
         partitions: Dict[int, str],
         generated: Optional[Dict[str, Any]] = None,
+        source: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Write a mesh's record, with the Metis version of each partition.
 
         A mesh made with JIGSAW also has ``generated``, how it was made, such as
-        the commits of the tools. It is written to a temporary file and renamed,
-        so a record is never partly written.
+        the commits of the tools, and a cut has ``source``, the global mesh it
+        was cut from. It is written to a temporary file and renamed, so a
+        record is never partly written.
         """
         record: Dict[str, Any] = {
             "mesh": identity,
@@ -480,6 +501,8 @@ class _MeshBehavior:
         }
         if generated is not None:
             record["generated"] = generated
+        if source is not None:
+            record["source"] = source
         path = cls._mesh_record_path(mesh_dir, mesh_name)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
         try:
@@ -488,6 +511,17 @@ class _MeshBehavior:
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
+
+    @staticmethod
+    def _recorded_source(source: Optional[Dict[str, Any]]) -> Optional[Dict]:
+        """Return what a cut's record keeps of its source: all but the report.
+
+        The report is read from beside the source when the cut is reused, and
+        whether the source was there is of the request that made the cut.
+        """
+        if source is None:
+            return None
+        return {k: v for k, v in source.items() if k not in ("quality", "reused")}
 
     @classmethod
     def _read_mesh_record(cls, mesh_dir: Path, mesh_name: str) -> Optional[Dict]:
@@ -590,7 +624,8 @@ class _MeshBehavior:
             invalid ``resolution``, ``name``, ``init_ranks``, ``forecast_ranks``,
             ``regional`` block or ``plot``. A name must be at most 200 bytes long, must
             not contain control characters, and must not be that of a downloaded
-            global mesh file. A ``project_hexes`` mesh must not reach a pole. A
+            global mesh file or ``made``. A ``project_hexes`` mesh must not reach
+            a pole. A
             request with a ``prompt`` must not have a ``resolution`` or
             ``regional`` block, and must have a valid ``model``, ``buffer_km``
             and ``reasoning_effort``.
@@ -612,20 +647,10 @@ class _MeshBehavior:
         if regional is not None:
             self._validate_regional(regional)
         resolution = self._canonical_resolution(mesh_config.get("resolution", "120km"))
-        if regional is not None and "create_region" in regional:
-            # create_region cuts a region from a downloaded global mesh, so only
-            # the available resolutions can be used
-            if (
-                not isinstance(resolution, str)
-                or resolution not in self.resolution_cells
-            ):
-                raise ValueError(
-                    f"Resolution {resolution!r} not supported. "
-                    f"Available: {list(self.resolution_cells.keys())}"
-                )
-        elif regional is None:
-            # A global mesh is downloaded at one of the available resolutions,
-            # and made with JIGSAW at any other
+        if regional is None or "create_region" in regional:
+            # A global mesh, and the one create_region cuts a region from, is
+            # downloaded at one of the available resolutions, and made with
+            # JIGSAW at any other
             if (
                 not isinstance(resolution, str)
                 or resolution not in self.resolution_cells
@@ -666,6 +691,11 @@ class _MeshBehavior:
         if _SHARED_MESH_FILE_RE.fullmatch(mesh_name):
             raise ValueError(
                 f"Mesh name {mesh_name!r} is the name of a downloaded global mesh file"
+            )
+        if mesh_name == _MADE_DIR:
+            raise ValueError(
+                f"Mesh name {mesh_name!r} is the name of the directory of the made "
+                "global meshes"
             )
 
     @staticmethod
@@ -3046,7 +3076,7 @@ class _MeshBehavior:
             await self.install_prompting()
         if self._partition_ranks(mesh_config):
             await self.install_metis()
-        if self._is_generated_global(mesh_config):
+        if self._uses_made_mesh(mesh_config):
             await self.install_global_mesh_tools()
         regional = mesh_config.get("regional") or {}
         if "project_hexes" in regional:
@@ -3113,6 +3143,129 @@ class _MeshBehavior:
                 f"{program} did not write {path.name}, "
                 f"see {log}.stdout and {log}.stderr"
             )
+
+    def _made_entry(self, resolution: str, mesh_data_dir: Path) -> Tuple[Path, str]:
+        """Return the directory and file name of a resolution's made global mesh.
+
+        It is ``<mesh_data_dir>/made/x1.<cells>.<key>``, where ``<key>`` is a
+        hash of the made mesh's identity, so meshes the tools of other versions
+        make are kept apart. Its files are named ``x1.<cells>``, as the
+        downloaded meshes are.
+        """
+        identity = self._made_identity(resolution)
+        cells = _global_mesh.cell_count(identity["division"])
+        text = json.dumps(identity, sort_keys=True).encode()
+        key = hashlib.sha256(text).hexdigest()[:12]
+        name = f"x1.{cells}"
+        return mesh_data_dir / _MADE_DIR / f"{name}.{key}", name
+
+    def _read_made_mesh(
+        self, entry: Path, name: str, resolution: str
+    ) -> Optional[Dict[str, Any]]:
+        """Return a finished made global mesh, or None if there is none.
+
+        It is finished if its record is of the resolution's made mesh and its
+        mesh and graph are there. Its quality report is read from beside it,
+        and left out if it cannot be read.
+        """
+        record = self._read_mesh_record(entry, name)
+        if record is None or record["mesh"] != self._made_identity(resolution):
+            return None
+        static = entry / f"{name}.static.nc"
+        graph = entry / f"{name}.graph.info"
+        if not (static.is_file() and graph.is_file()):
+            return None
+        found: Dict[str, Any] = {
+            "static": str(static),
+            "graph": str(graph),
+            "cells": int(name.removeprefix("x1.")),
+            "generated": record.get("generated"),
+        }
+        report = self._read_quality(static)
+        if report is not None:
+            found["quality"] = report
+        return found
+
+    def _read_quality(self, static: Path) -> Optional[Dict[str, Any]]:
+        """Return the quality report beside a mesh, naming where it is, or None."""
+        report_file = self._quality_path(static)
+        try:
+            report = json.loads(report_file.read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(report, dict):
+            return None
+        # Where it is now, not where it was written: a made mesh's report is
+        # written before its directory is renamed into place
+        report["report_file"] = str(report_file)
+        return report
+
+    async def _made_global_mesh(
+        self, resolution: str, mesh_data_dir: Path
+    ) -> Dict[str, Any]:
+        """Return the made global mesh of a resolution, making it if there is none.
+
+        Made global meshes are shared by every request in ``mesh_data_dir``, as
+        the downloaded ones are: a named global mesh links to one, and a cut is
+        cut from one. One is made in a new directory beside where it goes, and
+        renamed into place once it is complete, so a mesh that is there is
+        whole, and a failure leaves nothing. Concurrent requests of this agent
+        for one wait, and it is made once. If another agent puts it in place
+        first, that one is used.
+
+        Returns
+        -------
+        dict
+            ``{"static": path, "graph": path, "cells": count, "generated": how
+            it was made, "quality": report, "reused": whether it was there}``.
+            ``quality`` is left out if its report cannot be read.
+
+        Raises
+        ------
+        RuntimeError
+            If something that is not a finished made mesh has its place, or as
+            ``_generate_global_mesh()`` raises.
+        """
+        entry, name = self._made_entry(resolution, mesh_data_dir)
+        lock = self._made_locks.setdefault(str(entry), asyncio.Lock())
+        async with lock:
+            found = self._read_made_mesh(entry, name, resolution)
+            if found is not None:
+                return {**found, "reused": True}
+            if entry.exists() or entry.is_symlink():
+                raise RuntimeError(
+                    f"{entry} exists but is not a finished global mesh. Remove it "
+                    "so the mesh is made again."
+                )
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            build = entry.with_name(f".{entry.name}.new-{uuid.uuid4().hex[:8]}")
+            build.mkdir()
+            try:
+                made = await self._generate_global_mesh(build, name, resolution)
+                self._write_mesh_record(
+                    build, name, self._made_identity(resolution), {}, made["generated"]
+                )
+                try:
+                    build.rename(entry)
+                except OSError:
+                    # Another agent may have put its mesh in place first
+                    found = self._read_made_mesh(entry, name, resolution)
+                    if found is None:
+                        raise
+                    return {**found, "reused": True}
+            finally:
+                if build.exists():
+                    self._remove_mesh_dir(build)
+            static = entry / f"{name}.static.nc"
+            return {
+                "static": str(static),
+                "graph": str(entry / f"{name}.graph.info"),
+                "cells": int(name.removeprefix("x1.")),
+                "generated": made["generated"],
+                # A report that could not be written has no file to read
+                "quality": self._read_quality(static) or made["quality"],
+                "reused": False,
+            }
 
     async def _generate_global_mesh(
         self, mesh_dir: Path, mesh_name: str, resolution: str
@@ -3335,11 +3488,12 @@ class _MeshBehavior:
         resolution: str,
         config: Dict[str, Any],
         mesh_data_dir: Path,
-    ) -> Dict[str, str]:
+    ) -> Dict[str, Any]:
         """Cut a regional mesh from a global mesh with create_region.
 
-        The global mesh of ``resolution`` is downloaded to ``mesh_data_dir``
-        unless it is already there, and is linked into ``mesh_dir`` while the
+        The global mesh of ``resolution`` is downloaded to ``mesh_data_dir`` at
+        a UCAR resolution, and made in its ``made`` directory at any other,
+        unless it is already there. It is linked into ``mesh_dir`` while the
         tool runs. Everything else is written in ``mesh_dir``, which the caller
         created and removes if this fails. The points file stays there, and the
         mesh and graph end up named after the mesh.
@@ -3355,28 +3509,35 @@ class _MeshBehavior:
         config : dict
             A validated ``regional.create_region`` block
         mesh_data_dir : Path
-            Absolute path of the directory holding the downloaded global meshes
+            Absolute path of the directory holding the shared global meshes
 
         Returns
         -------
         dict
-            ``{"static": path, "graph": path}``
+            ``{"static": path, "graph": path, "source": global mesh}``, where
+            ``source`` has the global mesh's ``static``, ``graph`` and
+            ``cells``, and for a made one, as ``_made_global_mesh()`` returns.
 
         Raises
         ------
         RuntimeError
             If MPAS-Limited-Area cannot be installed, the global mesh cannot be
-            downloaded, or create_region fails or does not write its files.
+            downloaded or made, or create_region fails or does not write its
+            files.
         """
         # Write the points first, so a value the tool cannot take fails at once
         points = self._create_region_points(config)
         (mesh_dir / _REGION_POINTS).write_text(points)
         await self.install_limited_area()
-        parent = await self.download_global_mesh(resolution, str(mesh_data_dir))
+        if resolution in self.resolution_cells:
+            parent = await self.download_global_mesh(resolution, str(mesh_data_dir))
+            source = {**parent, "cells": self.resolution_cells[resolution]}
+        else:
+            source = await self._made_global_mesh(resolution, mesh_data_dir)
         call_id = uuid.uuid4().hex[:8]
 
         link = mesh_dir / _REGION_PARENT
-        link.symlink_to(Path(parent["static"]).resolve())
+        link.symlink_to(Path(source["static"]).resolve())
         try:
             await self._run_program(
                 self._run_create_region, "create_region", call_id, str(mesh_dir)
@@ -3392,7 +3553,7 @@ class _MeshBehavior:
         graph = mesh_dir / f"{mesh_name}.graph.info"
         mesh_file.replace(static)
         graph_file.replace(graph)
-        return {"static": str(static), "graph": str(graph)}
+        return {"static": str(static), "graph": str(graph), "source": source}
 
     # -------------------------------------------------------------------------
     # Public agent actions — Mesh operations
@@ -3488,7 +3649,11 @@ class _MeshBehavior:
         """Generate requested mesh.
 
         Without a ``regional`` block the request is for a global mesh, which is
-        downloaded. With one, a regional mesh is generated. Tools the request
+        downloaded at a UCAR resolution and made with JIGSAW at any other. With
+        one, a regional mesh is generated, or cut from the global mesh of its
+        resolution, downloaded or made as a global request's is. A made global
+        mesh is kept in ``mesh_data_dir/made`` and shared by every global
+        request and cut at its resolution, as a downloaded one is. Tools the request
         needs, such as Metis for partitioning or the program that makes a
         regional mesh, are installed first if they are not already installed.
         A requested plot is drawn last, once the mesh and its partitions are
@@ -3507,9 +3672,9 @@ class _MeshBehavior:
         mesh_config : dict
             Optional ``resolution`` (default ``"120km"``) and ``name``
             (default ``"mesh_<resolution>"``). A global mesh, and a regional
-            mesh cut from one with ``create_region``, must use one of the
-            supported global resolutions. A ``project_hexes`` mesh may use any
-            positive number of kilometers, such as ``"2km"``. Optional
+            mesh cut from one with ``create_region``, may use any resolution a
+            global mesh can be made at, 0.91km to 5120km. A ``project_hexes``
+            mesh may use any positive number of kilometers, such as ``"2km"``. Optional
             ``init_ranks`` and
             ``forecast_ranks`` are positive integers giving MPI rank counts to
             partition the mesh graph for. A count of 1 needs no partition.
@@ -3553,6 +3718,13 @@ class _MeshBehavior:
             - plot_error: why the plot failed, or that it was drawn without
               some map layers, present only then. A plot that fails does not
               fail the request.
+            - generated, quality: for a global mesh that is made, how it was
+              made and its quality report
+            - source: for a ``create_region`` mesh, the global mesh it was cut
+              from: its ``static``, ``graph`` and ``cells``, and for a made
+              one, ``generated``, ``quality`` (its report, with the path of the
+              report file) and ``reused`` (whether it was made before this
+              request). A cut has no quality report of its own.
             - mesh_config: for a request with a prompt, the request it was
               made into, which makes the same mesh again without the prompt
             - reused: True, present only if the mesh existed and was reused
@@ -3566,14 +3738,18 @@ class _MeshBehavior:
         ValueError
             If ``mesh_config`` is not a dict, or the name, resolution, a rank
             count or the ``regional`` block is invalid. A name must not be that
-            of a downloaded global mesh file such as ``x1.2562.graph.info``.
+            of a downloaded global mesh file such as ``x1.2562.graph.info``, or
+            ``made``.
             For a request with a prompt, also as ``mesh_config_from_prompt()``
             raises.
         RuntimeError
             If a resource the request needs is not defined (``service`` for a
-            global or ``create_region`` mesh, ``compute`` for a regional mesh or
-            partitioning), or a download, tool install, program run or partition
-            fails, or for a request with a prompt, as
+            global or ``create_region`` mesh, ``compute`` for a regional mesh,
+            partitioning or a made global mesh, and ``mpi`` for a global mesh or
+            cut at a resolution that is made), or a download, tool install,
+            program run or partition fails, or something that is not a
+            finished made global mesh has its place, or for a request with a
+            prompt, as
             ``mesh_config_from_prompt()`` raises.
         """
         self._validate_mesh_config(mesh_config)
@@ -3597,14 +3773,15 @@ class _MeshBehavior:
         # Check resources before creating anything, so a request that cannot
         # finish downloads nothing and leaves nothing behind. Installing a tool
         # that is missing checks that it has the resources it needs.
-        generated = self._is_generated_global(mesh_config)
-        # Tools are installed from the service resource, and made global meshes
-        # are made on compute and mkgrid runs on mpi
+        made = self._uses_made_mesh(mesh_config)
+        # Tools are installed from the service resource, and made global meshes,
+        # which global meshes and cuts use, are made on compute and mkgrid runs
+        # on mpi
         downloads = regional is None or "create_region" in regional
         needed = ["service"] if downloads else []
-        if regional is not None or ranks or generated:
+        if regional is not None or ranks or made:
             needed.append("compute")
-        if generated:
+        if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
@@ -3667,15 +3844,19 @@ class _MeshBehavior:
         try:
             # Install tools before downloading so a failure wastes no download
             await self._install_tools(mesh_config, plotting=False)
-            if regional is None and resolution not in self.resolution_cells:
-                # Global mesh at a resolution UCAR does not have, made with JIGSAW
-                result = await self._generate_global_mesh(
-                    mesh_dir, mesh_name, resolution
-                )
-                generated = result["generated"]
-            elif regional is None:
-                # Global mesh, downloaded precomputed from UCAR
-                paths = await self.download_global_mesh(resolution, str(mesh_data_dir))
+            if regional is None:
+                if resolution in self.resolution_cells:
+                    # Downloaded precomputed from UCAR
+                    paths = await self.download_global_mesh(
+                        resolution, str(mesh_data_dir)
+                    )
+                else:
+                    # At a resolution UCAR does not have, made with JIGSAW
+                    paths = await self._made_global_mesh(resolution, mesh_data_dir)
+                    generated = paths["generated"]
+                    result["generated"] = generated
+                    if "quality" in paths:
+                        result["quality"] = paths["quality"]
                 for key, suffix in (("static", "static.nc"), ("graph", "graph.info")):
                     link = mesh_dir / f"{mesh_name}.{suffix}"
                     link.symlink_to(Path(paths[key]).resolve())
@@ -3701,6 +3882,7 @@ class _MeshBehavior:
                 identity,
                 {rank: self.metis_version for rank in ranks},
                 generated,
+                self._recorded_source(result.get("source")),
             )
             complete = True
         finally:
@@ -3759,15 +3941,10 @@ class _MeshBehavior:
             result["partitions"] = {
                 rank: moved(path) for rank, path in made["partitions"].items()
             }
-        if "generated" in made:
-            result["generated"] = made["generated"]
-        if "quality" in made:
-            # Its report was written in the directory that has since been renamed
-            result["quality"] = dict(made["quality"])
-            if result["quality"].get("report_file"):
-                result["quality"]["report_file"] = moved(
-                    result["quality"]["report_file"]
-                )
+        # The global mesh of these, and its report, are shared, so they stay
+        for key in ("generated", "quality", "source"):
+            if key in made:
+                result[key] = made[key]
         return result
 
     @staticmethod
@@ -3848,27 +4025,32 @@ class _MeshBehavior:
             if needed:
                 kept = {rank: v for rank, v in made.items() if rank not in needed}
                 generated = record.get("generated")
+                source = record.get("source")
                 self._write_mesh_record(
-                    mesh_dir, mesh_name, record["mesh"], kept, generated
+                    mesh_dir, mesh_name, record["mesh"], kept, generated, source
                 )
                 await self.partition_mesh(str(graph), needed)
                 kept.update({rank: self.metis_version for rank in needed})
                 self._write_mesh_record(
-                    mesh_dir, mesh_name, record["mesh"], kept, generated
+                    mesh_dir, mesh_name, record["mesh"], kept, generated, source
                 )
             result["partitions"] = {rank: f"{graph}.part.{rank}" for rank in ranks}
         if isinstance(record.get("generated"), dict):
+            # A made global mesh, whose report is beside the shared mesh it
+            # links to
             result["generated"] = record["generated"]
-            report_file = self._quality_path(static)
-            try:
-                report = json.loads(report_file.read_text())
-            except (OSError, ValueError):
-                report = None
-            if isinstance(report, dict):
-                # Where it is now, not where it was written: a replaced mesh's
-                # report was written before its directory was renamed
-                report["report_file"] = str(report_file)
+            report = self._read_quality(static.resolve())
+            if report is not None:
                 result["quality"] = report
+        source = record.get("source")
+        if isinstance(source, dict) and isinstance(source.get("static"), str):
+            result["source"] = dict(source)
+            if "generated" in source:
+                # A made global mesh, which this request did not make
+                result["source"]["reused"] = True
+                report = self._read_quality(Path(source["static"]))
+                if report is not None:
+                    result["source"]["quality"] = report
         result["reused"] = True
         return result
 

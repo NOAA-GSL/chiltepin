@@ -1052,11 +1052,22 @@ def test_huge_create_region_orientation_is_still_a_finite_angle():
     assert 0 <= angle < 360
 
 
-@pytest.mark.parametrize("resolution", ["2km", "50km", "0.5km"])
-def test_create_region_needs_a_downloadable_resolution(behavior, resolution):
+@pytest.mark.parametrize("resolution", ["2km", "50km", "0.91km", "5120km"])
+def test_create_region_cuts_any_resolution_a_global_mesh_can_be_made_at(
+    behavior, resolution
+):
     config = create_region_config()
     config["resolution"] = resolution
-    with pytest.raises(ValueError, match="not supported. Available"):
+    behavior._validate_mesh_config(config)
+
+
+@pytest.mark.parametrize("resolution", ["0.5km", "6000km", "abc", 7.3])
+def test_create_region_needs_a_resolution_a_global_mesh_can_be_made_at(
+    behavior, resolution
+):
+    config = create_region_config()
+    config["resolution"] = resolution
+    with pytest.raises(ValueError, match="can be made at 0.91km to|is not valid"):
         behavior._validate_mesh_config(config)
 
 
@@ -2788,6 +2799,12 @@ async def test_create_region_mesh(monkeypatch, behavior, region):
     assert result == {
         "static": str(region.mesh_dir / "cut.static.nc"),
         "graph": str(region.mesh_dir / "cut.graph.info"),
+        # The downloaded mesh it was cut from
+        "source": {
+            "static": str(region.output / "x1.2562.static.nc"),
+            "graph": str(region.output / "x1.2562.graph.info"),
+            "cells": 2562,
+        },
     }
     assert (region.mesh_dir / "cut.static.nc").read_text() == "cut region.static.nc"
     assert (region.mesh_dir / "cut.graph.info").read_text() == "cut region.graph.info"
@@ -2995,6 +3012,11 @@ async def test_generate_create_region_mesh(cutting, behavior, shape):
     assert result == {
         "static": str(mesh_dir / "cut.static.nc"),
         "graph": str(mesh_dir / "cut.graph.info"),
+        "source": {
+            "static": str(cutting.output / "x1.2562.static.nc"),
+            "graph": str(cutting.output / "x1.2562.graph.info"),
+            "cells": 2562,
+        },
     }
     assert cutting.seen["points"] == POINTS[shape]
     assert {path.name for path in mesh_dir.iterdir()} == {
@@ -4086,6 +4108,11 @@ async def test_overwrite_replaces_a_different_mesh(cutting, behavior):
     assert result == {
         "static": str(mesh_dir / "cut.static.nc"),
         "graph": str(mesh_dir / "cut.graph.info"),
+        "source": {
+            "static": str(cutting.output / "x1.2562.static.nc"),
+            "graph": str(cutting.output / "x1.2562.graph.info"),
+            "cells": 2562,
+        },
     }
     assert (
         read_record(mesh_dir, "cut")["mesh"]["regional"]
