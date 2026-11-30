@@ -855,3 +855,35 @@ def test_the_fork_s_yaml_nests_the_refinements():
         "center_longitude": -105.5,
         "radius": 600.0,
     }
+
+
+def test_a_child_that_fits_exactly_passes():
+    """A 1500 + 1000 km child in a 2500 km core is short by rounding alone."""
+    fit = refined(
+        {
+            **region("circle", {**OUTER, "radius_km": 2500.0}, 60.0),
+            "refinements": [region("circle", {**OUTER, "radius_km": 1500.0}, 30.0)],
+        },
+        background=240.0,
+    )
+    parent, child = fit["regions"]
+    assert child["transition_km"] == pytest.approx(1000.0)
+    assert abs(R.overreach_km(child, parent)) < R.FIT_TOLERANCE_KM
+    R.check_overlaps(fit)
+
+
+def test_nested_start_points_have_none_in_transitions(tmp_path, icosahedron):
+    faces = R.icosahedron_faces(icosahedron)
+    R.write_points(tmp_path / "INIT.msh", all_points(faces, 4) * EARTH)
+    outer = {**region("circle", {**OUTER, "radius_km": 5000.0}, 240.0)}
+    outer["refinements"] = [region("circle", {**OUTER, "radius_km": 2400.0}, 120.0)]
+    result = refined(outer, background=1920.0, scale=0.05)
+    R.check_overlaps(result)
+    start = R.start_points(tmp_path / "INIT.msh", icosahedron, result)
+    size = R.size_km(result, start / np.linalg.norm(start, axis=1, keepdims=True))
+    # Each resolution's own points, where the size is that resolution
+    assert set(np.round(size, 6)) == {120.0, 240.0, 1920.0}
+    every = {parts: all_points(faces, parts) for parts in (32, 64)}
+    for resolution, parts in ((240.0, 32), (120.0, 64)):
+        expected = np.isclose(R.size_km(result, every[parts]), resolution).sum()
+        assert (size == resolution).sum() == expected > 0

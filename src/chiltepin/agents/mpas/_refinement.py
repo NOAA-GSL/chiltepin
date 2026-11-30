@@ -50,6 +50,8 @@ PROFILE_SLOPES = {"linear": 1.0, "smoothstep": 30.0 / 16.0}
 MIN_CELLS_ACROSS = 100
 # Most levels of refinements: those of the background, and of theirs in turn
 MAX_DEPTH = 5
+# How far past its parent's core a child may reach, by rounding
+FIT_TOLERANCE_KM = 1e-6
 # The size grid's spacing: at most this, and at least this many points across
 # the narrowest transition, but never finer than half the finest cells, and
 # never with more than this many points
@@ -536,7 +538,8 @@ def check_overlaps(refinement: Dict[str, Any]) -> None:
         if child["parent"] is None:
             continue
         past = overreach_km(child, regions[child["parent"]])
-        if past > 0.0:
+        # A child that fits exactly is short by rounding alone
+        if past > FIT_TOLERANCE_KM:
             raise ValueError(
                 f"{label(child['path'])}, with its "
                 f"{child['transition_km']:.0f} km transition, reaches "

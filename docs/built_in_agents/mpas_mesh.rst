@@ -933,8 +933,8 @@ installed, downloaded or made:
   than a hemisphere;
 * two regions of one parent, or of the background, whose transitions would
   meet, or a child that, with its transition, reaches past its parent's core.
-  Each boundary is checked at points a hundredth of the narrower transition
-  apart, but from 1 to 10 km. This measures many points, so it runs on the
+  Each boundary is checked at points a hundredth of a transition apart, but
+  from 1 to 10 km: the narrower of two siblings', or the child's own. This measures many points, so it runs on the
   ``compute`` resource, not in the agent: ``generate_mesh`` checks it right
   after the resources, if there are two regions or a nested one, and
   ``ensure_tools_installed`` does not check it;
