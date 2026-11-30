@@ -4082,7 +4082,8 @@ class _MeshBehavior:
             convex ``polygon`` (``vertices`` only), with optional
             ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
             ``transition_scale``, for a variable-resolution mesh made with
-            JIGSAW for its name alone. A refinement cannot have refinements.
+            JIGSAW for its name alone. A refinement may have refinements of its
+            own, inside its core, up to 5 levels.
 
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for

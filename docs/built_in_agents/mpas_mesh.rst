@@ -873,8 +873,8 @@ smooth change of size between them.
        ],
    }
 
-Each refinement has a ``resolution`` finer than the background's and one shape,
-which is its fine core: a ``circle`` (``center_lat``, ``center_lon``,
+Each refinement has a ``resolution`` finer than the background's, or its
+parent's, and one shape, which is its fine core: a ``circle`` (``center_lat``, ``center_lon``,
 ``radius_km``), an ``ellipse`` (``center_lat``, ``center_lon``,
 ``semi_major_axis_km``, ``semi_minor_axis_km`` and optionally
 ``orientation_degrees``, as for ``create_region``, whose major axis points at
@@ -891,6 +891,35 @@ changes by at most ``0.03 / transition_scale`` per distance. A 30 km region in a
 greater than 0, by default 1, and a larger one widens the transitions. These
 rules are those of the ``mpas_jigsaw`` repository's ``hfun.py``.
 
+A refinement may hold ``refinements`` of its own, regions inside it at finer
+resolutions, up to 5 levels in all:
+
+.. code-block:: python
+
+   {
+       "resolution": "240km",
+       "refinements": [
+           {
+               "resolution": "60km",
+               "circle": {"center_lat": 40, "center_lon": -100, "radius_km": 3000},
+               "refinements": [
+                   {
+                       "resolution": "30km",
+                       "circle": {"center_lat": 40, "center_lon": -100,
+                                  "radius_km": 1500},
+                   },
+               ],
+           },
+       ],
+   }
+
+A child's transition grows to its parent's resolution, not the background's,
+so it is ``scale * (parent - child) * m / 0.03`` km wide: 1000 km for the 30 km
+region above. Beyond it, the parent's size governs. A child, with its whole
+transition, must be inside its parent's core, as the fork requires, so a
+parent keeps a core of its own around its children. Children of one parent
+must not have transitions that meet, as regions of the background must not.
+
 Every resolution, the background's and each region's, is set to its
 icosahedral spacing, ``7680 / N`` for the nearest whole ``N``, as a global
 mesh's is, so a 13 km region is 12.995 km.
@@ -898,19 +927,20 @@ mesh's is, so a 13 km region is 12.995 km.
 A request that cannot be made raises ``ValueError`` before anything is
 installed, downloaded or made:
 
-* a region not finer than the background, or narrower than 100 of its cells
-  at its narrowest, as the fork requires;
+* a region not finer than its parent, or the background, or narrower than 100
+  of its cells at its narrowest, as the fork requires;
 * a polygon that is not convex, has its vertices out of order, or is larger
   than a hemisphere;
-* two regions whose transitions would meet. Each boundary is checked at points
-  a hundredth of the narrower transition apart, but from 1 to 10 km. This
-  measures many points, so it runs on the ``compute`` resource, not in the
-  agent: ``generate_mesh`` checks it right after the resources, and
+* two regions of one parent, or of the background, whose transitions would
+  meet, or a child that, with its transition, reaches past its parent's core.
+  Each boundary is checked at points a hundredth of the narrower transition
+  apart, but from 1 to 10 km. This measures many points, so it runs on the
+  ``compute`` resource, not in the agent: ``generate_mesh`` checks it right
+  after the resources, if there are two regions or a nested one, and
   ``ensure_tools_installed`` does not check it;
 * ``transition_profile`` or ``transition_scale`` without ``refinements``, or
   ``refinements`` with ``regional``;
-* a refinement with ``refinements`` of its own. Nested regions are not
-  supported yet.
+* more than 5 levels of refinements.
 
 The mesh is made as a made global mesh is, with these differences:
 
@@ -936,12 +966,16 @@ same.
 
 Its result has ``"generated"`` as a made global mesh's has, without
 ``expected_cells``, and with each region's ``refinements`` entry
-(``resolution_km``, ``division``, ``shape``, ``transition_km``), the
+(``path``, ``resolution_km``, ``division``, ``shape``, ``target_km``, the
+resolution its transition grows to, and ``transition_km``), the
 ``transition_profile`` and ``transition_scale``, the ``finest_spacing_km``,
 the size grid's ``hfun`` (``spacing_deg``, ``points`` and ``max_error``), and
 the number of ``start_points``. Its ``"quality"`` report has
-``refinement_zones``, the cells and non-hexagons of each region's core, of the
-transitions and of the background, which are reported and not graded. A size
+``refinement_zones``, the cells and non-hexagons of each region's core and of
+its transition, named by its path, such as ``core 0.0`` and ``transition
+0.0`` for the first region inside the first, and of the ``background``, which
+are reported and not graded. A region's core is its shape less its children
+and their transitions. The zones divide the mesh's cells. A size
 gradient above ``0.03 / transition_scale``, plus 2%, warns, as does a size grid
 whose error is above 1%. The mesh's ``mesh_config`` attribute holds the
 refinement in the fork's YAML, and ``check_mesh_quality`` reads it from there,
