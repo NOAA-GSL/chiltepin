@@ -528,7 +528,12 @@ def test_the_divided_icosahedron_has_its_count_of_points(icosahedron):
     assert nearest.max() / nearest.min() < 1.25
 
 
-def test_core_points_are_the_divided_icosahedron_s_in_the_core(icosahedron):
+@pytest.mark.parametrize("block", [64, 7])
+def test_core_points_are_the_divided_icosahedron_s_in_the_core(
+    icosahedron, monkeypatch, block
+):
+    # Small tiles have seams across the core, which crosses faces' edges
+    monkeypatch.setattr(R, "SUBDIVISION_BLOCK", block)
     faces = R.icosahedron_faces(icosahedron)
     result = refined(region("circle", CIRCLE, 120.0), background=480.0)
     core = R.core_points(faces, 64, result, 120.0)

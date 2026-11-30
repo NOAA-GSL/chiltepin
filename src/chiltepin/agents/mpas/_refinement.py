@@ -497,8 +497,9 @@ def separation_km(
     Each boundary is sampled no farther apart than a hundredth of the narrower
     transition, between ``OVERLAP_MIN_SPACING_KM`` and
     ``OVERLAP_MAX_SPACING_KM``, and its points' distances to the other shape
-    are exact, so the result is long by at most half that spacing. Points that cannot be within ``needed``, by their
-    distance to the other shape's center, are not measured.
+    are exact, so the result is long by at most half that spacing. Points
+    that cannot be within ``needed``, by their distance to the other shape's
+    center, are not measured.
     """
     centers = [center(r["shape"], r["block"]) for r in (first, second)]
     reaches = [reach_km(r["shape"], r["block"]) for r in (first, second)]
