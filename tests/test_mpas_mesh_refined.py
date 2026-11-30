@@ -268,8 +268,15 @@ async def test_a_check_that_cannot_run_fails_the_request(
     with pytest.raises(
         RuntimeError, match=f"Checking the refinement regions {message}"
     ):
-        await behavior.generate_mesh(REQUEST, str(tmp_path / "meshes"))
+        await behavior.generate_mesh(OVERLAPPING, str(tmp_path / "meshes"))
     assert pipeline.calls == []
+
+
+async def test_one_region_needs_no_overlap_task(
+    behavior, pipeline, start, overlaps, tmp_path
+):
+    await behavior.generate_mesh(REQUEST, str(tmp_path / "meshes"))
+    overlaps.assert_not_called()
 
 
 def test_the_overlap_task(behavior):

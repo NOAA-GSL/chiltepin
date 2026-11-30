@@ -4116,7 +4116,8 @@ class _MeshBehavior:
         if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
-        if "refinements" in mesh_config:
+        if len(mesh_config.get("refinements") or ()) > 1:
+            # One region has nothing to meet, so it needs no task
             await self._check_overlaps(mesh_config)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
         mesh_dir = request_mesh_data_dir / mesh_name
