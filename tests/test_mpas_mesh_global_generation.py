@@ -104,6 +104,8 @@ class Pipeline:
 
     def __init__(self, monkeypatch, behavior, report=None):
         self.calls = []
+        # The refinement and size grid each preparation of mkgrid's inputs got
+        self.refinements = []
         self.fail = {}  # step -> an error its future raises
         self.skip = set()  # steps that leave out their output
         self.prepared = {"points": 11067042, "triangles": 22134080}
@@ -122,8 +124,11 @@ class Pipeline:
                 (Path(mesh_dir) / "MESH.msh").write_text(TETRAHEDRON)
             return done_future(error=self.fail.get("jigsaw"))
 
-        def prepare(mesh_dir, requested, parts, spacing, tools, **kwargs):
+        def prepare(
+            mesh_dir, requested, parts, spacing, tools, refinement, hfun, **kwargs
+        ):
             self.calls.append(("prepare", mesh_dir, requested, parts, spacing, tools))
+            self.refinements.append((refinement, hfun))
             for name in ("SaveVertices", "SaveTriangles", "SaveDensity"):
                 (Path(mesh_dir) / name).write_text("data\n")
             return done_future(self.prepared, self.fail.get("prepare"))

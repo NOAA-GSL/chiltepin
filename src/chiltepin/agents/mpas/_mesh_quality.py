@@ -103,6 +103,10 @@ AREA_SUM_WARN, AREA_SUM_ERROR = 1.0e-5, 1.0e-3
 # ("a few percent"), and the one above which to warn
 GRADIENT_REFERENCE = 0.03
 GRADIENT_WARN = 0.05
+# A refined mesh's transitions are made for this gradient, over its
+# transition_scale, and more than this fraction above it warns
+REFINEMENT_GRADIENT = 0.03
+REFINEMENT_GRADIENT_TOLERANCE = 0.02
 # Ratio of a Voronoi edge to the distance between its cell centers. A regular
 # hexagon has 0.577. The band is reported, and values outside the limits warn.
 REGULARITY_BAND = (0.4, 0.8)
@@ -364,7 +368,18 @@ def _check(
     )
     del cell_xyz, vertex_xyz
     _areas(dataset, report, kind, radius, n_cells, on_vertex)
-    _sizes(dataset, report, to_km, on_edge, interior, resolution_km)
+    refinement = _recorded_refinement(dataset)
+    limit = GRADIENT_WARN
+    if refinement is not None:
+        # The transitions are made for this gradient, so more is a red flag
+        limit = (
+            REFINEMENT_GRADIENT
+            / float(refinement.get("scale", 1.0))
+            * (1.0 + REFINEMENT_GRADIENT_TOLERANCE)
+        )
+    _sizes(dataset, report, to_km, on_edge, interior, resolution_km, limit)
+    if refinement is not None:
+        _refinement_zones(dataset, report, sides, refinement)
     _boundary_layers(dataset, report, kind, on_cell, used)
     _partitions(mesh, report, n_cells, on_edge, interior)
 
@@ -650,8 +665,13 @@ def _areas(dataset, report, kind, radius, n_cells, on_vertex) -> None:
     )
 
 
-def _sizes(dataset, report, to_km, on_edge, interior, resolution_km) -> None:
-    """Measure spacing, its histogram, shape regularity and the change of size."""
+def _sizes(
+    dataset, report, to_km, on_edge, interior, resolution_km, limit=GRADIENT_WARN
+) -> None:
+    """Measure spacing, its histogram, shape regularity and the change of size.
+
+    A gradient of the nominal size above ``limit`` warns.
+    """
     import numpy as np
 
     dc = _read(dataset, "dcEdge").astype(np.float64)
@@ -707,11 +727,12 @@ def _sizes(dataset, report, to_km, on_edge, interior, resolution_km) -> None:
         "p99": float(np.percentile(gradient, 99)),
         "fraction_above_reference": float((gradient > GRADIENT_REFERENCE).mean()),
         "reference": GRADIENT_REFERENCE,
+        "limit": limit,
     }
-    if gradient.max() > GRADIENT_WARN:
+    if gradient.max() > limit:
         report.warnings.append(
             f"The nominal cell size changes by up to {gradient.max():.3g} per "
-            f"distance, above {GRADIENT_WARN:g}. A few percent is advised"
+            f"distance, above {limit:.3g}. A few percent is advised"
         )
     if resolution_km is not None:
         difference = abs(target - resolution_km) / resolution_km
@@ -720,6 +741,69 @@ def _sizes(dataset, report, to_km, on_edge, interior, resolution_km) -> None:
             report.warnings.append(
                 f"The mesh's nominal finest spacing is {target:.4g} km and "
                 f"{resolution_km:g} km was asked for"
+            )
+
+
+def _recorded_refinement(dataset: Any) -> Optional[Dict[str, Any]]:
+    """Return the refinement a refined mesh records in ``mesh_config``, or None.
+
+    The agent writes it in the ``chiltepin`` block of the YAML that ``mkgrid``
+    keeps as the file's ``mesh_config`` attribute.
+    """
+    import yaml
+
+    if "mesh_config" not in dataset.ncattrs():
+        return None
+    try:
+        config = yaml.safe_load(str(dataset.getncattr("mesh_config")))
+    except yaml.YAMLError:
+        return None
+    if not isinstance(config, dict) or not isinstance(config.get("chiltepin"), dict):
+        return None
+    refinement = config["chiltepin"].get("refinement")
+    if not isinstance(refinement, dict) or not refinement.get("regions"):
+        return None
+    hfun = config["chiltepin"].get("hfun")
+    return {**refinement, "hfun": hfun if isinstance(hfun, dict) else None}
+
+
+def _refinement_zones(dataset, report, sides, refinement) -> None:
+    """Count non-hexagons in each zone of a refined mesh, and check its size grid.
+
+    The zones are each region's core, the transitions and the background, as
+    the size function the mesh was made with places them.
+    """
+    import numpy as np
+
+    from chiltepin.agents.mpas import _refinement
+
+    centers = np.column_stack(
+        [
+            _read(dataset, name).astype(np.float64)
+            for name in ("xCell", "yCell", "zCell")
+        ]
+    )
+    centers /= np.linalg.norm(centers, axis=1, keepdims=True)
+    zones = {}
+    for name, cells in _refinement.zones(refinement, centers):
+        count = int(cells.sum())
+        odd = int((cells & (sides != 6)).sum())
+        zones[name] = {
+            "cells": count,
+            "non_hexagons": odd,
+            "percent": 100.0 * odd / count if count else 0.0,
+        }
+    report.measurements["refinement_zones"] = zones
+    hfun = refinement.get("hfun")
+    if hfun is not None:
+        report.measurements["hfun"] = hfun
+        error = hfun.get("max_error")
+        if isinstance(error, (int, float)) and error > _refinement.HFUN_ERROR_WARN:
+            report.warnings.append(
+                f"The size grid JIGSAW read differs from the exact size by up to "
+                f"{100 * error:.2g}% near the regions, above "
+                f"{100 * _refinement.HFUN_ERROR_WARN:g}%, so the transitions may "
+                "be less smooth than asked for"
             )
 
 
