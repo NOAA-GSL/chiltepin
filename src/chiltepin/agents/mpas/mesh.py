@@ -21,7 +21,7 @@ from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents.mpas import _global_mesh
+from chiltepin.agents.mpas import _global_mesh, _refinement
 from chiltepin.agents.mpas._geo_lookup import BOUNDARY_LAYERS
 from chiltepin.agents.mpas._mesh_quality import format_lines
 from chiltepin.agents.mpas._plot_mesh import (
@@ -89,7 +89,17 @@ _MAX_MESH_NAME_BYTES = 200
 _MESH_RECORD_SUFFIX = ".mesh.json"
 # Keys a mesh request may contain
 _MESH_CONFIG_KEYS = frozenset(
-    {"resolution", "name", "init_ranks", "forecast_ranks", "regional", "plot"}
+    {
+        "resolution",
+        "name",
+        "init_ranks",
+        "forecast_ranks",
+        "regional",
+        "plot",
+        "refinements",
+        "transition_profile",
+        "transition_scale",
+    }
 )
 # Keys a mesh request made from a prompt may contain. The prompt gives the
 # resolution and the region, and a name unless one is given.
@@ -134,6 +144,17 @@ _CREATE_REGION_SHAPES = {
     "polygon": (("vertices", "inside_lat", "inside_lon"), ()),
     "channel": (("upper_lat", "lower_lat"), ()),
 }
+# Shapes a refinement may hold, with their required and optional keys. A
+# refinement polygon is convex, so it needs no point inside.
+_REFINEMENT_SHAPES = {
+    "circle": _CREATE_REGION_SHAPES["circle"],
+    "ellipse": _CREATE_REGION_SHAPES["ellipse"],
+    "polygon": (("vertices",), ()),
+}
+_TRANSITION_PROFILES = ("linear", "smoothstep")
+# Version of the rule the size grid of a refined mesh is made by, in its
+# identity, so a mesh made by an older rule is not taken for one by the newer
+_REFINEMENT_HFUN_RULE = 1
 
 
 class _MeshBehavior:
@@ -429,6 +450,15 @@ class _MeshBehavior:
             identity["limited_area_version"] = self.limited_area_version
         if self._uses_made_mesh(mesh_config):
             identity.update(self._made_identity(identity["resolution"]))
+        if "refinements" in mesh_config:
+            # Made with JIGSAW from the regions at their divisions, in any order
+            identity.update(self._made_identity(identity["resolution"]))
+            refinement = self._refinement(mesh_config)
+            refinement["regions"] = sorted(
+                refinement["regions"], key=lambda r: json.dumps(r, sort_keys=True)
+            )
+            identity["refinement"] = refinement
+            identity["hfun_rule"] = _REFINEMENT_HFUN_RULE
         return identity
 
     def _made_identity(self, resolution: str) -> Dict[str, Any]:
@@ -467,6 +497,9 @@ class _MeshBehavior:
         and any other is made with JIGSAW.
         """
         regional = mesh_config.get("regional")
+        if "refinements" in mesh_config:
+            # Made for its own name, not shared
+            return False
         return (
             regional is None or "create_region" in regional
         ) and self._canonical_resolution(
@@ -554,6 +587,8 @@ class _MeshBehavior:
 
         def kind(identity):
             regional = identity.get("regional")
+            if regional is None and "refinement" in identity:
+                return "a refined global mesh"
             if regional is None:
                 return "a global mesh"
             ((method, block),) = regional.items()
@@ -589,6 +624,16 @@ class _MeshBehavior:
                 if keys
                 else "its region differs"
             )
+        if (
+            "refinement" in made
+            and "refinement" in requested
+            and made["refinement"] != requested["refinement"]
+        ):
+            differences.append("its refinements differ")
+        if made.get("hfun_rule", _REFINEMENT_HFUN_RULE) != requested.get(
+            "hfun_rule", _REFINEMENT_HFUN_RULE
+        ):
+            differences.append("its size grid was made by another rule")
         if "division" in requested and made.get("division") != requested["division"]:
             differences.append(
                 f"it has {made.get('division')} divisions, not {requested['division']}"
@@ -647,6 +692,7 @@ class _MeshBehavior:
         if regional is not None:
             self._validate_regional(regional)
         resolution = self._canonical_resolution(mesh_config.get("resolution", "120km"))
+        self._validate_refinements(mesh_config)
         if regional is None or "create_region" in regional:
             # A global mesh, and the one create_region cuts a region from, is
             # downloaded at one of the available resolutions, and made with
@@ -661,6 +707,120 @@ class _MeshBehavior:
             self._check_project_hexes_reach(regional["project_hexes"], spacing)
         self._validate_name(mesh_config.get("name", f"mesh_{resolution}"))
         self._validate_ranks_and_plot(mesh_config)
+
+    @classmethod
+    def _validate_refinements(cls, mesh_config: Dict[str, Any]) -> None:
+        """Check a request's ``refinements``, ``transition_profile`` and scale.
+
+        Refinements are for a global mesh, one level of them in this version.
+        Each has a ``resolution`` and one shape, a circle, an ellipse or a
+        convex polygon, which ``_refinement.check_regions()`` checks on its own.
+        Whether regions' transitions meet is checked by ``generate_mesh()`` on
+        the ``compute`` resource, since it is costly.
+
+        Raises
+        ------
+        ValueError
+            If the profile or scale is given without refinements, or is invalid,
+            refinements are given with ``regional``, are not a non-empty list of
+            valid blocks, are nested, or a region is not finer than the
+            background or too narrow.
+        """
+        refinements = mesh_config.get("refinements")
+        if refinements is None:
+            extra = [
+                key
+                for key in ("transition_profile", "transition_scale")
+                if key in mesh_config
+            ]
+            if extra:
+                raise ValueError(f"{', '.join(extra)} needs refinements")
+            return
+        if mesh_config.get("regional") is not None:
+            raise ValueError(
+                "refinements are for a global mesh, and cannot be combined with "
+                "regional"
+            )
+        profile = mesh_config.get("transition_profile", "linear")
+        if profile not in _TRANSITION_PROFILES:
+            raise ValueError(
+                f"transition_profile must be one of "
+                f"{', '.join(_TRANSITION_PROFILES)}, got {profile!r}"
+            )
+        scale = 1.0
+        if "transition_scale" in mesh_config:
+            scale = cls._number(mesh_config, "transition_scale", "mesh_config")
+            if scale <= 0:
+                raise ValueError(
+                    f"transition_scale must be greater than 0, got {scale}"
+                )
+        if not isinstance(refinements, (list, tuple)) or not refinements:
+            raise ValueError("refinements must be a non-empty list of refinements")
+        shapes = ", ".join(_REFINEMENT_SHAPES)
+        blocks = []
+        for index, refinement in enumerate(refinements):
+            where = f"refinements[{index}]"
+            if not isinstance(refinement, dict):
+                raise ValueError(
+                    f"{where} must be a dict, got {type(refinement).__name__}"
+                )
+            if "refinements" in refinement:
+                raise ValueError(
+                    f"{where} has refinements of its own. Nested refinements are "
+                    "not supported yet (planned for Phase 6)"
+                )
+            unknown = sorted(
+                str(k)
+                for k in refinement
+                if k != "resolution" and k not in _REFINEMENT_SHAPES
+            )
+            if unknown:
+                raise ValueError(
+                    f"Unknown {where} keys: {', '.join(unknown)}. Allowed: "
+                    f"resolution, {shapes}"
+                )
+            if "resolution" not in refinement:
+                raise ValueError(f"{where} is missing resolution")
+            spacing = cls._parse_resolution_km(refinement["resolution"])
+            found = [key for key in refinement if key in _REFINEMENT_SHAPES]
+            if len(found) != 1:
+                raise ValueError(f"{where} must contain exactly one of {shapes}")
+            (shape,) = found
+            block = refinement[shape]
+            cls._validate_shape(shape, block, f"{where}.{shape}", _REFINEMENT_SHAPES)
+            if shape == "polygon" and not _refinement.polygon_convex(block["vertices"]):
+                raise ValueError(
+                    f"{where}.polygon must be convex, with its vertices in order "
+                    "around it, and within a hemisphere"
+                )
+            blocks.append({"resolution_km": spacing, shape: block})
+        background = cls._parse_resolution_km(mesh_config.get("resolution", "120km"))
+        _refinement.check_regions(
+            _refinement.refinement_of(background, blocks, profile, scale)
+        )
+
+    def _refinement(self, mesh_config: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a validated request's refinement, at the icosahedral divisions."""
+        blocks = []
+        for refinement in mesh_config["refinements"]:
+            ((shape, block),) = (
+                (k, v) for k, v in refinement.items() if k in _REFINEMENT_SHAPES
+            )
+            # As a request's JSON reads it back, so tuples are lists
+            blocks.append(
+                {
+                    "resolution_km": self._parse_resolution_km(
+                        refinement["resolution"]
+                    ),
+                    shape: json.loads(json.dumps(block)),
+                }
+            )
+        return _refinement.refinement_of(
+            self._parse_resolution_km(mesh_config.get("resolution", "120km")),
+            blocks,
+            mesh_config.get("transition_profile", "linear"),
+            float(mesh_config.get("transition_scale", 1.0)),
+        )
 
     @staticmethod
     def _validate_name(mesh_name: Any) -> None:
@@ -986,10 +1146,23 @@ class _MeshBehavior:
         if len(config) != 1:
             raise ValueError(f"{where} must contain exactly one of {shapes}")
         ((shape, block),) = config.items()
-        where = f"{where}.{shape}"
+        cls._validate_shape(shape, block, f"{where}.{shape}", _CREATE_REGION_SHAPES)
+
+    @classmethod
+    def _validate_shape(
+        cls, shape: str, block: Any, where: str, shapes: Dict[str, Tuple]
+    ) -> None:
+        """Check one shape's block, with the keys ``shapes`` gives it.
+
+        Raises
+        ------
+        ValueError
+            If the block is not a dict, is missing a key, has an unknown key, or
+            has a value out of range.
+        """
         if not isinstance(block, dict):
             raise ValueError(f"{where} must be a dict, got {type(block).__name__}")
-        required, optional = _CREATE_REGION_SHAPES[shape]
+        required, optional = shapes[shape]
         allowed = set(required) | set(optional)
         unknown = sorted(str(k) for k in block if k not in allowed)
         if unknown:
@@ -1021,8 +1194,9 @@ class _MeshBehavior:
             if "orientation_degrees" in block:
                 cls._number(block, "orientation_degrees", where)
         elif shape == "polygon":
-            cls._latitude(block["inside_lat"], f"{where}.inside_lat")
-            cls._longitude(block["inside_lon"], f"{where}.inside_lon")
+            if "inside_lat" in required:
+                cls._latitude(block["inside_lat"], f"{where}.inside_lat")
+                cls._longitude(block["inside_lon"], f"{where}.inside_lon")
             vertices = block["vertices"]
             if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
                 raise ValueError(
@@ -2063,12 +2237,17 @@ class _MeshBehavior:
         parts: int,
         spacing_km: float,
         tools: Dict[str, str],
+        refinement: Optional[Dict[str, Any]] = None,
+        hfun: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Convert JIGSAW's mesh into the files mkgrid reads, and write the density.
 
-        Runs on ``compute``, which reads and writes the mesh directory. A mesh
-        that is not the triangulation of a sphere comes back as ``{"error":
-        ...}``, since the exception does not cross the executor as it is raised.
+        Runs on ``compute``, which reads and writes the mesh directory. The
+        density is 1 for a uniform mesh, and ``(finest / size)^4`` for one with
+        a ``refinement``, whose ``hfun`` is the size grid's spacing and error. A
+        mesh that is not the triangulation of a sphere comes back as
+        ``{"error": ...}``, since the exception does not cross the executor as
+        it is raised.
         """
         directory = Path(mesh_dir)
         try:
@@ -2077,9 +2256,77 @@ class _MeshBehavior:
             )
         except ValueError as e:
             return {"error": str(e)}
-        config = _global_mesh.config_text(requested_km, parts, spacing_km, tools)
-        _global_mesh.write_density_files(directory, points, spacing_km, config)
+        if refinement is None:
+            config = _global_mesh.config_text(requested_km, parts, spacing_km, tools)
+            _global_mesh.write_density_files(directory, points, spacing_km, config)
+        else:
+            _refinement.write_density(directory, refinement)
+            (directory / _global_mesh.CODE_FILE).write_text(
+                _refinement.density_code(refinement)
+            )
+            (directory / _global_mesh.CONFIG_FILE).write_text(
+                _refinement.config_text(refinement, tools, hfun or {})
+            )
         return {"points": points, "triangles": triangles}
+
+    @python_task
+    def _check_refinement_overlaps(self, refinement: Dict[str, Any]) -> Dict[str, Any]:
+        """Check that no two regions' transitions meet, and return why if they do.
+
+        Runs on ``compute``, since it measures many boundary points with numpy.
+        Returns ``{}``, or ``{"error": ...}`` for regions that overlap or a
+        missing numpy, which every executor returns as it is.
+        """
+        try:
+            import numpy  # noqa: F401
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[mpas] in the environment of the "
+                "compute resource",
+                "missing": True,
+            }
+        try:
+            _refinement.check_overlaps(refinement)
+        except ValueError as e:
+            return {"error": str(e)}
+        return {}
+
+    @python_task
+    def _prepare_refined_start(
+        self, mesh_dir: str, refinement: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Write the size grid, and the points JIGSAW starts from, for a refinement.
+
+        Runs on ``compute``, in a mesh directory holding ``sphtri_subdiv``'s
+        background points as ``INIT.msh`` and the icosahedron, and replaces
+        ``INIT.msh`` with the start points: the background's where the size is
+        the background's, and each core's own icosahedral points. Returns the
+        size grid's ``spacing_deg``, ``points`` and measured ``max_error``, and
+        the ``start_points``, or ``{"error": ...}`` if numpy is missing.
+        """
+        try:
+            import numpy  # noqa: F401
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[mpas] in the environment of the "
+                "compute resource"
+            }
+        directory = Path(mesh_dir)
+        spacing = _refinement.hfun_spacing_deg(refinement)
+        points = _refinement.write_hfun(
+            directory / _global_mesh.HFUN_FILE, refinement, spacing
+        )
+        error = _refinement.hfun_error(refinement, spacing)
+        start = _refinement.start_points(
+            directory / _global_mesh.INITIAL_FILE,
+            directory / _global_mesh.ICOSAHEDRON_FILE,
+            refinement,
+        )
+        _refinement.write_points(directory / _global_mesh.INITIAL_FILE, start)
+        return {
+            "hfun": {"spacing_deg": spacing, "points": points, "max_error": error},
+            "start_points": len(start),
+        }
 
     @bash_task
     def _run_mkgrid(self, mesh_dir: str, spacing_m: float) -> str:
@@ -3095,7 +3342,7 @@ class _MeshBehavior:
             await self.install_prompting()
         if self._partition_ranks(mesh_config):
             await self.install_metis()
-        if self._uses_made_mesh(mesh_config):
+        if self._uses_made_mesh(mesh_config) or "refinements" in mesh_config:
             await self.install_global_mesh_tools()
         regional = mesh_config.get("regional") or {}
         if "project_hexes" in regional:
@@ -3287,9 +3534,13 @@ class _MeshBehavior:
             }
 
     async def _generate_global_mesh(
-        self, mesh_dir: Path, mesh_name: str, resolution: str
+        self,
+        mesh_dir: Path,
+        mesh_name: str,
+        resolution: str,
+        refinement: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Make a global mesh at a resolution that is not downloaded.
+        """Make a global mesh at a resolution that is not downloaded, or a refined one.
 
         It is made as Duda's "Generating meshes for MPAS-Atmosphere" describes:
         ``sphtri_subdiv`` divides an icosahedron into the starting points,
@@ -3305,7 +3556,13 @@ class _MeshBehavior:
         mesh_name : str
             Name of the mesh
         resolution : str
-            Cell spacing such as ``"7.3km"``
+            Cell spacing such as ``"7.3km"``, the background's of a refinement
+        refinement : dict, optional
+            The regions of a variable-resolution mesh, as
+            ``_refinement.refinement_of()`` returns them. JIGSAW then starts
+            from the background's points where the size is the background's,
+            and each core's own icosahedral points, with a size grid of the
+            regions, and mkgrid makes the mesh at the finest spacing.
 
         Returns
         -------
@@ -3339,7 +3596,10 @@ class _MeshBehavior:
         # The sphere and the icosahedron JIGSAW and sphtri_subdiv start from
         for source in (self._geometry_file, self._icosahedron_file):
             shutil.copyfile(source, mesh_dir / source.name)
-        (mesh_dir / _global_mesh.HFUN_FILE).write_text(_global_mesh.hfun_text(spacing))
+        if refinement is None:
+            (mesh_dir / _global_mesh.HFUN_FILE).write_text(
+                _global_mesh.hfun_text(spacing)
+            )
         (mesh_dir / _global_mesh.JIG_FILE).write_text(_global_mesh.jig_text())
         # sphtri_subdiv is given the cuts, one fewer than the parts they make
         await self._run_program(
@@ -3348,6 +3608,22 @@ class _MeshBehavior:
         self._require_output(
             mesh_dir / _global_mesh.INITIAL_FILE, "sphtri_subdiv", call_id
         )
+        start: Dict[str, Any] = {}
+        if refinement is not None:
+            try:
+                start = await asyncio.wrap_future(
+                    self._prepare_refined_start(
+                        str(mesh_dir), refinement, executor=["compute"]
+                    )
+                )
+            except Exception as e:
+                raise RuntimeError(
+                    f"Preparing the size grid and start points failed: {e}"
+                ) from e
+            if "error" in start:
+                raise RuntimeError(
+                    f"Preparing the size grid and start points failed: {start['error']}"
+                )
         await self._run_program(self._run_jigsaw, "jigsaw", call_id, str(mesh_dir))
         self._require_output(mesh_dir / _global_mesh.MESH_FILE, "jigsaw", call_id)
         try:
@@ -3358,6 +3634,8 @@ class _MeshBehavior:
                     parts,
                     spacing,
                     tools,
+                    refinement,
+                    start.get("hfun"),
                     executor=["compute"],
                 )
             )
@@ -3366,7 +3644,7 @@ class _MeshBehavior:
         if "error" in prepared:
             raise RuntimeError(f"JIGSAW's mesh cannot be used: {prepared['error']}")
         expected_cells = _global_mesh.cell_count(parts)
-        if prepared["points"] != expected_cells:
+        if refinement is None and prepared["points"] != expected_cells:
             # Not the divided icosahedron's mesh, so not quasi-uniform with 12
             # pentagons, which the quality report says too
             logger.warning(
@@ -3374,13 +3652,15 @@ class _MeshBehavior:
                 prepared["points"],
                 expected_cells,
             )
+        # A refined mesh's nominal spacing is its finest
+        finest = spacing if refinement is None else _refinement.finest_km(refinement)
         ranks, per_node = self.mkgrid_ranks, self.mkgrid_ranks_per_node
         await self._run_program(
             self._run_mkgrid,
             "mkgrid",
             call_id,
             str(mesh_dir),
-            spacing * 1000.0,
+            finest * 1000.0,
             executor="mpi",
             geometry={
                 "num_nodes": -(-ranks // per_node),
@@ -3396,25 +3676,43 @@ class _MeshBehavior:
         (mesh_dir / "graph.info").replace(graph)
         for name in _global_mesh.INTERMEDIATE_FILES:
             (mesh_dir / name).unlink(missing_ok=True)
-        report = await self.check_mesh_quality(str(static), resolution_km=spacing)
+        report = await self.check_mesh_quality(str(static), resolution_km=finest)
         if not report["passed"]:
             raise RuntimeError(
                 f"The mesh made at {resolution} has errors: "
                 f"{'; '.join(report['errors'])}. Its logs are {self.log_dir}/"
                 f"*.{call_id}.*"
             )
+        generated: Dict[str, Any] = {
+            "requested_resolution_km": requested,
+            "division": parts,
+            "nominal_spacing_km": spacing,
+            "cells": prepared["points"],
+            "expected_cells": expected_cells,
+            "tools": tools,
+        }
+        if refinement is not None:
+            # The divided icosahedron's count is the background's alone
+            del generated["expected_cells"]
+            generated["refinements"] = [
+                {
+                    "resolution_km": region["resolution_km"],
+                    "division": region["division"],
+                    "shape": region["shape"],
+                    "transition_km": region["transition_km"],
+                }
+                for region in refinement["regions"]
+            ]
+            generated["transition_profile"] = refinement["profile"]
+            generated["transition_scale"] = refinement["scale"]
+            generated["finest_spacing_km"] = finest
+            generated["hfun"] = start["hfun"]
+            generated["start_points"] = start["start_points"]
         return {
             "static": str(static),
             "graph": str(graph),
             "quality": report,
-            "generated": {
-                "requested_resolution_km": requested,
-                "division": parts,
-                "nominal_spacing_km": spacing,
-                "cells": prepared["points"],
-                "expected_cells": expected_cells,
-                "tools": tools,
-            },
+            "generated": generated,
         }
 
     async def _generate_project_hexes_mesh(
@@ -3712,6 +4010,12 @@ class _MeshBehavior:
             ``inside_lon``) or ``channel`` (``upper_lat``, ``lower_lat``).
             An optional ``plot`` of True draws an image of the mesh, as
             ``plot_mesh()`` does with its defaults.
+            A global request may have ``refinements``, a list of regions each
+            with a finer ``resolution`` and one ``circle``, ``ellipse`` or
+            convex ``polygon`` (``vertices`` only), with optional
+            ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
+            ``transition_scale``, for a variable-resolution mesh made with
+            JIGSAW for its name alone. A refinement cannot have refinements.
 
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for
@@ -3740,8 +4044,8 @@ class _MeshBehavior:
             - plot_error: why the plot failed, or that it was drawn without
               some map layers, present only then. A plot that fails does not
               fail the request.
-            - generated, quality: for a global mesh that is made, how it was
-              made and its quality report
+            - generated, quality: for a global mesh that is made, refined or
+              not, how it was made and its quality report
             - source: for a ``create_region`` mesh, the global mesh it was cut
               from: its ``static``, ``graph`` and ``cells``, and for a made
               one, ``generated``, ``quality`` (its report, with the path of the
@@ -3763,7 +4067,9 @@ class _MeshBehavior:
             ``overwrite``.
         ValueError
             If ``mesh_config`` is not a dict, or the name, resolution, a rank
-            count or the ``regional`` block is invalid. A name must not be that
+            count, the ``regional`` block or the refinements are invalid, or
+            refinement regions' transitions meet, which is checked on
+            ``compute`` after the resources. A name must not be that
             of a downloaded global mesh file such as ``x1.2562.graph.info``, or
             ``made``.
             For a request with a prompt, also as ``mesh_config_from_prompt()``
@@ -3799,7 +4105,7 @@ class _MeshBehavior:
         # Check resources before creating anything, so a request that cannot
         # finish downloads nothing and leaves nothing behind. Installing a tool
         # that is missing checks that it has the resources it needs.
-        made = self._uses_made_mesh(mesh_config)
+        made = self._uses_made_mesh(mesh_config) or "refinements" in mesh_config
         # Tools are installed from the service resource, and made global meshes,
         # which global meshes and cuts use, are made on compute and mkgrid runs
         # on mpi
@@ -3810,6 +4116,9 @@ class _MeshBehavior:
         if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
+        if len(mesh_config.get("refinements") or ()) > 1:
+            # One region has nothing to meet, so it needs no task
+            await self._check_overlaps(mesh_config)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
         mesh_dir = request_mesh_data_dir / mesh_name
         identity = self._mesh_identity(mesh_config)
@@ -3847,6 +4156,30 @@ class _MeshBehavior:
                         result["plot_error"] = warning
         return result
 
+    async def _check_overlaps(self, mesh_config: Dict[str, Any]) -> None:
+        """Check on ``compute`` that a refined request's transitions do not meet.
+
+        Raises
+        ------
+        ValueError
+            If two regions' transitions meet.
+        RuntimeError
+            If the check cannot run.
+        """
+        future = self._check_refinement_overlaps(
+            self._refinement(mesh_config), executor=["compute"]
+        )
+        try:
+            checked = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Checking the refinement regions failed: {e}") from e
+        if checked.get("missing"):
+            raise RuntimeError(
+                f"Checking the refinement regions failed: {checked['error']}"
+            )
+        if "error" in checked:
+            raise ValueError(checked["error"])
+
     async def _make_mesh(
         self,
         mesh_dir: Path,
@@ -3870,7 +4203,13 @@ class _MeshBehavior:
         try:
             # Install tools before downloading so a failure wastes no download
             await self._install_tools(mesh_config, plotting=False)
-            if regional is None:
+            if "refinements" in mesh_config:
+                # A variable-resolution global mesh, made for this name alone
+                result = await self._generate_global_mesh(
+                    mesh_dir, mesh_name, resolution, self._refinement(mesh_config)
+                )
+                generated = result["generated"]
+            elif regional is None:
                 if resolution in self.resolution_cells:
                     # Downloaded precomputed from UCAR
                     paths = await self.download_global_mesh(
@@ -3974,10 +4313,15 @@ class _MeshBehavior:
             result["partitions"] = {
                 rank: moved(path) for rank, path in made["partitions"].items()
             }
-        # The global mesh of these, and its report, are shared, so they stay
+        # A made global mesh, and its report, are shared, so they stay
         for key in ("generated", "quality", "source"):
             if key in made:
                 result[key] = made[key]
+        report_file = result.get("quality", {}).get("report_file")
+        if report_file and Path(report_file).is_relative_to(build_dir):
+            # A refined mesh's own report, written before its directory was
+            # renamed
+            result["quality"] = {**result["quality"], "report_file": moved(report_file)}
         return result
 
     @staticmethod

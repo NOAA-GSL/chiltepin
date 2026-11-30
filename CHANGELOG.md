@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     mesh's result has `generated`, how it was made, and `quality`, its quality report, and a
     mesh with errors in its report is not kept. A prompt can ask for one too. A made mesh is
     kept once in `mesh_data_dir/made`, which global meshes and cuts at its resolution share
+  - Makes variable-resolution global meshes with `refinements`: circles, ellipses and convex
+    polygons of finer cells in a background, with transitions sized for a size gradient of
+    `0.03 / transition_scale`, as the `mpas_jigsaw` repository's `hfun.py` does. JIGSAW starts
+    from icosahedral points in the cores and the background, so nearly all their cells are
+    hexagons, and the quality report counts non-hexagons by zone. One level of regions
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
     `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes

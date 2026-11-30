@@ -203,3 +203,56 @@ async def test_real_cuts_from_a_made_global_mesh(
             again["source"]["quality"]["report_file"]
             == (source["quality"]["report_file"])
         )
+
+
+# A 60 km circle 100 cells across in a 240 km globe, whose transition is
+# (240 - 60) / 0.03 = 6000 km wide
+REFINED = {
+    "resolution": "240km",
+    "name": "refined",
+    "refinements": [
+        {
+            "resolution": "60km",
+            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 3000.0},
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
+    """Make a mesh with a refinement region, check its zones, and reuse it."""
+    mesh_data_dir = str(mesh_test_directory / "meshes")
+    logs = mesh_test_directory / "work" / "logs"
+    async with launch_mesh_agent("refined", with_mpi=True) as agent:
+        result = await agent.generate_mesh(REFINED, mesh_data_dir)
+        mesh_dir = mesh_test_directory / "meshes" / "refined"
+        assert result["static"] == str(mesh_dir / "refined.static.nc")
+        assert not Path(result["static"]).is_symlink()
+        generated = result["generated"]
+        assert generated["division"] == 32 and generated["finest_spacing_km"] == 60.0
+        assert generated["refinements"][0]["transition_km"] == pytest.approx(6000.0)
+        assert generated["hfun"]["max_error"] < 0.01
+        quality = result["quality"]
+        assert quality["passed"] and quality["warnings"] == [], quality
+        measurements = quality["measurements"]
+        assert measurements["euler_sum"] == 12
+        assert measurements["size_gradient"]["max"] <= 0.0306
+        zones = measurements["refinement_zones"]
+        assert set(zones) == {"core 0", "transition", "background"}
+        # The cores and background start from the divided icosahedron, so
+        # nearly all their cells are hexagons
+        assert zones["core 0"]["percent"] < 1.0
+        assert zones["background"]["percent"] < 1.0
+        assert measurements["cells"] == generated["cells"]
+        with Dataset(result["static"]) as mesh:
+            config = yaml.safe_load(mesh.getncattr("mesh_config"))
+            # mkgrid's nominal spacing is the finest, on the unit sphere
+            assert float(mesh["nominalMinDc"][0]) * 6371.229 == pytest.approx(60.0)
+        assert config["mesh"]["refinements"][0]["radius"] == 3000.0
+        assert config["chiltepin"]["refinement"]["regions"][0]["division"] == 128
+        runs = len(list(logs.glob("jigsaw.*.stderr")))
+        again = await agent.generate_mesh(REFINED, mesh_data_dir)
+        assert again["reused"] is True and again["generated"] == generated
+        assert again["quality"]["report_file"] == quality["report_file"]
+        assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
