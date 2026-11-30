@@ -453,11 +453,9 @@ class _MeshBehavior:
         if "refinements" in mesh_config:
             # Made with JIGSAW from the regions at their divisions, in any order
             identity.update(self._made_identity(identity["resolution"]))
-            refinement = self._refinement(mesh_config)
-            refinement["regions"] = sorted(
-                refinement["regions"], key=lambda r: json.dumps(r, sort_keys=True)
+            identity["refinement"] = self._refinement_tree(
+                self._refinement(mesh_config)
             )
-            identity["refinement"] = refinement
             identity["hfun_rule"] = _REFINEMENT_HFUN_RULE
         return identity
 
@@ -475,6 +473,40 @@ class _MeshBehavior:
             "mkgrid_version": self.mkgrid_version,
             "mesh_tools_version": self.mesh_tools_version,
         }
+
+    @staticmethod
+    def _refinement_tree(refinement: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a refinement as a tree whose children are in a fixed order.
+
+        Each region is its resolution, division, shape and block, its
+        transition, and its children, sorted, so requests that list a level's
+        regions in another order are the same mesh.
+        """
+
+        def tree(parent):
+            out = []
+            for index, region in enumerate(refinement["regions"]):
+                if region["parent"] != parent:
+                    continue
+                node = {
+                    key: region[key]
+                    for key in (
+                        "resolution_km",
+                        "division",
+                        "shape",
+                        "block",
+                        "target_km",
+                        "transition_km",
+                    )
+                }
+                node["refinements"] = tree(index)
+                out.append(node)
+            return sorted(out, key=lambda node: json.dumps(node, sort_keys=True))
+
+        return {
+            key: refinement[key]
+            for key in ("background_km", "background_division", "profile", "scale")
+        } | {"regions": tree(None)}
 
     def _canonical_resolution(self, resolution: Any) -> Any:
         """Return a downloaded mesh's resolution as it is named, however it is written.
@@ -712,19 +744,22 @@ class _MeshBehavior:
     def _validate_refinements(cls, mesh_config: Dict[str, Any]) -> None:
         """Check a request's ``refinements``, ``transition_profile`` and scale.
 
-        Refinements are for a global mesh, one level of them in this version.
-        Each has a ``resolution`` and one shape, a circle, an ellipse or a
-        convex polygon, which ``_refinement.check_regions()`` checks on its own.
-        Whether regions' transitions meet is checked by ``generate_mesh()`` on
-        the ``compute`` resource, since it is costly.
+        Refinements are for a global mesh. Each has a ``resolution``, one shape,
+        a circle, an ellipse or a convex polygon, and optionally
+        ``refinements`` of its own, at most ``_refinement.MAX_DEPTH`` levels in
+        all. ``_refinement.check_regions()`` checks each on its own. Whether
+        siblings' transitions meet, and children fit in their parents, is
+        checked by ``generate_mesh()`` on the ``compute`` resource, since it is
+        costly.
 
         Raises
         ------
         ValueError
             If the profile or scale is given without refinements, or is invalid,
             refinements are given with ``regional``, are not a non-empty list of
-            valid blocks, are nested, or a region is not finer than the
-            background or too narrow.
+            valid blocks, are nested more than ``_refinement.MAX_DEPTH`` levels,
+            or a region is not finer than its parent, or the background, or too
+            narrow.
         """
         refinements = mesh_config.get("refinements")
         if refinements is None:
@@ -754,70 +789,100 @@ class _MeshBehavior:
                 raise ValueError(
                     f"transition_scale must be greater than 0, got {scale}"
                 )
-        if not isinstance(refinements, (list, tuple)) or not refinements:
-            raise ValueError("refinements must be a non-empty list of refinements")
-        shapes = ", ".join(_REFINEMENT_SHAPES)
-        blocks = []
-        for index, refinement in enumerate(refinements):
-            where = f"refinements[{index}]"
-            if not isinstance(refinement, dict):
-                raise ValueError(
-                    f"{where} must be a dict, got {type(refinement).__name__}"
-                )
-            if "refinements" in refinement:
-                raise ValueError(
-                    f"{where} has refinements of its own. Nested refinements are "
-                    "not supported yet (planned for Phase 6)"
-                )
-            unknown = sorted(
-                str(k)
-                for k in refinement
-                if k != "resolution" and k not in _REFINEMENT_SHAPES
-            )
-            if unknown:
-                raise ValueError(
-                    f"Unknown {where} keys: {', '.join(unknown)}. Allowed: "
-                    f"resolution, {shapes}"
-                )
-            if "resolution" not in refinement:
-                raise ValueError(f"{where} is missing resolution")
-            spacing = cls._parse_resolution_km(refinement["resolution"])
-            found = [key for key in refinement if key in _REFINEMENT_SHAPES]
-            if len(found) != 1:
-                raise ValueError(f"{where} must contain exactly one of {shapes}")
-            (shape,) = found
-            block = refinement[shape]
-            cls._validate_shape(shape, block, f"{where}.{shape}", _REFINEMENT_SHAPES)
-            if shape == "polygon" and not _refinement.polygon_convex(block["vertices"]):
-                raise ValueError(
-                    f"{where}.polygon must be convex, with its vertices in order "
-                    "around it, and within a hemisphere"
-                )
-            blocks.append({"resolution_km": spacing, shape: block})
+        blocks = cls._refinement_blocks(refinements, "", 1)
         background = cls._parse_resolution_km(mesh_config.get("resolution", "120km"))
         _refinement.check_regions(
             _refinement.refinement_of(background, blocks, profile, scale)
         )
 
+    @classmethod
+    def _refinement_blocks(
+        cls, refinements: Any, where: str, depth: int
+    ) -> List[Dict[str, Any]]:
+        """Check one level of refinements, and theirs, and return their blocks.
+
+        ``where`` names the level's parent in messages, and ``depth`` is the
+        level's, 1 for the background's refinements. The blocks are as
+        ``_refinement.refinement_of()`` takes them.
+
+        Raises
+        ------
+        ValueError
+            As ``_validate_refinements()`` raises for the blocks of a level.
+        """
+        name = f"{where}refinements"
+        if not isinstance(refinements, (list, tuple)) or not refinements:
+            raise ValueError(f"{name} must be a non-empty list of refinements")
+        if depth > _refinement.MAX_DEPTH:
+            raise ValueError(
+                f"{name} is level {depth} of refinements, and there can be at "
+                f"most {_refinement.MAX_DEPTH}"
+            )
+        shapes = ", ".join(_REFINEMENT_SHAPES)
+        blocks = []
+        for index, refinement in enumerate(refinements):
+            here = f"{name}[{index}]"
+            if not isinstance(refinement, dict):
+                raise ValueError(
+                    f"{here} must be a dict, got {type(refinement).__name__}"
+                )
+            unknown = sorted(
+                str(k)
+                for k in refinement
+                if k not in ("resolution", "refinements")
+                and k not in _REFINEMENT_SHAPES
+            )
+            if unknown:
+                raise ValueError(
+                    f"Unknown {here} keys: {', '.join(unknown)}. Allowed: "
+                    f"resolution, {shapes}, refinements"
+                )
+            if "resolution" not in refinement:
+                raise ValueError(f"{here} is missing resolution")
+            spacing = cls._parse_resolution_km(refinement["resolution"])
+            found = [key for key in refinement if key in _REFINEMENT_SHAPES]
+            if len(found) != 1:
+                raise ValueError(f"{here} must contain exactly one of {shapes}")
+            (shape,) = found
+            block = refinement[shape]
+            cls._validate_shape(shape, block, f"{here}.{shape}", _REFINEMENT_SHAPES)
+            if shape == "polygon" and not _refinement.polygon_convex(block["vertices"]):
+                raise ValueError(
+                    f"{here}.polygon must be convex, with its vertices in order "
+                    "around it, and within a hemisphere"
+                )
+            entry: Dict[str, Any] = {"resolution_km": spacing, shape: block}
+            if "refinements" in refinement:
+                entry["refinements"] = cls._refinement_blocks(
+                    refinement["refinements"], f"{here}.", depth + 1
+                )
+            blocks.append(entry)
+        return blocks
+
     def _refinement(self, mesh_config: Dict[str, Any]) -> Dict[str, Any]:
         """Return a validated request's refinement, at the icosahedral divisions."""
-        blocks = []
-        for refinement in mesh_config["refinements"]:
-            ((shape, block),) = (
-                (k, v) for k, v in refinement.items() if k in _REFINEMENT_SHAPES
-            )
-            # As a request's JSON reads it back, so tuples are lists
-            blocks.append(
-                {
+
+        def blocks(refinements):
+            out = []
+            for refinement in refinements:
+                ((shape, block),) = (
+                    (k, v) for k, v in refinement.items() if k in _REFINEMENT_SHAPES
+                )
+                # As a request's JSON reads it back, so tuples are lists
+                entry: Dict[str, Any] = {
                     "resolution_km": self._parse_resolution_km(
                         refinement["resolution"]
                     ),
                     shape: json.loads(json.dumps(block)),
                 }
-            )
+                if "refinements" in refinement:
+                    entry["refinements"] = blocks(refinement["refinements"])
+                out.append(entry)
+            return out
+
         return _refinement.refinement_of(
             self._parse_resolution_km(mesh_config.get("resolution", "120km")),
-            blocks,
+            blocks(mesh_config["refinements"]),
             mesh_config.get("transition_profile", "linear"),
             float(mesh_config.get("transition_scale", 1.0)),
         )
@@ -2271,11 +2336,11 @@ class _MeshBehavior:
 
     @python_task
     def _check_refinement_overlaps(self, refinement: Dict[str, Any]) -> Dict[str, Any]:
-        """Check that no two regions' transitions meet, and return why if they do.
+        """Check that siblings' transitions do not meet, and children fit their parents.
 
         Runs on ``compute``, since it measures many boundary points with numpy.
-        Returns ``{}``, or ``{"error": ...}`` for regions that overlap or a
-        missing numpy, which every executor returns as it is.
+        Returns ``{}``, or ``{"error": ...}`` for regions that overlap or do not
+        fit, or a missing numpy, which every executor returns as it is.
         """
         try:
             import numpy  # noqa: F401
@@ -3696,9 +3761,11 @@ class _MeshBehavior:
             del generated["expected_cells"]
             generated["refinements"] = [
                 {
+                    "path": region["path"],
                     "resolution_km": region["resolution_km"],
                     "division": region["division"],
                     "shape": region["shape"],
+                    "target_km": region["target_km"],
                     "transition_km": region["transition_km"],
                 }
                 for region in refinement["regions"]
@@ -4015,7 +4082,8 @@ class _MeshBehavior:
             convex ``polygon`` (``vertices`` only), with optional
             ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
             ``transition_scale``, for a variable-resolution mesh made with
-            JIGSAW for its name alone. A refinement cannot have refinements.
+            JIGSAW for its name alone. A refinement may have refinements of its
+            own, inside its core, up to 5 levels.
 
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for
@@ -4116,8 +4184,11 @@ class _MeshBehavior:
         if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
-        if len(mesh_config.get("refinements") or ()) > 1:
-            # One region has nothing to meet, so it needs no task
+        if "refinements" in mesh_config and (
+            len(mesh_config["refinements"]) > 1
+            or any("refinements" in block for block in mesh_config["refinements"])
+        ):
+            # One region alone has nothing to meet or fit in, so needs no task
             await self._check_overlaps(mesh_config)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
         mesh_dir = request_mesh_data_dir / mesh_name
@@ -4157,12 +4228,15 @@ class _MeshBehavior:
         return result
 
     async def _check_overlaps(self, mesh_config: Dict[str, Any]) -> None:
-        """Check on ``compute`` that a refined request's transitions do not meet.
+        """Check on ``compute`` that a refined request's regions can be made together.
+
+        Siblings' transitions must not meet, and each child, with its
+        transition, must be inside its parent's core.
 
         Raises
         ------
         ValueError
-            If two regions' transitions meet.
+            If two siblings' transitions meet, or a child does not fit.
         RuntimeError
             If the check cannot run.
         """

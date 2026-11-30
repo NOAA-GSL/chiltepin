@@ -770,8 +770,9 @@ def _recorded_refinement(dataset: Any) -> Optional[Dict[str, Any]]:
 def _refinement_zones(dataset, report, sides, refinement) -> None:
     """Count non-hexagons in each zone of a refined mesh, and check its size grid.
 
-    The zones are each region's core, the transitions and the background, as
-    the size function the mesh was made with places them.
+    The zones are each region's core and transition, named by the region's
+    path, and the background, as the size function the mesh was made with
+    places them.
     """
     import numpy as np
 

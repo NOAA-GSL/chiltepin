@@ -163,11 +163,12 @@ def test_a_refined_request_is_valid(behavior):
                     {"resolution": "30km", "circle": CIRCLE, "refinements": []}
                 ]
             },
-            r"refinements\[0\] has refinements of its own.*Phase 6",
+            r"refinements\[0\].refinements must be a non-empty list",
         ),
         (
             {"refinements": [{"resolution": "30km", "circle": CIRCLE, "size": 3}]},
-            r"Unknown refinements\[0\] keys: size. Allowed: resolution, circle",
+            r"Unknown refinements\[0\] keys: size. Allowed: resolution, circle, "
+            "ellipse, polygon, refinements",
         ),
         ({"refinements": [{"circle": CIRCLE}]}, "is missing resolution"),
         ({"refinements": [{"resolution": "fine", "circle": CIRCLE}]}, "is not valid"),
@@ -380,9 +381,11 @@ async def test_a_refined_mesh_is_made_with_the_tools(
     assert "expected_cells" not in generated
     assert generated["refinements"] == [
         {
+            "path": "0",
             "resolution_km": 30.0,
             "division": 256,
             "shape": "circle",
+            "target_km": 120.0,
             "transition_km": pytest.approx(3000.0),
         }
     ]
@@ -403,7 +406,9 @@ async def test_a_refined_mesh_is_made_with_the_tools(
     ]
     record = json.loads((mesh_dir / "refined.mesh.json").read_text())
     assert record["generated"] == generated
-    assert record["mesh"]["refinement"] == refinement
+    assert (
+        record["mesh"]["refinement"] == behavior._mesh_identity(REQUEST)["refinement"]
+    )
 
 
 async def test_a_refined_mesh_needs_the_mpi_resource(
@@ -535,7 +540,7 @@ def test_a_refined_mesh_is_measured_by_its_zones(tmp_path, arrays):
     path = refined_mesh(tmp_path / "m.nc", arrays, config_of(refinement))
     report = check_mesh(str(path))
     zones = report["measurements"]["refinement_zones"]
-    assert list(zones) == ["core 0", "transition", "background"]
+    assert list(zones) == ["core 0", "transition 0", "background"]
     assert (
         sum(zone["cells"] for zone in zones.values()) == report["measurements"]["cells"]
     )
@@ -602,3 +607,124 @@ def test_a_recorded_size_grid_that_is_not_a_block_is_left_out(tmp_path, arrays):
     report = check_mesh(str(path))
     assert "refinement_zones" in report["measurements"]
     assert "hfun" not in report["measurements"]
+
+
+# Nested refinements
+
+
+INNER = {"center_lat": 39.5, "center_lon": -105.5, "radius_km": 600.0}
+
+
+def nested_request(inner=INNER, levels=2):
+    """Return a request of circles inside circles, ``levels`` deep."""
+    outer = {"center_lat": 39.0, "center_lon": -100.0, "radius_km": 2500.0}
+    resolutions = ["30km", "10km", "5km", "2.5km", "1.25km", "1km"]
+    radii = [2500.0, 600.0, 300.0, 150.0, 75.0, 60.0]
+    child = None
+    for depth in reversed(range(levels)):
+        block = dict(outer if depth == 0 else inner)
+        if depth > 1:
+            block["radius_km"] = radii[depth]
+        node = {"resolution": resolutions[depth], "circle": block}
+        if child is not None:
+            node["refinements"] = [child]
+        child = node
+    return {"resolution": "120km", "name": "nested", "refinements": [child]}
+
+
+def test_a_nested_request_is_valid(behavior):
+    behavior._validate_mesh_config(nested_request())
+    behavior._validate_mesh_config(nested_request(levels=5))
+
+
+def test_more_than_five_levels_are_refused(behavior):
+    with pytest.raises(ValueError, match="is level 6 of refinements, and there can be"):
+        behavior._validate_mesh_config(nested_request(levels=6))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            {"resolution": "30km"},
+            r"refinements\[0\].refinements\[0\] is 30 km, which is not finer than "
+            "its parent's 30 km",
+        ),
+        ({"size": 1}, r"Unknown refinements\[0\].refinements\[0\] keys: size"),
+        (
+            {
+                "circle": None,
+                "polygon": {"vertices": [[0, 0], [0, 10], [3, 5], [10, 10]]},
+            },
+            r"refinements\[0\].refinements\[0\].polygon must be convex",
+        ),
+    ],
+)
+def test_a_nested_refinement_that_cannot_be_made(behavior, change, message):
+    config = nested_request()
+    child = config["refinements"][0]["refinements"][0]
+    child.update(change)
+    if child.get("circle", "") is None:
+        del child["circle"]
+    with pytest.raises(ValueError, match=message):
+        behavior._validate_mesh_config(config)
+
+
+async def test_a_child_that_does_not_fit_is_refused_before_anything_is_made(
+    behavior, pipeline, start, overlaps, tmp_path
+):
+    config = nested_request(inner={**INNER, "center_lon": -125.0})
+    behavior._validate_mesh_config(config)
+    with pytest.raises(ValueError, match="past the core of its parent"):
+        await behavior.generate_mesh(config, str(tmp_path / "meshes"))
+    assert pipeline.calls == [] and start == []
+    overlaps.assert_called_once()
+
+
+async def test_a_nested_mesh_is_made_with_its_regions(
+    behavior, pipeline, start, overlaps, tmp_path
+):
+    result = await behavior.generate_mesh(nested_request(), str(tmp_path / "meshes"))
+    regions = result["generated"]["refinements"]
+    assert [(r["path"], r["resolution_km"], r["target_km"]) for r in regions] == [
+        ("0", 30.0, 120.0),
+        ("0.0", 10.0, 30.0),
+    ]
+    assert regions[1]["transition_km"] == pytest.approx(20 / 0.03)
+    assert result["generated"]["finest_spacing_km"] == 10.0
+    # mkgrid makes it at the finest spacing
+    assert pipeline.calls[3][2] == pytest.approx(10000.0)
+
+
+def test_the_order_of_a_level_s_regions_does_not_matter(behavior):
+    first = {"resolution": "10km", "circle": {**INNER, "center_lon": -108.0}}
+    second = {"resolution": "10km", "circle": {**INNER, "center_lon": -94.0}}
+    one = nested_request()
+    one["refinements"][0]["refinements"] = [first, second]
+    other = nested_request()
+    other["refinements"][0]["refinements"] = [second, first]
+    assert behavior._mesh_identity(one) == behavior._mesh_identity(other)
+    tree = behavior._mesh_identity(one)["refinement"]["regions"]
+    assert len(tree) == 1 and len(tree[0]["refinements"]) == 2
+    assert behavior._mesh_identity(one) != behavior._mesh_identity(nested_request())
+
+
+def test_a_nested_mesh_is_measured_by_its_zones(tmp_path, arrays):
+    outer = {"resolution_km": 1000.0, "circle": {**CIRCLE, "radius_km": 6000.0}}
+    outer["refinements"] = [
+        {"resolution_km": 500.0, "circle": {**CIRCLE, "radius_km": 2600.0}}
+    ]
+    # Cells this coarse need narrow transitions to fit inside each other
+    refinement = R.refinement_of(2000.0, [outer], "linear", 0.01)
+    R.check_overlaps(refinement)
+    path = refined_mesh(tmp_path / "m.nc", arrays, config_of(refinement))
+    report = check_mesh(str(path))
+    zones = report["measurements"]["refinement_zones"]
+    assert list(zones) == [
+        "core 0",
+        "transition 0",
+        "core 0.0",
+        "transition 0.0",
+        "background",
+    ]
+    assert sum(z["cells"] for z in zones.values()) == report["measurements"]["cells"]

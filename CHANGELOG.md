@@ -38,7 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     polygons of finer cells in a background, with transitions sized for a size gradient of
     `0.03 / transition_scale`, as the `mpas_jigsaw` repository's `hfun.py` does. JIGSAW starts
     from icosahedral points in the cores and the background, so nearly all their cells are
-    hexagons, and the quality report counts non-hexagons by zone. One level of regions
+    hexagons, and the quality report counts non-hexagons by zone. Regions can be nested up
+    to 5 levels, each with its transition inside its parent's core
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
     `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes

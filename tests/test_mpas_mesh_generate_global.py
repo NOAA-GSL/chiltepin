@@ -239,7 +239,7 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         assert measurements["euler_sum"] == 12
         assert measurements["size_gradient"]["max"] <= 0.0306
         zones = measurements["refinement_zones"]
-        assert set(zones) == {"core 0", "transition", "background"}
+        assert set(zones) == {"core 0", "transition 0", "background"}
         # The cores and background start from the divided icosahedron, so
         # nearly all their cells are hexagons
         assert zones["core 0"]["percent"] < 1.0
@@ -256,3 +256,71 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         assert again["reused"] is True and again["generated"] == generated
         assert again["quality"]["report_file"] == quality["report_file"]
         assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
+
+
+# Inside the 60 km circle, a 30 km circle 100 cells across, whose transition
+# to 60 km is (60 - 30) / 0.03 = 1000 km wide, and fits: 1500 + 1000 < 3000
+NESTED = {
+    "resolution": "240km",
+    "name": "nested",
+    "refinements": [
+        {
+            "resolution": "60km",
+            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 3000.0},
+            "refinements": [
+                {
+                    "resolution": "30km",
+                    "circle": {
+                        "center_lat": 40.0,
+                        "center_lon": -100.0,
+                        "radius_km": 1500.0,
+                    },
+                }
+            ],
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_real_nested_mesh(mesh_test_directory, launch_mesh_agent):
+    """Make a mesh with a region inside a region, and check each zone."""
+    mesh_data_dir = str(mesh_test_directory / "meshes")
+    async with launch_mesh_agent("nested", with_mpi=True) as agent:
+        # A child that does not fit is refused before anything is made
+        misfit = json.loads(json.dumps(NESTED))
+        misfit["name"] = "misfit"
+        misfit["refinements"][0]["refinements"][0]["circle"]["radius_km"] = 2500.0
+        with pytest.raises(ValueError, match="past the core of its parent"):
+            await agent.generate_mesh(misfit, mesh_data_dir)
+        assert not (mesh_test_directory / "meshes" / "misfit").exists()
+
+        result = await agent.generate_mesh(NESTED, mesh_data_dir)
+        generated = result["generated"]
+        regions = [
+            (r["path"], r["resolution_km"], r["target_km"])
+            for r in generated["refinements"]
+        ]
+        assert regions == [("0", 60.0, 240.0), ("0.0", 30.0, 60.0)]
+        assert generated["finest_spacing_km"] == 30.0
+        quality = result["quality"]
+        assert quality["passed"] and quality["warnings"] == [], quality
+        measurements = quality["measurements"]
+        assert measurements["euler_sum"] == 12
+        assert measurements["size_gradient"]["max"] <= 0.0306
+        zones = measurements["refinement_zones"]
+        assert list(zones) == [
+            "core 0",
+            "transition 0",
+            "core 0.0",
+            "transition 0.0",
+            "background",
+        ]
+        assert sum(zone["cells"] for zone in zones.values()) == measurements["cells"]
+        for core in ("core 0", "core 0.0", "background"):
+            assert zones[core]["percent"] < 1.0, zones
+        with Dataset(result["static"]) as mesh:
+            config = yaml.safe_load(mesh.getncattr("mesh_config"))
+            assert float(mesh["nominalMinDc"][0]) * 6371.229 == pytest.approx(30.0)
+        (outer,) = config["mesh"]["refinements"]
+        assert outer["refinements"][0]["radius"] == 1500.0

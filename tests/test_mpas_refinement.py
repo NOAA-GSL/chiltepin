@@ -630,17 +630,25 @@ def test_great_circle_steps_of_no_length():
 
 
 def test_zones_divide_the_points():
-    result = refined(region("circle", CIRCLE), region("polygon", POLYGON, 15.0))
+    # Regions that can be made together, whose transitions do not meet
+    result = refined(region("circle", FAR_CIRCLE), region("polygon", POLYGON, 15.0))
     points = random_points(50000)
     zones = dict(R.zones(result, points))
-    assert list(zones) == ["core 0", "core 1", "transition", "background"]
+    assert list(zones) == [
+        "core 0",
+        "transition 0",
+        "core 1",
+        "transition 1",
+        "background",
+    ]
     total = sum(zones.values())
     assert (total == 1).all()
     size = R.size_km(result, points)
     assert np.allclose(size[zones["core 0"]], 30.0)
     assert np.allclose(size[zones["core 1"]], 7680 / 512)
     assert np.allclose(size[zones["background"]], 120.0)
-    assert ((size[zones["transition"]] > 15) & (size[zones["transition"]] < 120)).all()
+    for name, fine in (("transition 0", 30), ("transition 1", 15)):
+        assert ((size[zones[name]] >= fine) & (size[zones[name]] <= 120)).all()
 
 
 def test_the_configuration_grid_nc_records():
@@ -686,3 +694,196 @@ def test_the_density_at_jigsaw_s_points(tmp_path, monkeypatch):
     density = np.loadtxt(tmp_path / "SaveDensity")
     size = R.size_km(result, points / EARTH)
     assert np.allclose(density, (30.0 / size) ** 4)
+
+
+# Nested refinements
+
+
+OUTER = {"center_lat": 39.0, "center_lon": -100.0, "radius_km": 2500.0}
+INNER = {"center_lat": 39.5, "center_lon": -105.5, "radius_km": 600.0}
+
+
+def nested(inner=INNER, inner_resolution=10.0, more=()):
+    child = {**region("circle", inner, inner_resolution)}
+    if more:
+        child["refinements"] = list(more)
+    outer = {**region("circle", OUTER, 30.0), "refinements": [child]}
+    return refined(outer)
+
+
+def test_a_tree_is_flattened_parents_first():
+    leaf = region("circle", {**INNER, "radius_km": 200.0}, 7680 / 1536)
+    result = nested(more=[leaf])
+    paths = [r["path"] for r in result["regions"]]
+    assert paths == ["0", "0.0", "0.0.0"]
+    assert [r["parent"] for r in result["regions"]] == [None, 0, 1]
+    # Each grows to its parent's resolution
+    targets = [r["target_km"] for r in result["regions"]]
+    assert targets == [120.0, 30.0, 10.0]
+    widths = [r["transition_km"] for r in result["regions"]]
+    assert widths == pytest.approx([3000.0, 20 / 0.03, 5 / 0.03])
+    assert R.label("0.0.1") == "refinements[0].refinements[0].refinements[1]"
+    assert R.finest_km(result) == 5.0
+
+
+def test_a_child_must_be_finer_than_its_parent():
+    with pytest.raises(
+        ValueError,
+        match=r"refinements\[0\].refinements\[0\] is 30 km, "
+        "which is not finer than its parent's 30 km",
+    ):
+        R.check_regions(nested(inner_resolution=30.0))
+
+
+def test_a_child_that_fits_its_parent_passes():
+    R.check_overlaps(nested())
+
+
+def test_how_far_a_child_reaches_past_its_parent():
+    # Concentric circles: the child's edge plus its transition, past the parent's
+    concentric = {**OUTER, "radius_km": 1800.0}
+    result = nested(inner=concentric)
+    parent, child = result["regions"]
+    expected = 1800.0 + child["transition_km"] - 2500.0
+    assert R.overreach_km(child, parent) == pytest.approx(expected, abs=1.0)
+
+
+@pytest.mark.parametrize(
+    ("inner", "past"),
+    [
+        # Its transition crosses the parent's edge, and so does the child
+        ({**OUTER, "radius_km": 2000.0}, "reaches 167 km past the core"),
+        ({**INNER, "center_lon": -125.0}, "past the core of its parent, refinements"),
+        # Touching the parent's edge from inside
+        ({**OUTER, "radius_km": 2500.0}, "reaches 667 km past"),
+    ],
+)
+def test_a_child_that_does_not_fit_its_parent_is_refused(inner, past):
+    with pytest.raises(ValueError, match=past):
+        R.check_overlaps(nested(inner=inner))
+
+
+def test_siblings_inside_a_parent_must_not_overlap():
+    first = region("circle", {**INNER, "center_lon": -101.0}, 10.0)
+    second = region("circle", {**INNER, "center_lon": -99.0}, 10.0)
+    parent = {**region("circle", OUTER, 30.0), "refinements": [first, second]}
+    with pytest.raises(
+        ValueError,
+        match=r"transitions of refinements\[0\].refinements\[0\] and "
+        r"refinements\[0\].refinements\[1\] overlap",
+    ):
+        R.check_overlaps(refined(parent))
+
+
+def test_cousins_are_not_compared():
+    """Their parents' cores are apart by both transitions, so they are too."""
+    west = {**region("circle", {**OUTER, "center_lon": -150.0}, 30.0)}
+    east = {**region("circle", {**OUTER, "center_lon": -40.0}, 30.0)}
+    west["refinements"] = [region("circle", {**INNER, "center_lon": -150.0}, 10.0)]
+    east["refinements"] = [region("circle", {**INNER, "center_lon": -40.0}, 10.0)]
+    result = refined(west, east, background=60.0)
+    R.check_regions(result)
+    R.check_overlaps(result)
+
+
+def test_the_size_is_continuous_across_a_child_s_edge():
+    result = nested()
+    child = result["regions"][1]
+    middle = R.unit(INNER["center_lat"], INNER["center_lon"])
+    distance = np.linspace(0, 4000, 8001) / EARTH
+    for azimuth in (0.0, 1.5, 3.0):
+        points = np.array([R._destination(middle, azimuth, d) for d in distance])
+        size = R.size_km(result, points)
+        steps = np.abs(np.diff(size)) / (EARTH * np.diff(distance))
+        assert steps.max() <= R.MAX_GRADIENT * 1.01
+        # The child's core, its transition to 30 km, the parent's core, and on
+        assert size[0] == pytest.approx(10.0)
+        edge = np.searchsorted(EARTH * distance, 600 + child["transition_km"])
+        assert size[edge + 1] == pytest.approx(30.0)
+
+
+def test_beyond_its_transition_a_child_leaves_the_size_to_its_parent():
+    # A narrow ellipse reaches far along its major axis, so points across its
+    # minor axis, past its transition, are near it but not in it
+    parent_block = {**OUTER, "radius_km": 1000.0}
+    child_block = {
+        "center_lat": OUTER["center_lat"],
+        "center_lon": OUTER["center_lon"],
+        "semi_major_axis_km": 900.0,
+        "semi_minor_axis_km": 200.0,
+    }
+    parent = {
+        **region("circle", parent_block, 30.0),
+        "refinements": [region("ellipse", child_block, 15.0)],
+    }
+    result = refined(parent)
+    middle = R.unit(OUTER["center_lat"], OUTER["center_lon"])
+    # Due east is across the minor axis: 1100 km is beyond the child's 700, in
+    # the parent's transition, 100 km out
+    point = R._destination(middle, math.pi / 2, 1100 / EARTH)
+    assert R.size_km(result, [point])[0] == pytest.approx(30 + 90 * 100 / 3000)
+
+
+def test_nested_zones_divide_the_points():
+    result = nested()
+    points = near("circle", OUTER, 40000, extra_km=4000.0)
+    zones = dict(R.zones(result, points))
+    assert list(zones) == [
+        "core 0",
+        "transition 0",
+        "core 0.0",
+        "transition 0.0",
+        "background",
+    ]
+    assert (sum(zones.values()) == 1).all()
+    size = R.size_km(result, points)
+    assert np.allclose(size[zones["core 0"]], 30.0)
+    assert np.allclose(size[zones["core 0.0"]], 10.0)
+    inner = size[zones["transition 0.0"]]
+    assert ((inner >= 10.0) & (inner <= 30.0)).all() and inner.size > 0
+
+
+def test_the_fork_s_yaml_nests_the_refinements():
+    block = R.config_mesh_block(nested())
+    (outer,) = block["refinements"]
+    assert outer["resolution"] == 30.0 and outer["radius"] == 2500.0
+    (inner,) = outer["refinements"]
+    assert inner == {
+        "resolution": 10.0,
+        "shape": "circle",
+        "center_latitude": 39.5,
+        "center_longitude": -105.5,
+        "radius": 600.0,
+    }
+
+
+def test_a_child_that_fits_exactly_passes():
+    """A 1500 + 1000 km child in a 2500 km core is short by rounding alone."""
+    fit = refined(
+        {
+            **region("circle", {**OUTER, "radius_km": 2500.0}, 60.0),
+            "refinements": [region("circle", {**OUTER, "radius_km": 1500.0}, 30.0)],
+        },
+        background=240.0,
+    )
+    parent, child = fit["regions"]
+    assert child["transition_km"] == pytest.approx(1000.0)
+    assert abs(R.overreach_km(child, parent)) < R.FIT_TOLERANCE_KM
+    R.check_overlaps(fit)
+
+
+def test_nested_start_points_have_none_in_transitions(tmp_path, icosahedron):
+    faces = R.icosahedron_faces(icosahedron)
+    R.write_points(tmp_path / "INIT.msh", all_points(faces, 4) * EARTH)
+    outer = {**region("circle", {**OUTER, "radius_km": 5000.0}, 240.0)}
+    outer["refinements"] = [region("circle", {**OUTER, "radius_km": 2400.0}, 120.0)]
+    result = refined(outer, background=1920.0, scale=0.05)
+    R.check_overlaps(result)
+    start = R.start_points(tmp_path / "INIT.msh", icosahedron, result)
+    size = R.size_km(result, start / np.linalg.norm(start, axis=1, keepdims=True))
+    # Each resolution's own points, where the size is that resolution
+    assert set(np.round(size, 6)) == {120.0, 240.0, 1920.0}
+    every = {parts: all_points(faces, parts) for parts in (32, 64)}
+    for resolution, parts in ((240.0, 32), (120.0, 64)):
+        expected = np.isclose(R.size_km(result, every[parts]), resolution).sum()
+        assert (size == resolution).sum() == expected > 0
