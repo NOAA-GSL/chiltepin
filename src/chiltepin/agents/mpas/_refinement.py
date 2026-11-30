@@ -448,31 +448,45 @@ def refinement_of(
 
 
 def check_regions(refinement: Dict[str, Any]) -> None:
-    """Check that a refinement's regions can be made, as the fork requires.
+    """Check each of a refinement's regions on its own, as the fork requires.
+
+    This is cheap, so the agent checks every request. Whether regions'
+    transitions meet is ``check_overlaps()``, which needs numpy and runs where
+    the tasks do.
 
     Raises
     ------
     ValueError
-        If a region is not finer than the background, is narrower than
-        ``MIN_CELLS_ACROSS`` cells, or its transition meets another region's.
+        If a region is not finer than the background, or is narrower than
+        ``MIN_CELLS_ACROSS`` cells.
     """
-    regions = refinement["regions"]
     coarse = refinement["background_km"]
-    for number, region in enumerate(regions, 1):
+    for number, region in enumerate(refinement["regions"]):
         fine = region["resolution_km"]
         if fine >= coarse:
             raise ValueError(
-                f"refinements[{number - 1}] is {fine:.4g} km, which is not finer "
+                f"refinements[{number}] is {fine:.4g} km, which is not finer "
                 f"than the background's {coarse:.4g} km"
             )
         width = minimum_width_km(region["shape"], region["block"])
         if width < MIN_CELLS_ACROSS * fine:
             raise ValueError(
-                f"refinements[{number - 1}] is {width:.0f} km across at its "
+                f"refinements[{number}] is {width:.0f} km across at its "
                 f"narrowest, {width / fine:.0f} cells of {fine:.4g} km, and a region "
                 f"needs at least {MIN_CELLS_ACROSS} cells, "
                 f"{MIN_CELLS_ACROSS * fine:.0f} km"
             )
+
+
+def check_overlaps(refinement: Dict[str, Any]) -> None:
+    """Check that no two regions' transitions meet.
+
+    Raises
+    ------
+    ValueError
+        If two regions are closer than their transitions' widths together.
+    """
+    regions = refinement["regions"]
     for i, first in enumerate(regions):
         for j in range(i + 1, len(regions)):
             second = regions[j]
@@ -499,9 +513,11 @@ def separation_km(
     ``OVERLAP_MAX_SPACING_KM``, and its points' distances to the other shape
     are exact, so the result is long by at most half that spacing. Points
     that cannot be within ``needed``, by their distance to the other shape's
-    center, are not measured.
+    center, are not measured. Needs numpy.
     """
-    centers = [center(r["shape"], r["block"]) for r in (first, second)]
+    import numpy as np
+
+    centers = [np.array(center(r["shape"], r["block"])) for r in (first, second)]
     reaches = [reach_km(r["shape"], r["block"]) for r in (first, second)]
     gap = EARTH_RADIUS_KM * _angle(*centers) - sum(reaches)
     if gap >= needed:
@@ -511,16 +527,18 @@ def separation_km(
     )
     spacing = min(OVERLAP_MAX_SPACING_KM, max(OVERLAP_MIN_SPACING_KM, fraction))
     nearest = needed
-    pairs = ((first, second, 1), (second, first, 0))
-    for one, other, index in pairs:
-        for point in boundary_points(one["shape"], one["block"], spacing):
-            bound = EARTH_RADIUS_KM * _angle(point, centers[index]) - reaches[index]
-            if bound >= nearest:
-                continue
-            distance = signed_distance(other["shape"], other["block"], point)
-            if distance <= 0.0:
+    for one, other, index in ((first, second, 1), (second, first, 0)):
+        if one["shape"] == "ellipse":
+            points = _ellipse_samples(one["block"], spacing)
+        else:
+            points = np.array(boundary_points(one["shape"], one["block"], spacing))
+        bound = EARTH_RADIUS_KM * _angles(points, centers[index]) - reaches[index]
+        points = points[bound < nearest]
+        if len(points):
+            distance = _signed_distances(other, points)
+            if (distance <= 0.0).any():
                 return 0.0
-            nearest = min(nearest, distance)
+            nearest = min(nearest, float(distance.min()))
     return nearest
 
 
@@ -619,15 +637,8 @@ def _frame(middle: Any) -> Tuple[Any, Any]:
     return north, np.cross(north, middle)
 
 
-def _ellipse_distances(block: Dict[str, Any], points: Any, exact: bool = True) -> Any:
-    """Return signed distances to an ellipse, from a sweep and a search beside it.
-
-    The boundary is swept at ``ELLIPSE_SWEEP`` points evenly spaced along it,
-    since points evenly spaced in azimuth leave long gaps at the ends of a
-    narrow ellipse. Beside each of the two nearest, the nearest boundary point
-    is found by a golden-section search in azimuth, and the nearer is kept.
-    Without ``exact``, points inside get -1, since only the sign matters there.
-    """
+def _ellipse_boundary(block: Dict[str, Any]) -> Any:
+    """Return a function of azimuths giving an ellipse's boundary points, with numpy."""
     import numpy as np
 
     middle = np.array(unit(block["center_lat"], block["center_lon"]))
@@ -644,6 +655,50 @@ def _ellipse_distances(block: Dict[str, Any], points: Any, exact: bool = True) -
         )
         return np.cos(angle)[..., None] * middle + np.sin(angle)[..., None] * direction
 
+    return boundary
+
+
+def _ellipse_samples(block: Dict[str, Any], spacing_km: float) -> Any:
+    """Return an ellipse's boundary points at most ``spacing_km`` apart, with numpy.
+
+    They are evenly spaced along it, from a sweep 16 times finer, as
+    ``boundary_points`` places them.
+    """
+    import numpy as np
+
+    boundary = _ellipse_boundary(block)
+    steps = max(8, math.ceil(2 * math.pi * block["semi_major_axis_km"] / spacing_km))
+    fine = np.linspace(0.0, 2.0 * np.pi, 16 * steps + 1)
+    trace = boundary(fine)
+    length = np.concatenate(
+        [
+            [0.0],
+            np.cumsum(
+                np.arccos(np.clip(np.sum(trace[1:] * trace[:-1], axis=1), -1, 1))
+            ),
+        ]
+    )
+    return boundary(
+        np.interp(np.linspace(0.0, length[-1], steps, endpoint=False), length, fine)
+    )
+
+
+def _ellipse_distances(block: Dict[str, Any], points: Any, exact: bool = True) -> Any:
+    """Return signed distances to an ellipse, from a sweep and a search beside it.
+
+    The boundary is swept at ``ELLIPSE_SWEEP`` points evenly spaced along it,
+    since points evenly spaced in azimuth leave long gaps at the ends of a
+    narrow ellipse. Beside each of the two nearest, the nearest boundary point
+    is found by a golden-section search in azimuth, and the nearer is kept.
+    Without ``exact``, points inside get -1, since only the sign matters there.
+    """
+    import numpy as np
+
+    middle = np.array(unit(block["center_lat"], block["center_lon"]))
+    north, east = _frame(middle)
+    a, b = block["semi_major_axis_km"], block["semi_minor_axis_km"]
+    orientation = math.radians(block.get("orientation_degrees", 0.0))
+    boundary = _ellipse_boundary(block)
     reach = EARTH_RADIUS_KM * _angles(points, middle)
     azimuth = np.arctan2(points @ east, points @ north)
     u = azimuth - orientation

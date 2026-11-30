@@ -64,6 +64,28 @@ def pipeline(monkeypatch, behavior):
     return Pipeline(monkeypatch, behavior)
 
 
+OVERLAPPING = {
+    **REQUEST,
+    "refinements": [
+        {"resolution": "30km", "circle": CIRCLE},
+        {"resolution": "15km", "polygon": POLYGON},
+    ],
+}
+
+
+@pytest.fixture(autouse=True)
+def overlaps(monkeypatch, behavior):
+    """Run the overlap check here, as its task would on compute."""
+
+    def check(refinement, **kwargs):
+        result = _MeshBehavior._check_refinement_overlaps.func(behavior, refinement)
+        return done_future(result)
+
+    task = Mock(side_effect=check)
+    monkeypatch.setattr(behavior, "_check_refinement_overlaps", task)
+    return task
+
+
 @pytest.fixture
 def start(monkeypatch, behavior):
     """Stand in for the preparation of the size grid and the start points."""
@@ -199,15 +221,6 @@ def test_a_refined_request_is_valid(behavior):
             },
             "a region needs at least 100 cells",
         ),
-        (
-            {
-                "refinements": [
-                    {"resolution": "30km", "circle": CIRCLE},
-                    {"resolution": "15km", "polygon": POLYGON},
-                ]
-            },
-            "overlap",
-        ),
         ({"resolution": "6000km"}, "can be made at"),
     ],
 )
@@ -217,6 +230,62 @@ def test_a_refined_request_that_cannot_be_made(behavior, changes, message):
         del config["refinements"]
     with pytest.raises(ValueError, match=message):
         behavior._validate_mesh_config(config)
+
+
+def test_overlapping_regions_pass_the_agent_s_own_checks(behavior):
+    """Their overlap is checked on compute, since it is costly."""
+    behavior._validate_mesh_config(OVERLAPPING)
+
+
+async def test_overlapping_regions_are_refused_before_anything_is_made(
+    behavior, pipeline, start, overlaps, tmp_path
+):
+    with pytest.raises(ValueError, match="transitions of refinements"):
+        await behavior.generate_mesh(OVERLAPPING, str(tmp_path / "meshes"))
+    assert pipeline.calls == [] and start == []
+    assert not (tmp_path / "meshes").exists()
+    ((refinement,), kwargs) = overlaps.call_args
+    assert refinement == behavior._refinement(OVERLAPPING)
+    assert kwargs == {"executor": ["compute"]}
+
+
+@pytest.mark.parametrize(
+    ("future", "message"),
+    [
+        (done_future(error=OSError("worker lost")), "failed: worker lost"),
+        (
+            done_future({"error": "No module named 'numpy'", "missing": True}),
+            "failed: No module named 'numpy'",
+        ),
+    ],
+)
+async def test_a_check_that_cannot_run_fails_the_request(
+    monkeypatch, behavior, pipeline, tmp_path, future, message
+):
+    monkeypatch.setattr(
+        behavior, "_check_refinement_overlaps", Mock(return_value=future)
+    )
+    with pytest.raises(
+        RuntimeError, match=f"Checking the refinement regions {message}"
+    ):
+        await behavior.generate_mesh(REQUEST, str(tmp_path / "meshes"))
+    assert pipeline.calls == []
+
+
+def test_the_overlap_task(behavior):
+    task = _MeshBehavior._check_refinement_overlaps.func
+    assert task(behavior, behavior._refinement(REQUEST)) == {}
+    refused = task(behavior, behavior._refinement(OVERLAPPING))
+    assert (
+        "transitions of refinements[0] and refinements[1] overlap" in (refused["error"])
+    )
+    assert "missing" not in refused
+
+
+def test_the_overlap_task_says_numpy_is_missing(behavior, monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    result = _MeshBehavior._check_refinement_overlaps.func(behavior, {})
+    assert result["missing"] is True and "Install chiltepin[mpas]" in result["error"]
 
 
 def test_a_refined_mesh_is_not_a_shared_made_mesh(behavior):

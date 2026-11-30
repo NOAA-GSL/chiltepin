@@ -895,14 +895,18 @@ Every resolution, the background's and each region's, is set to its
 icosahedral spacing, ``7680 / N`` for the nearest whole ``N``, as a global
 mesh's is, so a 13 km region is 12.995 km.
 
-A request that cannot be made raises ``ValueError`` before anything is made:
+A request that cannot be made raises ``ValueError`` before anything is
+installed, downloaded or made:
 
 * a region not finer than the background, or narrower than 100 of its cells
   at its narrowest, as the fork requires;
 * a polygon that is not convex, has its vertices out of order, or is larger
   than a hemisphere;
 * two regions whose transitions would meet. Each boundary is checked at points
-  a hundredth of the narrower transition apart, but from 1 to 10 km;
+  a hundredth of the narrower transition apart, but from 1 to 10 km. This
+  measures many points, so it runs on the ``compute`` resource, not in the
+  agent: ``generate_mesh`` checks it right after the resources, and
+  ``ensure_tools_installed`` does not check it;
 * ``transition_profile`` or ``transition_scale`` without ``refinements``, or
   ``refinements`` with ``regional``;
 * a refinement with ``refinements`` of its own. Nested regions are not

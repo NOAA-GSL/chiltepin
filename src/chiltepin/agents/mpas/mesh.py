@@ -714,15 +714,17 @@ class _MeshBehavior:
 
         Refinements are for a global mesh, one level of them in this version.
         Each has a ``resolution`` and one shape, a circle, an ellipse or a
-        convex polygon, and they must be possible to make together, as
-        ``_refinement.check_regions()`` checks.
+        convex polygon, which ``_refinement.check_regions()`` checks on its own.
+        Whether regions' transitions meet is checked by ``generate_mesh()`` on
+        the ``compute`` resource, since it is costly.
 
         Raises
         ------
         ValueError
             If the profile or scale is given without refinements, or is invalid,
             refinements are given with ``regional``, are not a non-empty list of
-            valid blocks, are nested, or cannot be made together.
+            valid blocks, are nested, or a region is not finer than the
+            background or too narrow.
         """
         refinements = mesh_config.get("refinements")
         if refinements is None:
@@ -2266,6 +2268,28 @@ class _MeshBehavior:
                 _refinement.config_text(refinement, tools, hfun or {})
             )
         return {"points": points, "triangles": triangles}
+
+    @python_task
+    def _check_refinement_overlaps(self, refinement: Dict[str, Any]) -> Dict[str, Any]:
+        """Check that no two regions' transitions meet, and return why if they do.
+
+        Runs on ``compute``, since it measures many boundary points with numpy.
+        Returns ``{}``, or ``{"error": ...}`` for regions that overlap or a
+        missing numpy, which every executor returns as it is.
+        """
+        try:
+            import numpy  # noqa: F401
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[mpas] in the environment of the "
+                "compute resource",
+                "missing": True,
+            }
+        try:
+            _refinement.check_overlaps(refinement)
+        except ValueError as e:
+            return {"error": str(e)}
+        return {}
 
     @python_task
     def _prepare_refined_start(
@@ -4043,7 +4067,9 @@ class _MeshBehavior:
             ``overwrite``.
         ValueError
             If ``mesh_config`` is not a dict, or the name, resolution, a rank
-            count or the ``regional`` block is invalid. A name must not be that
+            count, the ``regional`` block or the refinements are invalid, or
+            refinement regions' transitions meet, which is checked on
+            ``compute`` after the resources. A name must not be that
             of a downloaded global mesh file such as ``x1.2562.graph.info``, or
             ``made``.
             For a request with a prompt, also as ``mesh_config_from_prompt()``
@@ -4090,6 +4116,8 @@ class _MeshBehavior:
         if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
+        if "refinements" in mesh_config:
+            await self._check_overlaps(mesh_config)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
         mesh_dir = request_mesh_data_dir / mesh_name
         identity = self._mesh_identity(mesh_config)
@@ -4126,6 +4154,30 @@ class _MeshBehavior:
                     if warning is not None:
                         result["plot_error"] = warning
         return result
+
+    async def _check_overlaps(self, mesh_config: Dict[str, Any]) -> None:
+        """Check on ``compute`` that a refined request's transitions do not meet.
+
+        Raises
+        ------
+        ValueError
+            If two regions' transitions meet.
+        RuntimeError
+            If the check cannot run.
+        """
+        future = self._check_refinement_overlaps(
+            self._refinement(mesh_config), executor=["compute"]
+        )
+        try:
+            checked = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Checking the refinement regions failed: {e}") from e
+        if checked.get("missing"):
+            raise RuntimeError(
+                f"Checking the refinement regions failed: {checked['error']}"
+            )
+        if "error" in checked:
+            raise ValueError(checked["error"])
 
     async def _make_mesh(
         self,

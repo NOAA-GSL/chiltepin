@@ -287,9 +287,9 @@ FAR_CIRCLE = {"center_lat": -30.0, "center_lon": 140.0, "radius_km": 1600.0}
 
 
 def test_regions_that_can_be_made_pass():
-    R.check_regions(
-        refined(region("circle", FAR_CIRCLE), region("polygon", POLYGON, 15.0))
-    )
+    both = refined(region("circle", FAR_CIRCLE), region("polygon", POLYGON, 15.0))
+    R.check_regions(both)
+    R.check_overlaps(both)
 
 
 @pytest.mark.parametrize(
@@ -316,8 +316,11 @@ def test_regions_that_can_be_made_pass():
     ],
 )
 def test_regions_that_cannot_be_made(regions, message):
+    """Each region on its own is checked first, then the overlaps."""
+    result = refined(*regions)
     with pytest.raises(ValueError, match=message):
-        R.check_regions(refined(*regions))
+        R.check_regions(result)
+        R.check_overlaps(result)
 
 
 def test_the_overlap_is_sampled_at_least_a_kilometer_apart(monkeypatch):
@@ -338,6 +341,27 @@ def test_the_overlap_is_sampled_at_least_a_kilometer_apart(monkeypatch):
     assert first["transition_km"] < 1.0
     R.separation_km(first, second, 1e9)
     assert set(spacings) == {R.OVERLAP_MIN_SPACING_KM}
+
+
+def test_overlaps_are_not_checked_with_each_region():
+    """They are costly, so the agent leaves them to a task."""
+    R.check_regions(refined(region("circle", CIRCLE), region("circle", CIRCLE)))
+
+
+def test_ellipse_samples_are_the_boundary_points_made_with_numpy():
+    for spacing in (5.0, 50.0):
+        made = R._ellipse_samples(ELLIPSE, spacing)
+        assert np.allclose(made, R.boundary_points("ellipse", ELLIPSE, spacing))
+    # They are measured against the other shape like any boundary points
+    first = refined(region("ellipse", ELLIPSE))["regions"][0]
+    other = {**ELLIPSE, "center_lon": -150.0}
+    second = refined(region("ellipse", other))["regions"][0]
+    apart = R.separation_km(first, second, 1e9)
+    scalar = min(
+        R.signed_distance("ellipse", other, point)
+        for point in R.boundary_points("ellipse", ELLIPSE, 10.0)
+    )
+    assert apart == pytest.approx(scalar, abs=10.0)
 
 
 def test_separation_is_measured_only_near():
