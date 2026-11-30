@@ -59,10 +59,11 @@ HFUN_ERROR_WARN = 0.01
 # Points at which the size grid is checked, for each region
 HFUN_CHECK_POINTS = 200_000
 # Spacing of the boundary points the overlap of transitions is checked at, as a
-# fraction of the narrowest transition, and at most this many kilometers. The
-# distance changes by no more than the spacing between them.
+# fraction of the narrowest transition, at most and at least this many
+# kilometers. The distance changes by no more than the spacing between them.
 OVERLAP_SPACING_FRACTION = 0.01
 OVERLAP_MAX_SPACING_KM = 10.0
+OVERLAP_MIN_SPACING_KM = 1.0
 # Points an ellipse's boundary is swept at, evenly along it, the steps of the
 # search for the nearest boundary point beside the nearest two, and points done
 # at once
@@ -71,7 +72,7 @@ ELLIPSE_SEARCH_STEPS = 40
 ELLIPSE_CHUNK = 20_000
 # Lines of the size grid written at once
 HFUN_LONGITUDES_PER_BLOCK = 16
-# Rows of icosahedral points generated at once
+# Rows and columns of a tile of icosahedral points, made at once
 SUBDIVISION_BLOCK = 64
 
 
@@ -184,19 +185,24 @@ def polygon_convex(vertices: Sequence[Sequence[float]]) -> bool:
     sign = 0
     count = len(points)
     for i in range(count):
-        a, b, c = points[i], points[(i + 1) % count], points[(i + 2) % count]
+        a, b = points[i], points[(i + 1) % count]
         edge = _cross(a, b)
         if _dot(edge, edge) < 1e-20 or _dot(a, middle) <= 0.0:
             return False
-        # The side of the edge's great circle the next vertex and the middle are
-        turn = _dot(edge, c)
         side = _dot(edge, middle)
-        if turn == 0.0 or side == 0.0 or (turn > 0) != (side > 0):
-            return False
-        current = 1 if turn > 0 else -1
-        if sign and current != sign:
+        current = 1 if side > 0 else -1
+        # Every edge turns the same way around the middle
+        if side == 0.0 or (sign and current != sign):
             return False
         sign = current
+        # Every other vertex is on the middle's side of the edge's great
+        # circle, which a star or a polygon whose edges cross is not
+        for k in range(count):
+            if k in (i, (i + 1) % count):
+                continue
+            other = _dot(edge, points[k])
+            if other == 0.0 or (other > 0) != (side > 0):
+                return False
     return True
 
 
@@ -489,9 +495,9 @@ def separation_km(
 
     It is 0 if they meet, and at least ``needed`` if they are that far apart.
     Each boundary is sampled no farther apart than a hundredth of the narrower
-    transition, and at most ``OVERLAP_MAX_SPACING_KM``, and its points'
-    distances to the other shape are exact, so the result is long by at most
-    half that spacing. Points that cannot be within ``needed``, by their
+    transition, between ``OVERLAP_MIN_SPACING_KM`` and
+    ``OVERLAP_MAX_SPACING_KM``, and its points' distances to the other shape
+    are exact, so the result is long by at most half that spacing. Points that cannot be within ``needed``, by their
     distance to the other shape's center, are not measured.
     """
     centers = [center(r["shape"], r["block"]) for r in (first, second)]
@@ -499,10 +505,10 @@ def separation_km(
     gap = EARTH_RADIUS_KM * _angle(*centers) - sum(reaches)
     if gap >= needed:
         return gap
-    spacing = min(
-        OVERLAP_MAX_SPACING_KM,
-        OVERLAP_SPACING_FRACTION * min(first["transition_km"], second["transition_km"]),
+    fraction = OVERLAP_SPACING_FRACTION * min(
+        first["transition_km"], second["transition_km"]
     )
+    spacing = min(OVERLAP_MAX_SPACING_KM, max(OVERLAP_MIN_SPACING_KM, fraction))
     nearest = needed
     pairs = ((first, second, 1), (second, first, 0))
     for one, other, index in pairs:
@@ -868,37 +874,133 @@ def _slerp(a: Any, b: Any, t: Any) -> Any:
     return out / np.linalg.norm(out, axis=-1, keepdims=True)
 
 
-def face_points(face: Any, parts: int, layers: Any) -> Any:
-    """Return the points of rows of an icosahedron face divided into ``parts``.
+def _lattice(rows: Any, k_start: int = 0, k_stop: Any = None) -> Tuple[Any, Any]:
+    """Return the rows ``L`` and columns ``k`` of a tile of a face's lattice.
 
-    ``face`` holds the face's three unit vectors ``A``, ``B`` and ``C``. Row
-    ``L`` holds the points of weights ``((N - L) / N, (L - k) / N, k / N)`` for
-    ``k`` from 0 to ``L``, mapped to the sphere as ``sphtri_subdiv`` does: along
-    the great circle from ``C`` to ``B`` to the point opposite ``A``, then from
-    there toward ``A``.
+    Row ``L`` has columns 0 to ``L``. The tile holds those from ``k_start`` to
+    before ``k_stop``.
     """
     import numpy as np
 
-    layers = np.asarray(layers)
-    rows = np.repeat(layers, layers + 1)
-    ks = np.concatenate([np.arange(layer + 1) for layer in layers])
-    weight_a = (parts - rows) / parts
-    weight_b = (rows - ks) / parts
-    weight_c = ks / parts
+    rows = np.asarray(rows)
+    stops = rows + 1 if k_stop is None else np.minimum(rows + 1, k_stop)
+    counts = np.maximum(stops - k_start, 0)
+    layer = np.repeat(rows, counts)
+    starts = np.repeat(np.cumsum(counts) - counts, counts)
+    column = k_start + np.arange(layer.size) - starts
+    return layer, column
+
+
+def _mapped(face: Any, parts: int, layer: Any, column: Any) -> Any:
+    """Return the points of rows and columns of a face's lattice on the sphere.
+
+    The point of row ``L`` and column ``k`` has the weights ``((N - L) / N,
+    (L - k) / N, k / N)`` of the face's corners ``A``, ``B`` and ``C``, mapped
+    as ``sphtri_subdiv`` does: along the great circle from ``C`` to ``B`` to
+    the point opposite ``A``, then from there toward ``A``.
+    """
+    import numpy as np
+
+    weight_a = (parts - layer) / parts
+    weight_b = (layer - column) / parts
+    weight_c = column / parts
     rest = weight_b + weight_c
     along = np.where(
         rest > 0, weight_b + weight_a * weight_b / np.where(rest > 0, rest, 1), 0
     )
-    count = rows.size
-    a = np.broadcast_to(face[0], (count, 3))
+    count = layer.size
     opposite = _slerp(
         np.broadcast_to(face[2], (count, 3)),
         np.broadcast_to(face[1], (count, 3)),
         along,
     )
-    out = _slerp(opposite, a, weight_a)
+    out = _slerp(opposite, np.broadcast_to(face[0], (count, 3)), weight_a)
     out[weight_a == 1.0] = face[0]
     return out
+
+
+def face_points(face: Any, parts: int, layers: Any) -> Any:
+    """Return the points of whole rows of a face divided into ``parts``."""
+    return _mapped(face, parts, *_lattice(layers))
+
+
+def _ownership(faces: Any) -> List[Dict[str, bool]]:
+    """Return which of its corners and edges each face makes the points of.
+
+    Faces share their edges and corners. Each is made by the first face that
+    has it, so a division's points are made once each.
+    """
+    import numpy as np
+
+    corners: List[Any] = []
+    ids = []
+    for face in faces:
+        row = []
+        for vertex in face:
+            for index, known in enumerate(corners):
+                if np.allclose(known, vertex, atol=1e-9):
+                    break
+            else:
+                corners.append(vertex)
+                index = len(corners) - 1
+            row.append(index)
+        ids.append(row)
+    corner_owner: Dict[int, int] = {}
+    edge_owner: Dict[frozenset, int] = {}
+    for number, (a, b, c) in enumerate(ids):
+        for corner in (a, b, c):
+            corner_owner.setdefault(corner, number)
+        for edge in ((a, b), (b, c), (c, a)):
+            edge_owner.setdefault(frozenset(edge), number)
+    return [
+        {
+            "A": corner_owner[a] == number,
+            "B": corner_owner[b] == number,
+            "C": corner_owner[c] == number,
+            "AB": edge_owner[frozenset((a, b))] == number,
+            "BC": edge_owner[frozenset((b, c))] == number,
+            "CA": edge_owner[frozenset((c, a))] == number,
+        }
+        for number, (a, b, c) in enumerate(ids)
+    ]
+
+
+def _owned(layer: Any, column: Any, parts: int, owns: Dict[str, bool]) -> Any:
+    """Return which points of a face's lattice the face makes.
+
+    Row 0 is corner ``A``, and row ``N`` is the edge from ``B`` (column 0) to
+    ``C`` (column ``N``). Column 0 is the edge from ``A`` to ``B``, and column
+    ``L`` the edge from ``C`` to ``A``.
+    """
+    at_a = layer == 0
+    at_b = (layer == parts) & (column == 0)
+    at_c = (layer == parts) & (column == parts)
+    corner = at_a | at_b | at_c
+    on_ab = (column == 0) & ~corner
+    on_bc = (layer == parts) & ~corner
+    on_ca = (column == layer) & ~corner
+    inside = ~(corner | on_ab | on_bc | on_ca)
+    return (
+        inside
+        | (at_a & owns["A"])
+        | (at_b & owns["B"])
+        | (at_c & owns["C"])
+        | (on_ab & owns["AB"])
+        | (on_bc & owns["BC"])
+        | (on_ca & owns["CA"])
+    )
+
+
+def division_points(faces: Any, parts: int) -> Any:
+    """Return every point of an icosahedron divided into ``parts``, once each."""
+    import numpy as np
+
+    out = []
+    for face, owns in zip(faces, _ownership(faces)):
+        layer, column = _lattice(np.arange(parts + 1))
+        keep = _owned(layer, column, parts, owns)
+        out.append(_mapped(face, parts, layer[keep], column[keep]))
+    return np.concatenate(out)
 
 
 def icosahedron_faces(path: Path) -> Any:
@@ -910,60 +1012,75 @@ def icosahedron_faces(path: Path) -> Any:
     return vertices[triangles]
 
 
+def _near_any(middle: Any, reach: float, caps: Sequence[Tuple[Any, float]]) -> bool:
+    """Whether the cap of ``reach`` around ``middle`` meets any of ``caps``."""
+    return any(_angle(middle, c) <= reach + r for c, r in caps)
+
+
 def core_points(
     faces: Any, parts: int, refinement: Dict[str, Any], resolution_km: float
 ) -> Any:
     """Return the points of an icosahedron divided into ``parts`` in the cores.
 
-    Only rows of each face that come near a core of ``resolution_km`` are made,
-    and of their points, those whose size is that resolution are kept, so the
-    cost is in the cores, not the sphere. The points are unit vectors, each
-    once, though faces share their edges.
+    Each face is made in tiles of ``SUBDIVISION_BLOCK`` rows and columns, and
+    only tiles that come near a core of ``resolution_km`` are made. Of their
+    points, those whose size is that resolution are kept, so the cost is in the
+    cores, not the sphere. The points are unit vectors, each made once, since
+    each shared edge and corner is made by one face.
     """
     import numpy as np
 
-    cores = [
-        region
-        for region in refinement["regions"]
-        if math.isclose(region["resolution_km"], resolution_km)
-    ]
     caps = [
         (
             np.array(center(region["shape"], region["block"])),
             reach_km(region["shape"], region["block"]) / EARTH_RADIUS_KM,
         )
-        for region in cores
+        for region in refinement["regions"]
+        if math.isclose(region["resolution_km"], resolution_km)
     ]
-    # A row of a face is a great-circle-like arc, so it comes within a cap if
-    # its points do; rows are tested in blocks by their ends and middle, with
-    # the block's own width added
-    spacing = 1.2 * math.acos(min(1.0, float(faces[0, 0] @ faces[0, 1]))) / parts
+    # The angle between neighboring points, with room to spare
+    spacing = 1.2 * _angle(faces[0, 0], faces[0, 1]) / parts
+    block = SUBDIVISION_BLOCK
     kept = []
-    for face in faces:
-        face_reach = max(_angle(face[k], face[(k + 1) % 3]) for k in range(3))
-        if not any(
-            _angle(np.mean(face, axis=0) / np.linalg.norm(np.mean(face, axis=0)), c)
-            <= face_reach + r + spacing
-            for c, r in caps
-        ):
+    for face, owns in zip(faces, _ownership(faces)):
+        middle = np.mean(face, axis=0)
+        middle /= np.linalg.norm(middle)
+        if not _near_any(middle, max(_angle(middle, v) for v in face) + spacing, caps):
             continue
-        for start in range(0, parts + 1, SUBDIVISION_BLOCK):
-            layers = np.arange(start, min(start + SUBDIVISION_BLOCK, parts + 1))
-            points = face_points(face, parts, layers)
-            near = np.zeros(len(points), dtype=bool)
-            for c, r in caps:
-                near |= points @ c >= math.cos(min(r + 2 * spacing, math.pi))
-            if not near.any():
-                continue
-            points = points[near]
-            size = size_km(refinement, points)
-            kept.append(points[np.isclose(size, resolution_km, rtol=1e-9, atol=0.0)])
+        for first in range(0, parts + 1, block):
+            rows = np.arange(first, min(first + block, parts + 1))
+            last = int(rows[-1])
+            for k_start in range(0, last + 1, block):
+                # The tile's corners within the face's lattice bound its points,
+                # which are within a little more than their reach of their middle
+                corners = _mapped(
+                    face,
+                    parts,
+                    np.array([max(first, k_start), first, last, last]),
+                    np.array(
+                        [
+                            k_start,
+                            min(k_start + block - 1, first),
+                            k_start,
+                            min(k_start + block - 1, last),
+                        ]
+                    ),
+                )
+                tile = np.mean(corners, axis=0)
+                tile /= np.linalg.norm(tile)
+                reach = max(_angle(tile, corner) for corner in corners)
+                if not _near_any(tile, 1.2 * reach + 2 * spacing, caps):
+                    continue
+                layer, column = _lattice(rows, k_start, k_start + block)
+                mine = _owned(layer, column, parts, owns)
+                points = _mapped(face, parts, layer[mine], column[mine])
+                size = size_km(refinement, points)
+                kept.append(
+                    points[np.isclose(size, resolution_km, rtol=1e-9, atol=0.0)]
+                )
     if not kept:
         return np.zeros((0, 3))
-    points = np.concatenate(kept)
-    # Points on shared edges are made by both faces, the same to rounding
-    _, first = np.unique(np.round(points, 9), axis=0, return_index=True)
-    return points[np.sort(first)]
+    return np.concatenate(kept)
 
 
 def start_points(

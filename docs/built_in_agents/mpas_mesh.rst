@@ -902,7 +902,7 @@ A request that cannot be made raises ``ValueError`` before anything is made:
 * a polygon that is not convex, has its vertices out of order, or is larger
   than a hemisphere;
 * two regions whose transitions would meet. Each boundary is checked at points
-  at most 10 km apart, and a hundredth of the narrower transition;
+  a hundredth of the narrower transition apart, but from 1 to 10 km;
 * ``transition_profile`` or ``transition_scale`` without ``refinements``, or
   ``refinements`` with ``regional``;
 * a refinement with ``refinements`` of its own. Nested regions are not

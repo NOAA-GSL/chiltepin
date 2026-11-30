@@ -139,6 +139,9 @@ def test_arc_distance_of_a_point_and_of_an_arc_of_no_length():
         ([[0, 0], [10, 5]], False),
         # A turn the other way
         ([[0, 0], [0, 10], [3, 5], [10, 10], [10, 0]], False),
+        # A star turns the same way at every vertex, and edges that cross
+        ([[0, 0], [9.5, 6.9], [-3.6, 11.2], [-3.6, -11.2], [9.5, -6.9]], False),
+        ([[0, 0], [10, 10], [10, 0], [0, 10]], False),
         # A repeated vertex, and three in a line
         ([[0, 0], [0, 0], [10, 5]], False),
         ([[0, 0], [0, 5], [0, 10], [10, 5]], False),
@@ -317,6 +320,26 @@ def test_regions_that_cannot_be_made(regions, message):
         R.check_regions(refined(*regions))
 
 
+def test_the_overlap_is_sampled_at_least_a_kilometer_apart(monkeypatch):
+    spacings = []
+    original = R.boundary_points
+
+    def recorded(shape, block, spacing_km):
+        spacings.append(spacing_km)
+        return original(shape, block, spacing_km)
+
+    monkeypatch.setattr(R, "boundary_points", recorded)
+    # Transitions a third of a kilometer wide, near enough to be measured
+    first, second = refined(
+        region("circle", CIRCLE),
+        region("circle", {**CIRCLE, "center_lon": -60.0}),
+        scale=1e-4,
+    )["regions"]
+    assert first["transition_km"] < 1.0
+    R.separation_km(first, second, 1e9)
+    assert set(spacings) == {R.OVERLAP_MIN_SPACING_KM}
+
+
 def test_separation_is_measured_only_near():
     first = refined(region("circle", CIRCLE))["regions"][0]
     far = refined(region("circle", {**CIRCLE, "center_lon": 80.0}))["regions"][0]
@@ -472,11 +495,7 @@ def icosahedron(tmp_path):
 
 
 def all_points(faces, parts):
-    points = np.concatenate(
-        [R.face_points(f, parts, np.arange(parts + 1)) for f in faces]
-    )
-    _, first = np.unique(np.round(points, 9), axis=0, return_index=True)
-    return points[np.sort(first)]
+    return R.division_points(faces, parts)
 
 
 def test_the_divided_icosahedron_has_its_count_of_points(icosahedron):
@@ -484,7 +503,9 @@ def test_the_divided_icosahedron_has_its_count_of_points(icosahedron):
     assert faces.shape == (20, 3, 3)
     for parts in (1, 2, 5, 16):
         points = all_points(faces, parts)
+        # Each once: faces share edges and corners, which one face makes
         assert len(points) == _global_mesh.cell_count(parts)
+        assert len(np.unique(np.round(points, 9), axis=0)) == len(points)
         assert np.allclose(np.linalg.norm(points, axis=1), 1.0)
     # Halving an edge gives the middle of its great circle
     face = faces[0]
@@ -520,26 +541,26 @@ def test_core_points_are_the_divided_icosahedron_s_in_the_core(icosahedron):
     assert R.core_points(faces, 64, result, 30.0).shape == (0, 3)
 
 
-def test_rows_far_from_a_core_are_not_made(icosahedron, monkeypatch):
+def test_tiles_far_from_a_core_are_not_made(icosahedron, monkeypatch):
     faces = R.icosahedron_faces(icosahedron)
     small = {**CIRCLE, "radius_km": 500.0}
     result = refined(region("circle", small, 7.5), background=60.0)
     monkeypatch.setattr(R, "SUBDIVISION_BLOCK", 16)
     made = []
-    original = R.face_points
+    original = R._mapped
 
-    def counted(face, parts, layers):
-        made.append(len(layers))
-        return original(face, parts, layers)
+    def counted(face, parts, layer, column):
+        made.append(layer.size)
+        return original(face, parts, layer, column)
 
-    monkeypatch.setattr(R, "face_points", counted)
+    monkeypatch.setattr(R, "_mapped", counted)
     core = R.core_points(faces, 1024, result, 7.5)
     # About the circle's area over a cell's; icosahedral cells vary by about 15%
     cells = math.pi * 500**2 / (math.sqrt(3) / 2 * 7.5**2)
     assert len(core) == pytest.approx(cells, rel=0.15)
     assert np.allclose(R.size_km(result, core), 7680 / 1024)
-    # Only some of the faces' rows were made
-    assert sum(made) < 0.5 * 20 * 1025
+    # Points are made only in tiles near the core, of the division's 10.5 M
+    assert sum(made) < 0.01 * _global_mesh.cell_count(1024)
 
 
 def test_start_points_have_none_in_transitions(tmp_path, icosahedron):
