@@ -48,6 +48,8 @@ MAX_GRADIENT = 0.03
 PROFILE_SLOPES = {"linear": 1.0, "smoothstep": 30.0 / 16.0}
 # Fewest cells across a region at its narrowest, as the fork requires
 MIN_CELLS_ACROSS = 100
+# Most levels of refinements: those of the background, and of theirs in turn
+MAX_DEPTH = 5
 # The size grid's spacing: at most this, and at least this many points across
 # the narrowest transition, but never finer than half the finest cells, and
 # never with more than this many points
@@ -418,26 +420,42 @@ def refinement_of(
 ) -> Dict[str, Any]:
     """Return the refinement a request describes, at the icosahedral divisions.
 
-    ``refinements`` are a request's blocks, each with a ``resolution_km`` and
-    one shape. The result is what the tasks take: the background's resolution
-    and division, the profile and scale, and each region's.
+    ``refinements`` are a request's blocks, each with a ``resolution_km``, one
+    shape, and optionally ``refinements`` of its own. The result is what the
+    tasks take: the background's resolution and division, the profile and
+    scale, and the regions, parents before their children, each with its
+    ``path`` (``"0"``, ``"0.1"``: its place among the request's blocks), its
+    ``parent`` (the index of its parent's region, or None) and the
+    ``target_km`` its transition grows to: its parent's resolution, or the
+    background's.
     """
     coarse, coarse_parts = snapped_km(background_km)
-    regions = []
-    for refinement in refinements:
-        fine, parts = snapped_km(refinement["resolution_km"])
-        ((shape, block),) = (
-            (key, value) for key, value in refinement.items() if key != "resolution_km"
-        )
-        regions.append(
-            {
-                "resolution_km": fine,
-                "division": parts,
-                "shape": shape,
-                "block": dict(block),
-                "transition_km": transition_width_km(fine, coarse, scale, profile),
-            }
-        )
+    regions: List[Dict[str, Any]] = []
+
+    def add(blocks, parent, target, prefix):
+        for number, refinement in enumerate(blocks):
+            fine, parts = snapped_km(refinement["resolution_km"])
+            ((shape, block),) = (
+                (key, value)
+                for key, value in refinement.items()
+                if key not in ("resolution_km", "refinements")
+            )
+            index = len(regions)
+            regions.append(
+                {
+                    "path": f"{prefix}{number}",
+                    "parent": parent,
+                    "resolution_km": fine,
+                    "division": parts,
+                    "shape": shape,
+                    "block": dict(block),
+                    "target_km": target,
+                    "transition_km": transition_width_km(fine, target, scale, profile),
+                }
+            )
+            add(refinement.get("refinements", ()), index, fine, f"{prefix}{number}.")
+
+    add(refinements, None, coarse, "")
     return {
         "background_km": coarse,
         "background_division": coarse_parts,
@@ -447,59 +465,116 @@ def refinement_of(
     }
 
 
+def label(path: str) -> str:
+    """Return how a request names a region: ``"0.1"`` is ``refinements[0].refinements[1]``."""
+    return ".".join(f"refinements[{number}]" for number in path.split("."))
+
+
 def check_regions(refinement: Dict[str, Any]) -> None:
     """Check each of a refinement's regions on its own, as the fork requires.
 
     This is cheap, so the agent checks every request. Whether regions'
-    transitions meet is ``check_overlaps()``, which needs numpy and runs where
-    the tasks do.
+    transitions meet, and children fit in their parents, is
+    ``check_overlaps()``, which needs numpy and runs where the tasks do.
 
     Raises
     ------
     ValueError
-        If a region is not finer than the background, or is narrower than
-        ``MIN_CELLS_ACROSS`` cells.
+        If a region is not finer than its parent, or the background, or is
+        narrower than ``MIN_CELLS_ACROSS`` cells.
     """
-    coarse = refinement["background_km"]
-    for number, region in enumerate(refinement["regions"]):
-        fine = region["resolution_km"]
-        if fine >= coarse:
+    for region in refinement["regions"]:
+        fine, target = region["resolution_km"], region["target_km"]
+        name = label(region["path"])
+        if fine >= target:
+            whose = "the background's" if region["parent"] is None else "its parent's"
             raise ValueError(
-                f"refinements[{number}] is {fine:.4g} km, which is not finer "
-                f"than the background's {coarse:.4g} km"
+                f"{name} is {fine:.4g} km, which is not finer than {whose} "
+                f"{target:.4g} km"
             )
         width = minimum_width_km(region["shape"], region["block"])
         if width < MIN_CELLS_ACROSS * fine:
             raise ValueError(
-                f"refinements[{number}] is {width:.0f} km across at its "
-                f"narrowest, {width / fine:.0f} cells of {fine:.4g} km, and a region "
-                f"needs at least {MIN_CELLS_ACROSS} cells, "
-                f"{MIN_CELLS_ACROSS * fine:.0f} km"
+                f"{name} is {width:.0f} km across at its narrowest, "
+                f"{width / fine:.0f} cells of {fine:.4g} km, and a region needs at "
+                f"least {MIN_CELLS_ACROSS} cells, {MIN_CELLS_ACROSS * fine:.0f} km"
             )
 
 
 def check_overlaps(refinement: Dict[str, Any]) -> None:
-    """Check that no two regions' transitions meet.
+    """Check that siblings' transitions do not meet, and children fit their parents.
+
+    Siblings are regions of one parent, or of the background. Regions of
+    different parents need no check, since their parents' cores are apart by
+    both parents' transitions. A child fits if it and its transition are in
+    its parent's core. Needs numpy.
 
     Raises
     ------
     ValueError
-        If two regions are closer than their transitions' widths together.
+        If two siblings are closer than their transitions' widths together, or
+        a child or its transition reaches past its parent's core.
     """
     regions = refinement["regions"]
     for i, first in enumerate(regions):
         for j in range(i + 1, len(regions)):
             second = regions[j]
+            if first["parent"] != second["parent"]:
+                continue
             needed = first["transition_km"] + second["transition_km"]
             apart = separation_km(first, second, needed)
             if apart < needed:
                 raise ValueError(
-                    f"The transitions of refinements[{i}] and refinements[{j}] "
-                    f"overlap: their shapes are {max(apart, 0.0):.0f} km apart, and "
-                    f"their transitions are {first['transition_km']:.0f} and "
+                    f"The transitions of {label(first['path'])} and "
+                    f"{label(second['path'])} overlap: their shapes are "
+                    f"{max(apart, 0.0):.0f} km apart, and their transitions are "
+                    f"{first['transition_km']:.0f} and "
                     f"{second['transition_km']:.0f} km wide, so they need "
                     f"{needed:.0f} km"
                 )
+    for child in regions:
+        if child["parent"] is None:
+            continue
+        past = overreach_km(child, regions[child["parent"]])
+        if past > 0.0:
+            raise ValueError(
+                f"{label(child['path'])}, with its "
+                f"{child['transition_km']:.0f} km transition, reaches "
+                f"{past:.0f} km past the core of its parent, "
+                f"{label(regions[child['parent']]['path'])}. A region and its "
+                "transition must be inside its parent's core"
+            )
+
+
+def _sampling_km(width_km: float) -> float:
+    """Return the spacing of the boundary points a check of a width samples."""
+    return min(
+        OVERLAP_MAX_SPACING_KM,
+        max(OVERLAP_MIN_SPACING_KM, OVERLAP_SPACING_FRACTION * width_km),
+    )
+
+
+def _samples(region: Dict[str, Any], spacing_km: float) -> Any:
+    """Return a region's boundary points at most ``spacing_km`` apart, with numpy."""
+    import numpy as np
+
+    if region["shape"] == "ellipse":
+        return _ellipse_samples(region["block"], spacing_km)
+    return np.array(boundary_points(region["shape"], region["block"], spacing_km))
+
+
+def overreach_km(child: Dict[str, Any], parent: Dict[str, Any]) -> float:
+    """Return how far a child and its transition reach past its parent's core.
+
+    It is 0 or less if they fit. Every point of the transition is within its
+    width of the child's boundary, and a distance changes no faster than the
+    point moves, so it is the most, over the boundary, of the distance to the
+    parent's boundary plus the transition's width, up to the sampling.
+    Needs numpy.
+    """
+    points = _samples(child, _sampling_km(child["transition_km"]))
+    distance = _signed_distances(parent, points)
+    return float(distance.max()) + child["transition_km"]
 
 
 def separation_km(
@@ -522,16 +597,10 @@ def separation_km(
     gap = EARTH_RADIUS_KM * _angle(*centers) - sum(reaches)
     if gap >= needed:
         return gap
-    fraction = OVERLAP_SPACING_FRACTION * min(
-        first["transition_km"], second["transition_km"]
-    )
-    spacing = min(OVERLAP_MAX_SPACING_KM, max(OVERLAP_MIN_SPACING_KM, fraction))
+    spacing = _sampling_km(min(first["transition_km"], second["transition_km"]))
     nearest = needed
     for one, other, index in ((first, second, 1), (second, first, 0)):
-        if one["shape"] == "ellipse":
-            points = _ellipse_samples(one["block"], spacing)
-        else:
-            points = np.array(boundary_points(one["shape"], one["block"], spacing))
+        points = _samples(one, spacing)
         bound = EARTH_RADIUS_KM * _angles(points, centers[index]) - reaches[index]
         points = points[bound < nearest]
         if len(points):
@@ -760,16 +829,19 @@ def _profile(t: Any, profile: str) -> Any:
 def size_km(refinement: Dict[str, Any], points: Any) -> Any:
     """Return the mesh size in km at unit vectors, an array of shape ``(n, 3)``.
 
+    Each region's size grows from its resolution to its target across its
+    transition. Beyond, a child's is infinite, so its parent's governs, and a
+    top-level region's is the background's. The size is the smallest of them.
     Only points within reach of a region's transition are measured against
     it, so the cost is in the points near regions.
     """
     import numpy as np
 
     points = np.asarray(points, dtype=np.float64)
-    coarse = refinement["background_km"]
-    size = np.full(len(points), coarse)
+    size = np.full(len(points), float(refinement["background_km"]))
     for region in refinement["regions"]:
         fine, width = region["resolution_km"], region["transition_km"]
+        coarse = region["target_km"]
         middle = np.array(center(region["shape"], region["block"]))
         reach = (reach_km(region["shape"], region["block"]) + width) / EARTH_RADIUS_KM
         near = np.flatnonzero(
@@ -780,6 +852,8 @@ def size_km(refinement: Dict[str, Any], points: Any) -> Any:
         distance = _signed_distances(region, points[near], exact=False)
         t = np.clip(distance / width, 0.0, 1.0)
         here = fine + (coarse - fine) * _profile(t, refinement["profile"])
+        if region["parent"] is not None:
+            here[distance >= width] = np.inf
         size[near] = np.minimum(size[near], here)
     return size
 
@@ -1184,24 +1258,39 @@ def write_points(path: Path, points: Any) -> None:
 def zones(refinement: Dict[str, Any], points: Any) -> Iterator[Tuple[str, Any]]:
     """Yield each zone's name and which points are in it.
 
-    The zones are each region's core, ``"core <i>"``, the ``"transition"`` of
-    every region, and the ``"background"``.
+    Each region, by its path, has a ``"core <path>"``, its shape less its
+    children's shapes and transitions, where its resolution holds, and a
+    ``"transition <path>"``. The rest is the ``"background"``. The zones
+    divide the points.
     """
     import numpy as np
 
-    size = size_km(refinement, points)
-    in_core = np.zeros(len(points), dtype=bool)
-    for number, region in enumerate(refinement["regions"]):
-        core = _signed_distances(region, points, exact=False) <= 0.0
-        in_core |= core
-        yield f"core {number}", core
-    background = np.isclose(size, refinement["background_km"], rtol=1e-9)
-    yield "transition", ~in_core & ~background
-    yield "background", background & ~in_core
+    regions = refinement["regions"]
+    shapes, reaches = [], []
+    for region in regions:
+        distance = _signed_distances(region, points, exact=False)
+        shapes.append(distance <= 0.0)
+        reaches.append(distance < region["transition_km"])
+    for index, region in enumerate(regions):
+        children = np.zeros(len(points), dtype=bool)
+        for other, child in enumerate(regions):
+            if child["parent"] == index:
+                children |= reaches[other]
+        yield f"core {region['path']}", shapes[index] & ~children
+        yield f"transition {region['path']}", reaches[index] & ~shapes[index]
+    top = np.zeros(len(points), dtype=bool)
+    for index, region in enumerate(regions):
+        if region["parent"] is None:
+            top |= reaches[index]
+    yield "background", ~top
 
 
 def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the ``mesh`` block of the fork's YAML for a refinement."""
+    """Return the ``mesh`` block of the fork's YAML for a refinement.
+
+    Children are nested in their parents' ``refinements``, as the fork reads
+    them.
+    """
     fork_names = {
         "center_lat": "center_latitude",
         "center_lon": "center_longitude",
@@ -1211,7 +1300,7 @@ def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
         "orientation_degrees": "orientation",
         "vertices": "vertices",
     }
-    blocks = []
+    blocks: List[Dict[str, Any]] = []
     for region in refinement["regions"]:
         block: Dict[str, Any] = {
             "resolution": region["resolution_km"],
@@ -1220,11 +1309,17 @@ def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
         for key, value in region["block"].items():
             block[fork_names[key]] = value
         blocks.append(block)
+    top = []
+    for region, block in zip(refinement["regions"], blocks):
+        if region["parent"] is None:
+            top.append(block)
+        else:
+            blocks[region["parent"]].setdefault("refinements", []).append(block)
     return {
         "resolution": refinement["background_km"],
         "transition_profile": refinement["profile"],
         "transition_scale": refinement["scale"],
-        "refinements": blocks,
+        "refinements": top,
     }
 
 
