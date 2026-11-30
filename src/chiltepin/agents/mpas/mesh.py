@@ -3986,6 +3986,12 @@ class _MeshBehavior:
             ``inside_lon``) or ``channel`` (``upper_lat``, ``lower_lat``).
             An optional ``plot`` of True draws an image of the mesh, as
             ``plot_mesh()`` does with its defaults.
+            A global request may have ``refinements``, a list of regions each
+            with a finer ``resolution`` and one ``circle``, ``ellipse`` or
+            convex ``polygon`` (``vertices`` only), with optional
+            ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
+            ``transition_scale``, for a variable-resolution mesh made with
+            JIGSAW for its name alone. A refinement cannot have refinements.
 
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for
@@ -4014,8 +4020,8 @@ class _MeshBehavior:
             - plot_error: why the plot failed, or that it was drawn without
               some map layers, present only then. A plot that fails does not
               fail the request.
-            - generated, quality: for a global mesh that is made, how it was
-              made and its quality report
+            - generated, quality: for a global mesh that is made, refined or
+              not, how it was made and its quality report
             - source: for a ``create_region`` mesh, the global mesh it was cut
               from: its ``static``, ``graph`` and ``cells``, and for a made
               one, ``generated``, ``quality`` (its report, with the path of the

@@ -240,7 +240,9 @@ Actions
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
-     ``init_ranks`` and ``forecast_ranks``, ``regional``, and ``plot``. The
+     ``init_ranks`` and ``forecast_ranks``, ``regional``, ``plot``, and for a
+     variable-resolution global mesh ``refinements``, ``transition_profile``
+     and ``transition_scale``, as in `Refinement regions`_. The
      rank entries are positive integers giving MPI rank counts to partition
      the mesh graph for. A count of 1 needs no partition. A name can be at
      most 200 bytes long, which is 200 characters unless it has non-ASCII
@@ -436,7 +438,8 @@ Actions
    workflow defines the resources the request needs: ``service`` for a global
    or ``create_region`` mesh, ``compute`` for a regional mesh, a made global
    mesh, or if partitions are requested, and ``mpi`` for a global mesh or a cut
-   at a resolution that is made, even if the made mesh is there already. If
+   at a resolution that is made, even if the made mesh is there already, and
+   for a mesh with refinements. If
    one is missing it raises ``RuntimeError`` naming it. Installing a tool that
    is missing also needs both ``service`` and ``compute``, and checks for them
    when it runs.
@@ -840,6 +843,109 @@ costs apply to a ``create_region`` mesh at a resolution that is made, however
 small its region, since the whole global mesh is made first. A regional mesh at
 a fine resolution costs far less made with ``project_hexes``, which makes only
 the region.
+
+Refinement regions
+------------------
+
+A global request with ``refinements`` makes a variable-resolution global mesh:
+finer cells in each region, the background's ``resolution`` elsewhere, and a
+smooth change of size between them.
+
+.. code-block:: python
+
+   {
+       "resolution": "120km",
+       "name": "americas_europe",
+       "transition_profile": "linear",
+       "transition_scale": 1.0,
+       "refinements": [
+           {
+               "resolution": "30km",
+               "circle": {"center_lat": 40, "center_lon": -100, "radius_km": 1600},
+           },
+           {
+               "resolution": "15km",
+               "polygon": {
+                   "vertices": [[36, -10], [44, -12], [58, -6], [62, 10],
+                                [56, 28], [42, 30], [35, 15]],
+               },
+           },
+       ],
+   }
+
+Each refinement has a ``resolution`` finer than the background's and one shape,
+which is its fine core: a ``circle`` (``center_lat``, ``center_lon``,
+``radius_km``), an ``ellipse`` (``center_lat``, ``center_lon``,
+``semi_major_axis_km``, ``semi_minor_axis_km`` and optionally
+``orientation_degrees``, as for ``create_region``, whose major axis points at
+that azimuth clockwise from north), or a ``polygon`` (``vertices``, at least 3
+``[lat, lon]`` pairs in order around it). A polygon must be convex and within a
+hemisphere, and its edges are great circles. Distances are on the sphere, so a
+region can cross the antimeridian or a pole.
+
+Outside its shape, the size grows back to the background's across a transition
+``scale * (background - fine) * m / 0.03`` km wide, where ``m`` is 1 for the
+``"linear"`` profile, the default, and 30/16 for ``"smoothstep"``, so the size
+changes by at most ``0.03 / transition_scale`` per distance. A 30 km region in a
+120 km mesh has a transition 3000 km wide. ``transition_scale`` is a number
+greater than 0, by default 1, and a larger one widens the transitions. These
+rules are those of the ``mpas_jigsaw`` repository's ``hfun.py``.
+
+Every resolution, the background's and each region's, is set to its
+icosahedral spacing, ``7680 / N`` for the nearest whole ``N``, as a global
+mesh's is, so a 13 km region is 12.995 km.
+
+A request that cannot be made raises ``ValueError`` before anything is made:
+
+* a region not finer than the background, or narrower than 100 of its cells
+  at its narrowest, as the fork requires;
+* a polygon that is not convex, has its vertices out of order, or is larger
+  than a hemisphere;
+* two regions whose transitions would meet. Each boundary is checked at points
+  at most 10 km apart, and a hundredth of the narrower transition;
+* ``transition_profile`` or ``transition_scale`` without ``refinements``, or
+  ``refinements`` with ``regional``;
+* a refinement with ``refinements`` of its own. Nested regions are not
+  supported yet.
+
+The mesh is made as a made global mesh is, with these differences:
+
+1. JIGSAW is given the mesh size as a longitude-latitude grid. Its spacing is
+   the finer of 0.1 degrees and the narrowest transition over 50, but no finer
+   than half the finest cells, and with at most 1 billion points, about 1.3 km
+   apart. The grid is checked against the exact size near every region, and the
+   largest relative error is reported.
+2. JIGSAW starts from the points of divided icosahedra: the background's
+   division where the size is the background's, and each region resolution's
+   division inside its cores, made only near the cores. No points start in the
+   transitions, which JIGSAW makes on its own. The cores and the background
+   then have almost no cells but hexagons, and most of the mesh's other cells
+   are in the transitions, about 6% of theirs.
+3. ``mkgrid`` makes the mesh at the finest spacing, which is its
+   ``nominalMinDc``, with ``meshDensity`` of ``(finest / size)^4``.
+
+A refined mesh belongs to its name, in its own directory, and is not shared in
+``mesh_data_dir/made``. It is reused, and replaced with ``overwrite``, as any
+other mesh is. A request matches it if its background, profile, scale and
+regions, at their spacings and in any order, and the tool versions are the
+same.
+
+Its result has ``"generated"`` as a made global mesh's has, without
+``expected_cells``, and with each region's ``refinements`` entry
+(``resolution_km``, ``division``, ``shape``, ``transition_km``), the
+``transition_profile`` and ``transition_scale``, the ``finest_spacing_km``,
+the size grid's ``hfun`` (``spacing_deg``, ``points`` and ``max_error``), and
+the number of ``start_points``. Its ``"quality"`` report has
+``refinement_zones``, the cells and non-hexagons of each region's core, of the
+transitions and of the background, which are reported and not graded. A size
+gradient above ``0.03 / transition_scale``, plus 2%, warns, as does a size grid
+whose error is above 1%. The mesh's ``mesh_config`` attribute holds the
+refinement in the fork's YAML, and ``check_mesh_quality`` reads it from there,
+so a refined mesh is measured by its zones whenever it is checked.
+
+Whether the transitions' share of non-hexagons, a little higher than when JIGSAW
+makes the whole mesh, affects MPAS forecasts has not been measured. It is
+tracked in an issue of the chiltepin repository.
 
 Meshes from Prompts
 -------------------
