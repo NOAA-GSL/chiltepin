@@ -393,7 +393,9 @@ def main(argv: Sequence[str]) -> int:
         )
         return EXIT_VIEW_OF_REGIONAL_MESH
     if regional:
-        missing = draw_flat(args.mesh, args.output, title, args.map_data)
+        missing = draw_flat(
+            args.mesh, args.output, title, args.map_data, recorded_refinement(args.mesh)
+        )
         print(f"Wrote {args.output}")
     else:
         refinement = recorded_refinement(args.mesh)
@@ -477,11 +479,17 @@ def map_layer(
     return None
 
 
-def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path]:
+def draw_flat(
+    mesh: Path, output: Path, title: str, map_data: Path, refinement=None
+) -> List[Path]:
     """Draw a regional mesh on a flat map, and return the missing map layers.
 
     The whole region is read and drawn at once, which takes about 2.5 GB of
-    memory for each million cells.
+    memory for each million cells. A cut of a refined mesh has its regions
+    outlined, each in its color, the core's edge solid and the transition's
+    dashed, its cells that are not hexagons filled by shape, those of uncommon
+    shapes ringed, and a legend. Its cells vary in size, so their edges fade
+    with each cell's own size, as on a sphere, not with the mean.
     """
     import cartopy.crs as ccrs
     import cartopy.feature as cfeature
@@ -508,10 +516,11 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
         else:
             layer = np.zeros(len(lat_cell))
         # Areas are on the sphere the mesh is defined on, scaled to the Earth
-        mean_area_km2 = (
-            float(np.mean(ds.variables["areaCell"][:]))
+        area_km2 = (
+            np.asarray(ds.variables["areaCell"][:], dtype=float)
             * (SPHERE_RADIUS_KM / sphere_radius(ds)) ** 2
         )
+        mean_area_km2 = float(np.mean(area_km2))
 
     # Longitudes relative to the region's center, so a region across the
     # antimeridian is drawn in one piece
@@ -555,23 +564,30 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
     y_min, y_max = max(lat_cell.min() - y_pad, -90), min(lat_cell.max() + y_pad, 90)
     lon_span, lat_span = x_max - x_min, y_max - y_min
     map_width, map_height = flat_map_inches(lon_span, lat_span)
-    edges = (
-        flat_cell_pixels(cell_spacing_km(mean_area_km2), lon_span, map_width)
-        >= MIN_CELL_PIXELS
-    )
+    regions = [] if refinement is None else refinement["regions"]
+    shapes = {} if refinement is None else shape_counts(n_edges)
+    if refinement is None:
+        edges = (
+            flat_cell_pixels(cell_spacing_km(mean_area_km2), lon_span, map_width)
+            >= MIN_CELL_PIXELS
+        )
+    else:
+        # Drawn over the cells, fading with each cell's size
+        edges = False
+        fade = edge_fade(
+            flat_cell_pixels(np.sqrt(2 * area_km2 / math.sqrt(3)), lon_span, map_width)
+        )
 
     margin = FLAT_MARGIN_INCHES
+    # Room below the map for the legend of a refined cut
+    legend_inches = 0.0 if refinement is None else legend_height(regions, shapes)
     fig_width = margin + map_width + FLAT_BAR_INCHES
-    fig_height = margin + map_height + FLAT_TITLE_INCHES
+    fig_height = margin + legend_inches + map_height + FLAT_TITLE_INCHES
     fig = plt.figure(figsize=(fig_width, fig_height), dpi=FLAT_DPI)
     projection = ccrs.PlateCarree(central_longitude=center_lon)
+    bottom = (margin + legend_inches) / fig_height
     ax = fig.add_axes(
-        [
-            margin / fig_width,
-            margin / fig_height,
-            map_width / fig_width,
-            map_height / fig_height,
-        ],
+        [margin / fig_width, bottom, map_width / fig_width, map_height / fig_height],
         projection=projection,
     )
     cells = PolyCollection(
@@ -584,6 +600,18 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
         transform=projection,
     )
     ax.add_collection(cells)
+    if refinement is not None:
+        draw_flat_refinement(
+            ax,
+            projection,
+            polygons,
+            n_edges,
+            fade,
+            x_cell,
+            lat_cell,
+            center_lon,
+            regions,
+        )
     ax.set_extent([x_min, x_max, y_min, y_max], crs=projection)
 
     missing: List[Path] = []
@@ -607,12 +635,14 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
     bar = fig.add_axes(
         [
             (margin + map_width + 0.35) / fig_width,
-            margin / fig_height,
+            bottom,
             0.22 / fig_width,
             map_height / fig_height,
         ]
     )
     fig.colorbar(cells, cax=bar, ticks=range(len(LAYER_COLORS)), label="Boundary layer")
+    if refinement is not None:
+        add_legend(fig, regions, shapes)
     fig.text(
         0.5,
         1 - FLAT_TITLE_INCHES / 2 / fig_height,
@@ -625,6 +655,81 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
     fig.savefig(output, dpi=FLAT_DPI)
     plt.close(fig)
     return missing
+
+
+def draw_flat_refinement(
+    ax, projection, polygons, n_edges, fade, x_cell, lat_cell, center_lon, regions
+) -> None:
+    """Draw a refined cut's cell edges, cell shapes and region outlines on a map.
+
+    Longitudes are relative to ``center_lon``, as the map's cells are.
+    """
+    import matplotlib.colors
+    import numpy as np
+    from matplotlib.collections import PolyCollection
+
+    gray = np.array(matplotlib.colors.to_rgb(EDGE_COLOR))
+    plain = np.asarray(n_edges) == 6
+    edged = np.flatnonzero(plain & (fade > 0))
+    if edged.size:
+        ax.add_collection(
+            PolyCollection(
+                [polygons[i] for i in edged],
+                facecolors="none",
+                edgecolors=np.column_stack(
+                    [np.tile(gray, (edged.size, 1)), fade[edged]]
+                ),
+                linewidths=0.3,
+                transform=projection,
+                zorder=2,
+            )
+        )
+    odd = np.flatnonzero(~plain)
+    if odd.size:
+        ax.add_collection(
+            PolyCollection(
+                [polygons[i] for i in odd],
+                facecolors=[
+                    SHAPE_COLORS.get(int(n_edges[i]), OTHER_SHAPE_COLOR) for i in odd
+                ],
+                edgecolors="none",
+                transform=projection,
+                zorder=3,
+            )
+        )
+        rare = odd[~np.isin(np.asarray(n_edges)[odd], COMMON_SHAPES)]
+        if rare.size:
+            ax.scatter(
+                x_cell[rare],
+                lat_cell[rare],
+                s=160,
+                facecolors="none",
+                edgecolors="black",
+                linewidths=1.4,
+                transform=projection,
+                zorder=30,
+            )
+    for index, region in enumerate(regions):
+        color = region_color(index)
+        for offset, style in ((region["transition_km"], "--"), (0.0, "-")):
+            points = region_edge(region, offset)
+            points = np.vstack([points, points[:1]])
+            lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1, 1)))
+            x = wrap_longitude(
+                np.degrees(np.arctan2(points[:, 1], points[:, 0])), center_lon
+            )
+            # Broken where it crosses the seam opposite the center
+            breaks = np.flatnonzero(np.abs(np.diff(x)) > 180) + 1
+            for xs, ys in zip(np.split(x, breaks), np.split(lat, breaks)):
+                ax.plot(
+                    xs,
+                    ys,
+                    color=color,
+                    linewidth=2.0,
+                    linestyle=style,
+                    transform=projection,
+                    zorder=20,
+                )
 
 
 def edge_fade(pixels):
@@ -784,6 +889,55 @@ def shape_name(sides: int) -> str:
     return SHAPE_NAMES.get(sides, f"{sides}-sided cell")
 
 
+def shape_counts(sides) -> dict:
+    """Return how many cells of each number of sides other than six there are."""
+    import numpy as np
+
+    values, counts = np.unique(np.asarray(sides), return_counts=True)
+    return {int(v): int(c) for v, c in zip(values, counts) if v != 6}
+
+
+def legend_height(regions, shapes: dict) -> float:
+    """Return the inches a legend of regions and cell shapes takes, in two columns."""
+    return 0.3 + 0.27 * math.ceil((len(regions) + len(shapes)) / 2)
+
+
+def add_legend(fig, regions, shapes: dict) -> None:
+    """Add a legend of a refined mesh's regions and cell shapes below a figure."""
+    from matplotlib.patches import Patch
+
+    handles = []
+    for index, region in enumerate(regions):
+        color = region_color(index)
+        handles.append(
+            Patch(
+                facecolor=_tint(color, CORE_TINT),
+                edgecolor=color,
+                linewidth=2.2,
+                label=f"{region['path']}: {region['resolution_km']:g} km "
+                f"{region['shape']}, its transition (dashed) {region['transition_km']:.0f}"
+                f" km to {region['target_km']:g} km",
+            )
+        )
+    for sides, count in sorted(shapes.items()):
+        rare = sides not in COMMON_SHAPES
+        handles.append(
+            Patch(
+                facecolor=SHAPE_COLORS.get(sides, OTHER_SHAPE_COLOR),
+                edgecolor="black" if rare else "none",
+                label=f"{shape_name(sides)}s: {count:,}" + (", ringed" if rare else ""),
+            )
+        )
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.0),
+        ncol=2,
+        frameon=False,
+        fontsize=10,
+    )
+
+
 def draw_sphere(
     mesh: Path,
     output: Path,
@@ -808,7 +962,6 @@ def draw_sphere(
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Patch
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     def xyz(lat, lon, radius=1.0):
@@ -831,11 +984,8 @@ def draw_sphere(
     shapes: dict = {}
     with Dataset(mesh) as ds:
         if refinement is not None:
-            sides_all = ds.variables["nEdgesOnCell"][:]
-            values, counts = np.unique(sides_all, return_counts=True)
-            shapes = {int(v): int(c) for v, c in zip(values, counts) if v != 6}
-            rows = len(regions) + len(shapes)
-            legend_inches = 0.3 + 0.27 * math.ceil(rows / 2)
+            shapes = shape_counts(ds.variables["nEdgesOnCell"][:])
+            legend_inches = legend_height(regions, shapes)
         fig_height = SPHERE_FIGURE_INCHES + title_inches + legend_inches
         fig = plt.figure(figsize=(SPHERE_FIGURE_INCHES, fig_height), dpi=SPHERE_DPI)
         ax = fig.add_axes(
@@ -995,7 +1145,6 @@ def draw_sphere(
                     ax.plot3D(*piece.T, color="darkblue", linewidth=1.8, zorder=10)
 
     # The regions' outlines, and the legend
-    handles = []
     for index, region in enumerate(regions):
         color = region_color(index)
         for offset, style in ((region["transition_km"], "--"), (0.0, "-")):
@@ -1005,34 +1154,8 @@ def draw_sphere(
                 ax.plot3D(
                     *piece.T, color=color, linewidth=2.2, linestyle=style, zorder=20
                 )
-        handles.append(
-            Patch(
-                facecolor=_tint(color, CORE_TINT),
-                edgecolor=color,
-                linewidth=2.2,
-                label=f"{region['path']}: {region['resolution_km']:g} km "
-                f"{region['shape']}, its transition (dashed) {region['transition_km']:.0f}"
-                f" km to {region['target_km']:g} km",
-            )
-        )
-    for sides, count in sorted(shapes.items()):
-        rare = sides not in COMMON_SHAPES
-        handles.append(
-            Patch(
-                facecolor=SHAPE_COLORS.get(sides, OTHER_SHAPE_COLOR),
-                edgecolor="black" if rare else "none",
-                label=f"{shape_name(sides)}s: {count:,}" + (", ringed" if rare else ""),
-            )
-        )
-    if handles:
-        fig.legend(
-            handles=handles,
-            loc="lower center",
-            bbox_to_anchor=(0.5, 0.0),
-            ncol=2,
-            frameon=False,
-            fontsize=10,
-        )
+    if refinement is not None:
+        add_legend(fig, regions, shapes)
     # SPHERE_PIXELS_PER_UNIT was measured with these limits
     limit = 1.0 / zoom
     ax.set_xlim(-limit, limit)

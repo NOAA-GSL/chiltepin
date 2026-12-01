@@ -1147,3 +1147,56 @@ def test_draw_a_refined_mesh(tmp_path, refined_mesh, map_data, capsys):
     single = tmp_path / "single.png"
     assert run_main(refined_mesh, single, map_data, "--zoom=2") == 0
     assert not single.with_name("single.1.png").exists()
+
+
+@pytest.fixture(scope="module")
+def refined_cut(global_mesh, tmp_path_factory):
+    """A regional cut of the 480km mesh over the US, recording REFINEMENT.
+
+    Two of its cells are made quadrilaterals, standing in for a rare shape, as
+    the agent gives a cut of a refined mesh its source's ``mesh_config``.
+    """
+    directory = tmp_path_factory.mktemp("plot-refined-cut")
+
+    def over_the_us(lat, lon):
+        return (np.abs(lat - 40) < 25) & (np.abs(lon + 100) < 35)
+
+    plain = regional_copy(global_mesh, directory / "plain.static.nc", over_the_us)
+    path = directory / "cut.static.nc"
+    shutil.copy(plain, path)
+    with Dataset(path, "a") as ds:
+        config = {"chiltepin": {"refinement": REFINEMENT, "hfun": None}}
+        ds.mesh_config = yaml.safe_dump(config)
+        lat = np.degrees(ds["latCell"][:])
+        lon = np.degrees(ds["lonCell"][:])
+        sides = ds["nEdgesOnCell"][:]
+        sides[np.argsort(np.hypot(lat - 40, lon + 100))[:2]] = 4
+        ds["nEdgesOnCell"][:] = sides
+    return plain, path
+
+
+def test_draw_a_cut_of_a_refined_mesh(tmp_path, refined_cut, map_data):
+    plain, cut = refined_cut
+    plain_output, output = tmp_path / "plain.png", tmp_path / "cut.png"
+    assert run_main(plain, plain_output, map_data) == 0
+    assert run_main(cut, output, map_data) == 0
+    # One image, on a flat map like the plain cut's, with a legend below it
+    assert not output.with_name("cut.1.png").exists()
+    with Image.open(plain_output) as a, Image.open(output) as b:
+        assert b.size[0] == a.size[0] and b.size[1] > a.size[1]
+    # The first region and its child are outlined, the region across the
+    # globe is not, and the quadrilaterals are filled. The map is inside its
+    # frame, whose lines are longer than any of the legend's text.
+    pixels = np.asarray(Image.open(output).convert("RGB")).astype(int)
+    frame = np.where((pixels < 60).all(axis=-1).sum(axis=1) > pixels.shape[1] // 2)[0]
+    map_area = pixels[frame.min() + 3 : frame.max() - 2].reshape(-1, 3)
+
+    def count(color):
+        return int(np.sum(np.abs(map_area - rgb(color)).max(axis=1) <= 4))
+
+    assert count(plot.region_color(0)) > 200
+    assert count(plot.region_color(1)) > 200
+    assert count(plot.region_color(2)) == 0
+    assert count(plot.OTHER_SHAPE_COLOR) > 50
+    # Large cells show their edges in full, as a plain cut's do
+    assert count_light_gray(output) > count_light_gray(plain_output) / 2
