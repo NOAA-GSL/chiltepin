@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     from the downloaded or made global mesh of that resolution. The result's `source` names
     that mesh and, for a made one, points to its quality report
   - Draws an image of a mesh with `plot_mesh`, or with `"plot": True` in a request, where a
-    plot that fails does not fail the request
+    plot that fails does not fail the request. A refined global mesh has its regions tinted
+    and outlined, each in its own color, its non-hexagons colored by shape, and a legend, and
+    gets one image per top-level region, so `plot_mesh` returns a list of paths and the
+    request's result has `plots`. Cell edges fade out as cells get too small to see
   - Makes global meshes at any resolution from 0.91km to 5120km, with `generate_mesh`, as Duda's
     "Generating meshes for MPAS-Atmosphere" describes: `sphtri_subdiv` divides an icosahedron,
     JIGSAW meshes the sphere from its points, and `mkgrid`, run on an `mpi` resource, makes the

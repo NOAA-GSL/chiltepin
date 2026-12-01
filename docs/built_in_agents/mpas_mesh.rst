@@ -425,14 +425,15 @@ Actions
    dictionary mapping each rank count to its partition file in the mesh
    subdirectory. Metis is installed first if it is not already installed.
 
-   With ``"plot": True``, an image of the mesh is drawn as ``plot_mesh`` draws
-   it with its defaults, once the mesh and its partitions are complete. The
-   result then also has ``"plot"``, the path of ``<name>.png`` in the mesh
-   subdirectory. A plot that fails does not fail the request, which returns the
-   mesh with ``"plot_error"`` saying why instead of ``"plot"``. That includes a
-   missing ``compute`` resource, a missing ``mpas`` extra, or a failed plotting
-   install. A plot drawn without some map layers has both ``"plot"`` and
-   ``"plot_error"``.
+   With ``"plot": True``, images of the mesh are drawn as ``plot_mesh`` draws
+   them with its defaults, once the mesh and its partitions are complete. The
+   result then also has ``"plots"``, the list of their paths in the mesh
+   subdirectory: ``<name>.png``, and for a refined mesh with several top-level
+   regions ``<name>.1.png`` and so on. A plot that fails does not fail the
+   request, which returns the mesh with ``"plot_error"`` saying why instead of
+   ``"plots"``. That includes a missing ``compute`` resource, a missing ``mpas``
+   extra, or a failed plotting install. A plot drawn without some map layers has
+   both ``"plots"`` and ``"plot_error"``.
 
    Before it creates anything or downloads anything, the action checks that the
    workflow defines the resources the request needs: ``service`` for a global
@@ -505,11 +506,13 @@ Actions
    names its ``.stderr`` file.
 
 ``plot_mesh(mesh_path, title=None, zoom=None, center_lat=None, center_lon=None)``
-   Draws a PNG image of a mesh on the ``compute`` resource, and returns its
-   absolute path. The image is written next to the mesh as ``<name>.png``, for
-   example ``conus.png`` for ``conus.static.nc``, and replaces an earlier one. It
-   is written under a temporary name and renamed when complete, so a failed plot
-   keeps an earlier image. Plotting is prepared first if it is not already.
+   Draws PNG images of a mesh on the ``compute`` resource, and returns the list
+   of their absolute paths. A mesh gets one image, except a refined global mesh
+   drawn with the default view, as described below. The image is written next
+   to the mesh as ``<name>.png``, for example ``conus.png`` for
+   ``conus.static.nc``, and replaces an earlier one. Images are written under
+   temporary names and renamed when all are complete, so a failed plot keeps
+   earlier images. Plotting is prepared first if it is not already.
    Meshes whose names differ only by ``.static`` or ``.nc``, such as ``a.nc``
    and ``a.static.nc`` in one directory, are drawn to the same ``a.png``.
 
@@ -540,11 +543,26 @@ Actions
      less of the globe, with larger cells. Above a zoom of 2, the coastlines
      come from the detailed layer.
 
-   Cell edges are drawn only when cells come out at least 10 pixels across in
-   the image, since smaller ones blur together. At the default zoom that means
-   global meshes of 120km and coarser. A finer global mesh is drawn as a plain
-   sphere unless zoomed in, and a 60km mesh shows its cells from a zoom of
-   about 2.4.
+   * A refined global mesh has each region tinted and outlined in its own
+     color: the core more strongly, with a solid edge, and the transition more
+     faintly, with a dashed outer edge. Its cells that are not hexagons are
+     filled by shape, pentagons red and heptagons blue, and any other shape,
+     such as an octagon, is also ringed so that it can be found. A legend below
+     the globe names each region by its path, shape, resolution and
+     transition, and counts each shape of cell present. Unless ``zoom`` or the
+     center is given, the mesh gets one image per top-level region, centered on
+     the region and zoomed to fit it with its transition, so regions on
+     opposite sides of the globe are each seen. The first is ``<name>.png`` and
+     the others ``<name>.<path>.png``, such as ``conus.1.png``, with the region
+     added to their titles unless a ``title`` is given. A view given draws one image, centered by default
+     on the first region.
+
+   On a sphere, cell edges are drawn in full where cells come out at least 10
+   pixels across in the image, and fade out below, until they are gone at 2.5
+   pixels, so finer cells do not blur into gray. A cell's size is measured as it
+   appears, shrinking toward the edge of the globe, so edges fade there too. At
+   the default zoom a 120km mesh shows its edges in full and a 60km mesh shows
+   faint ones.
 
    If a map layer is missing, the image is drawn without it, and a warning
    naming the log is logged. Each plot writes its own logs, ``plot_mesh.<id>.*``

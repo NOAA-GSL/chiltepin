@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 from netCDF4 import Dataset
+from PIL import Image
 
 # 7680 / 400 = 19.2 divisions of an icosahedron edge, so 19, with 10 * 19^2 + 2
 # cells, spaced 7680 / 19 = 404.2 km
@@ -221,13 +222,18 @@ REFINED = {
 
 @pytest.mark.asyncio
 async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
-    """Make a mesh with a refinement region, check its zones, and reuse it."""
+    """Make a mesh with a refinement region, check its zones and plot, and reuse it."""
     mesh_data_dir = str(mesh_test_directory / "meshes")
     logs = mesh_test_directory / "work" / "logs"
     async with launch_mesh_agent("refined", with_mpi=True) as agent:
-        result = await agent.generate_mesh(REFINED, mesh_data_dir)
+        result = await agent.generate_mesh({**REFINED, "plot": True}, mesh_data_dir)
         mesh_dir = mesh_test_directory / "meshes" / "refined"
         assert result["static"] == str(mesh_dir / "refined.static.nc")
+        # One image for its one region, with a legend below the globe
+        assert "plot_error" not in result, result
+        assert result["plots"] == [str(mesh_dir / "refined.png")]
+        with Image.open(result["plots"][0]) as image:
+            assert image.size[0] == 1500 and image.size[1] > 1590
         assert not Path(result["static"]).is_symlink()
         generated = result["generated"]
         assert generated["division"] == 32 and generated["finest_spacing_km"] == 60.0

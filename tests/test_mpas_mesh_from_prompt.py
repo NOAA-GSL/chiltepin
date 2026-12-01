@@ -128,7 +128,8 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
         mesh_dir = Path(mesh_data_dir) / "west"
         assert result["static"] == str(mesh_dir / "west.static.nc")
         assert Path(result["static"]).stat().st_size > 0
-        assert Path(result["plot"]).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        (image,) = result["plots"]
+        assert Path(image).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
         # A global mesh at a resolution that cannot be downloaded is made, so it
         # is asked for as it is, and a region too small for its cells is refused
         config = await agent.mesh_config_from_prompt(
