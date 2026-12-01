@@ -36,7 +36,7 @@ installs where the tasks run.
 
 import math
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from chiltepin.agents.mpas import _global_mesh
 
@@ -547,6 +547,57 @@ def check_overlaps(refinement: Dict[str, Any]) -> None:
                 f"{label(regions[child['parent']]['path'])}. A region and its "
                 "transition must be inside its parent's core"
             )
+
+
+def _cut_cap(shape: str, block: Dict[str, Any]) -> Optional[Tuple[Any, float]]:
+    """Return the center and radius in radians of a cap holding a cut, or None.
+
+    A create_region circle is its own cap, and its ellipse is in the circle of
+    its semi-major axis. A polygon is in the cap around its inside point
+    through its farthest vertex, if that cap is less than a hemisphere, since
+    such a cap holds the great circle arcs between its points, and if the
+    point is inside the polygon. A larger cap bounds nothing, and a point
+    outside makes the cut all but the polygon, so they give None.
+    """
+    if shape in ("circle", "ellipse"):
+        size = block["radius_km" if shape == "circle" else "semi_major_axis_km"]
+        return unit(block["center_lat"], block["center_lon"]), size / EARTH_RADIUS_KM
+    inside = unit(block["inside_lat"], block["inside_lon"])
+    vertices = _vertices(block)
+    reach = max(_angle(inside, v) for v in vertices)
+    if reach >= math.pi / 2:
+        return None
+    # Within the cap, each edge turns the azimuth from the inside point by less
+    # than half a turn, so the turns add up to a whole turn only around a point
+    # inside the polygon
+    azimuths = [_azimuth(inside, v) for v in vertices]
+    turns = sum(
+        math.remainder(azimuths[(k + 1) % len(azimuths)] - azimuths[k], 2 * math.pi)
+        for k in range(len(azimuths))
+    )
+    return (inside, reach) if abs(turns) > math.pi else None
+
+
+def cut_may_hold(shape: str, block: Dict[str, Any], region: Dict[str, Any]) -> bool:
+    """Whether a create_region cut may hold part of a region's shape.
+
+    Each is bounded, the region by the cap around its center through its
+    farthest point, and the cut by ``_cut_cap()``, or a channel by its
+    latitudes, so the answer is False only when the two are apart: a cut that
+    is True may still miss the region.
+    """
+    middle = center(region["shape"], region["block"])
+    reach = (reach_km(region["shape"], region["block"]) + FIT_TOLERANCE_KM) / (
+        EARTH_RADIUS_KM
+    )
+    if shape == "channel":
+        lat = math.degrees(math.asin(max(-1.0, min(1.0, middle[2]))))
+        spread = math.degrees(reach)
+        return (
+            lat - spread <= block["upper_lat"] and lat + spread >= (block["lower_lat"])
+        )
+    cap = _cut_cap(shape, block)
+    return cap is None or _angle(cap[0], middle) <= cap[1] + reach
 
 
 def _sampling_km(width_km: float) -> float:

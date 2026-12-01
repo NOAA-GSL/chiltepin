@@ -887,3 +887,158 @@ def test_nested_start_points_have_none_in_transitions(tmp_path, icosahedron):
     for resolution, parts in ((240.0, 32), (120.0, 64)):
         expected = np.isclose(R.size_km(result, every[parts]), resolution).sum()
         assert (size == resolution).sum() == expected > 0
+
+
+# Whether a create_region cut may hold a region
+
+
+def circle_region(lat, lon, radius):
+    return {
+        "shape": "circle",
+        "block": {"center_lat": lat, "center_lon": lon, "radius_km": radius},
+    }
+
+
+def degrees_km(degrees):
+    return math.radians(degrees) * R.EARTH_RADIUS_KM
+
+
+@pytest.mark.parametrize(
+    ("shape", "block", "holds"),
+    [
+        # Circles 10 degrees apart, whose radii add up to more or less than that
+        (
+            "circle",
+            {"center_lat": 0, "center_lon": 10, "radius_km": degrees_km(6)},
+            True,
+        ),
+        (
+            "circle",
+            {"center_lat": 0, "center_lon": 10, "radius_km": degrees_km(4)},
+            False,
+        ),
+        # An ellipse is bounded by its semi-major axis, whatever its orientation
+        (
+            "ellipse",
+            {
+                "center_lat": 0,
+                "center_lon": 10,
+                "semi_major_axis_km": degrees_km(6),
+                "semi_minor_axis_km": 100,
+            },
+            True,
+        ),
+        (
+            "ellipse",
+            {
+                "center_lat": 0,
+                "center_lon": 10,
+                "semi_major_axis_km": degrees_km(4),
+                "semi_minor_axis_km": 100,
+            },
+            False,
+        ),
+        # A polygon by the cap around its inside point through its vertices
+        (
+            "polygon",
+            {
+                "vertices": [[-2, 13], [2, 13], [2, 17], [-2, 17]],
+                "inside_lat": 0,
+                "inside_lon": 15,
+            },
+            False,
+        ),
+        (
+            "polygon",
+            {
+                "vertices": [[-2, 3], [2, 3], [2, 17], [-2, 17]],
+                "inside_lat": 0,
+                "inside_lon": 10,
+            },
+            True,
+        ),
+        # One reaching a hemisphere away bounds nothing, so may hold it
+        (
+            "polygon",
+            {
+                "vertices": [[-10, 100], [10, 100], [10, 120], [-10, 120]],
+                "inside_lat": 0,
+                "inside_lon": 0,
+            },
+            True,
+        ),
+        # A channel by its latitudes
+        ("channel", {"upper_lat": 10, "lower_lat": 4}, True),
+        ("channel", {"upper_lat": 20, "lower_lat": 6}, False),
+        ("channel", {"upper_lat": -6, "lower_lat": -20}, False),
+    ],
+)
+def test_a_cut_may_hold_a_region(shape, block, holds):
+    # A circle of 5 degrees at the equator and the prime meridian
+    region = circle_region(0, 0, degrees_km(5))
+    assert R.cut_may_hold(shape, block, region) is holds
+
+
+def test_a_cut_touching_a_region_may_hold_it():
+    region = circle_region(0, 0, degrees_km(5))
+    touching = {"center_lat": 0, "center_lon": 10, "radius_km": degrees_km(5)}
+    assert R.cut_may_hold("circle", touching, region)
+
+
+def test_a_polygon_cut_whose_point_is_outside_may_hold_anything():
+    # create_region cuts all but the polygon then, which is not bounded
+    region = circle_region(-30, 60, 500)
+    square = [[37, -103], [43, -103], [43, -97], [37, -97]]
+    outside = {"vertices": square, "inside_lat": 40, "inside_lon": -90}
+    inside = {"vertices": square, "inside_lat": 40, "inside_lon": -100}
+    assert R.cut_may_hold("polygon", outside, region)
+    assert not R.cut_may_hold("polygon", inside, region)
+
+
+@pytest.mark.parametrize(
+    ("shape", "block", "region", "holds"),
+    [
+        # Across the 180th meridian
+        (
+            "circle",
+            {"center_lat": 0, "center_lon": 179, "radius_km": 300},
+            circle_region(0, -179, 300),
+            True,
+        ),
+        (
+            "polygon",
+            {
+                "vertices": [[-2, 178], [2, 178], [2, -178], [-2, -178]],
+                "inside_lat": 0,
+                "inside_lon": 180,
+            },
+            circle_region(0, -179, 100),
+            True,
+        ),
+        # Around a pole, by a polygon or a channel
+        (
+            "polygon",
+            {
+                "vertices": [[80, 0], [80, 90], [80, 180], [80, -90]],
+                "inside_lat": 90,
+                "inside_lon": 0,
+            },
+            circle_region(89, 45, 100),
+            True,
+        ),
+        (
+            "channel",
+            {"upper_lat": 90, "lower_lat": 88},
+            circle_region(85, 0, 400),
+            True,
+        ),
+        (
+            "channel",
+            {"upper_lat": -60, "lower_lat": -90},
+            circle_region(85, 0, 400),
+            False,
+        ),
+    ],
+)
+def test_a_cut_across_the_antimeridian_or_a_pole(shape, block, region, holds):
+    assert R.cut_may_hold(shape, block, region) is holds
