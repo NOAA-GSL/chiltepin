@@ -241,8 +241,9 @@ Actions
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
      ``init_ranks`` and ``forecast_ranks``, ``regional``, ``plot``, and for a
-     variable-resolution global mesh ``refinements``, ``transition_profile``
-     and ``transition_scale``, as in `Refinement regions`_. The
+     variable-resolution global mesh, or a ``create_region`` cut of one,
+     ``refinements``, ``transition_profile`` and ``transition_scale``, as in
+     `Refinement regions`_ and `Cuts of refined meshes`_. The
      rank entries are positive integers giving MPI rank counts to partition
      the mesh graph for. A count of 1 needs no partition. A name can be at
      most 200 bytes long, which is 200 characters unless it has non-ASCII
@@ -414,7 +415,7 @@ Actions
    run writes its own logs, ``create_region.<id>.*`` in ``work_dir/logs``.
 
    The result of a ``create_region`` mesh also has ``"source"``, the global mesh
-   it was cut from: its ``static``, ``graph`` and ``cells``, and for a made one
+   it was cut from, refined or not: its ``static``, ``graph`` and ``cells``, and for a made one
    its ``generated``, its ``quality`` report, with the ``report_file`` it is in,
    and ``reused``, whether it was made before this request. The cut is not
    checked itself, so its result has no ``quality``, and ``source`` points to
@@ -467,9 +468,10 @@ Actions
    new ``.<name>.new-<id>`` directory beside the old one. Only once it is
    complete is whatever has the name moved aside, the new mesh moved in, and
    the old one removed, so a request that fails leaves the old mesh as it was.
-   A link of the name is removed, not what it points to. A made global mesh is
-   not made again, since other names share it: a global mesh is linked to it
-   again, and a cut is cut from it again. An agent that is
+   A link of the name is removed, not what it points to. A made global mesh,
+   uniform or refined, is not made again, since other names share it: a global
+   mesh is linked to it again, and a cut is cut from it again. To make one
+   again, remove its directory in ``mesh_data_dir/made``. An agent that is
    killed while it overwrites can leave a ``.<name>.new-<id>`` directory, or a
    ``.<name>.old-<id>`` one holding the old mesh, which nothing removes.
 
@@ -536,7 +538,8 @@ Actions
      across the 180th meridian is drawn in one piece, and one around a pole as
      a band up to the pole. The whole region is drawn at once, which takes
      about 2.5 GB of memory on the ``compute`` resource for each million
-     cells, so the largest regional meshes may not fit.
+     cells, so the largest regional meshes may not fit. A cut of a refined
+     mesh also has its regions outlined, as in `Cuts of refined meshes`_.
    * A global mesh is drawn on a sphere with coastlines, seen from above
      ``center_lat`` and ``center_lon``, by default 0N 0E. ``zoom`` is greater
      than 0. The default makes the globe fill the image, and a larger zoom shows
@@ -957,7 +960,9 @@ installed, downloaded or made:
   after the resources, if there are two regions or a nested one, and
   ``ensure_tools_installed`` does not check it;
 * ``transition_profile`` or ``transition_scale`` without ``refinements``, or
-  ``refinements`` with ``regional``;
+  ``refinements`` with ``project_hexes``, which makes only uniform meshes, or
+  with a ``create_region`` cut apart from every region, as in
+  `Cuts of refined meshes`_;
 * more than 5 levels of refinements.
 
 The mesh is made as a made global mesh is, with these differences:
@@ -976,11 +981,17 @@ The mesh is made as a made global mesh is, with these differences:
 3. ``mkgrid`` makes the mesh at the finest spacing, which is its
    ``nominalMinDc``, with ``meshDensity`` of ``(finest / size)^4``.
 
-A refined mesh belongs to its name, in its own directory, and is not shared in
-``mesh_data_dir/made``. It is reused, and replaced with ``overwrite``, as any
-other mesh is. A request matches it if its background, profile, scale and
-regions, at their spacings and in any order, and the tool versions are the
-same.
+A refined mesh is shared, as a made uniform mesh is, and kept in
+``mesh_data_dir/made/refined.<key>/``, as ``refined.static.nc`` and
+``refined.graph.info`` with its record and its quality report,
+``refined.quality.json``. ``<key>`` is a hash of its background's division,
+its profile, scale and regions, at their spacings and in any order, the rule
+of its size grid and the tool versions. A named refined mesh's files are links
+to it, and every global request and ``create_region`` cut with the same
+regions in that ``mesh_data_dir`` uses it, so it is made once. It is made,
+found and kept as a made uniform mesh is, and ``overwrite`` links a name to it
+again without making it. A request matches a named refined mesh if its
+background, profile, scale and regions, and the tool versions, are the same.
 
 Its result has ``"generated"`` as a made global mesh's has, without
 ``expected_cells``, and with each region's ``refinements`` entry
@@ -998,6 +1009,64 @@ gradient above ``0.03 / transition_scale``, plus 2%, warns, as does a size grid
 whose error is above 1%. The mesh's ``mesh_config`` attribute holds the
 refinement in the fork's YAML, and ``check_mesh_quality`` reads it from there,
 so a refined mesh is measured by its zones whenever it is checked.
+
+Cuts of refined meshes
+----------------------
+
+A ``create_region`` request with ``refinements`` cuts its region from the
+refined global mesh of those regions, so the regional mesh keeps their finer
+cells. It is the way to make a regional mesh with refinements, since
+``project_hexes`` makes only uniform meshes. ``resolution`` is the
+background's, and ``refinements``, ``transition_profile`` and
+``transition_scale`` are as for a refined global mesh:
+
+.. code-block:: python
+
+   {
+       "resolution": "120km",
+       "name": "colorado_cut",
+       "refinements": [
+           {
+               "resolution": "30km",
+               "circle": {"center_lat": 39, "center_lon": -105.5, "radius_km": 1600},
+           },
+       ],
+       "regional": {
+           "create_region": {
+               "circle": {"center_lat": 39, "center_lon": -105.5, "radius_km": 1200}
+           }
+       },
+   }
+
+The refined global mesh is made, or found, in ``mesh_data_dir/made`` as for a
+global request with the same regions, so cutting several regions from it, or
+asking for it by name too, makes it once. The cut can be any ``create_region``
+shape, anywhere: in a core, across a transition, or past it into the
+background. Its boundary layers are rows of cells, whatever their size, so
+they are wider where the cut's edge is in coarse cells.
+
+A cut that is clearly apart from every region raises ``ValueError`` before
+anything is made, since the regions would be made and then cut away. It is
+checked by bounds: each region's shape and the cut are each held in a circle,
+or a channel in its latitudes, and the cut is refused only if every region's
+circle is apart from it. Once cut, the cut is measured on the ``compute``
+resource, and its result has ``"cut_regions"``, for each region's path, how
+many cells its core has in the global mesh, ``core_cells``, how many are
+interior cells of the cut, ``in_cut``, not counting its boundary layers, and
+whether it ``holds`` the core ``"whole"``, in ``"part"``, or ``"none"`` of it.
+A cut that holds no cell of any core raises ``ValueError``, and leaves the
+refined global mesh in ``mesh_data_dir/made`` for other requests.
+
+The cut is not checked itself, as other cuts are not. Its ``source`` is the
+refined global mesh, with its ``generated`` and its ``quality`` report, which
+has the zones. create_region keeps only the sphere's attributes, so the agent
+copies the refined mesh's ``mesh_config`` attribute into the cut, and
+``check_mesh_quality`` and ``plot_mesh`` read the regions from it. Its plot is
+a flat map by boundary layer, as for any regional mesh, with each region
+outlined in its color, the core's edge solid and the transition's dashed, the
+cells that are not hexagons colored by shape, a legend below, and cell edges
+that fade out with each cell's own size, as on a sphere. A reused cut has its
+``cut_regions`` from its record.
 
 Whether the transitions' share of non-hexagons, a little higher than when JIGSAW
 makes the whole mesh, affects MPAS forecasts has not been measured. It is

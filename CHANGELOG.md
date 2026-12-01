@@ -42,7 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `0.03 / transition_scale`, as the `mpas_jigsaw` repository's `hfun.py` does. JIGSAW starts
     from icosahedral points in the cores and the background, so nearly all their cells are
     hexagons, and the quality report counts non-hexagons by zone. Regions can be nested up
-    to 5 levels, each with its transition inside its parent's core
+    to 5 levels, each with its transition inside its parent's core. A refined mesh is kept
+    once in `mesh_data_dir/made`, which global requests and cuts with its regions share
+  - Cuts a `create_region` regional mesh from a refined global mesh, when a request has both
+    `refinements` and `regional.create_region`, so the regional mesh keeps the finer cells.
+    A cut clearly apart from every region is refused before anything is made, and the
+    result's `cut_regions` says how much of each region's core the cut holds. Its plot
+    outlines the regions on the flat map
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
     `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes
