@@ -149,7 +149,7 @@ def test_a_refined_request_is_valid(behavior):
                     }
                 }
             },
-            "refinements are for a global mesh, and cannot be combined with regional",
+            "refinements cannot be combined with project_hexes",
         ),
         ({"transition_profile": "cubic"}, "must be one of linear, smoothstep"),
         ({"transition_scale": 0}, "transition_scale must be greater than 0"),
@@ -354,6 +354,9 @@ async def test_a_refined_mesh_is_made_with_the_tools(
     meshes = tmp_path / "meshes"
     result = await behavior.generate_mesh(REQUEST, str(meshes))
     mesh_dir = meshes / "refined"
+    entry, name = behavior._made_entry("120km", meshes, behavior._refinement(REQUEST))
+    assert entry.parent == meshes / "made" and entry.name.startswith("refined.")
+    assert name == "refined"
     assert pipeline.steps() == [
         "sphtri_subdiv",
         "jigsaw",
@@ -362,19 +365,21 @@ async def test_a_refined_mesh_is_made_with_the_tools(
         "quality",
     ]
     # The background is divided, and the size grid and start points are
-    # prepared after it, on compute
-    assert pipeline.calls[0][1:3] == (str(mesh_dir), 63)
+    # prepared after it, on compute, in a directory beside the shared mesh's
+    build = Path(pipeline.calls[0][1])
+    assert build.parent == entry.parent and build.name.startswith(f".{entry.name}.new-")
+    assert pipeline.calls[0][2] == 63
     ((directory, refinement, kwargs),) = start
-    assert directory == str(mesh_dir) and kwargs["executor"] == ["compute"]
+    assert directory == str(build) and kwargs["executor"] == ["compute"]
     assert refinement == behavior._refinement(REQUEST)
     # mkgrid's inputs are of the refinement, and its spacing is the finest
     assert pipeline.refinements == [(refinement, HFUN)]
     assert pipeline.calls[3][2] == pytest.approx(30.0 * 1000.0)
-    assert pipeline.calls[4][1:] == (str(mesh_dir / "refined.static.nc"), 30.0)
-    # Not shared: the mesh is the name's own
+    assert pipeline.calls[4][1:] == (str(build / "refined.static.nc"), 30.0)
+    # Shared, as a made uniform mesh is: the name links to it
     assert result["static"] == str(mesh_dir / "refined.static.nc")
-    assert not Path(result["static"]).is_symlink()
-    assert not (meshes / "made").exists()
+    assert Path(result["static"]).resolve() == entry / "refined.static.nc"
+    assert Path(result["graph"]).resolve() == entry / "refined.graph.info"
     generated = result["generated"]
     assert generated["requested_resolution_km"] == 120.0
     assert generated["division"] == 64 and generated["finest_spacing_km"] == 30.0
@@ -392,9 +397,9 @@ async def test_a_refined_mesh_is_made_with_the_tools(
     assert generated["transition_profile"] == "linear"
     assert generated["transition_scale"] == 1.0
     assert generated["hfun"] == HFUN and generated["start_points"] == 46552
-    assert result["quality"]["report_file"] == str(mesh_dir / "refined.quality.json")
+    assert result["quality"]["report_file"] == str(entry / "refined.quality.json")
     # The large files are gone
-    names = sorted(path.name for path in mesh_dir.iterdir())
+    names = sorted(path.name for path in entry.iterdir())
     assert names == [
         "GEOM.msh",
         "ICOS.msh",
@@ -404,10 +409,20 @@ async def test_a_refined_mesh_is_made_with_the_tools(
         "refined.quality.json",
         "refined.static.nc",
     ]
+    assert sorted(path.name for path in mesh_dir.iterdir()) == [
+        "refined.graph.info",
+        "refined.mesh.json",
+        "refined.static.nc",
+    ]
     record = json.loads((mesh_dir / "refined.mesh.json").read_text())
     assert record["generated"] == generated
     assert (
         record["mesh"]["refinement"] == behavior._mesh_identity(REQUEST)["refinement"]
+    )
+    # The shared mesh's record is of the refined mesh alone
+    shared = json.loads((entry / "refined.mesh.json").read_text())
+    assert shared["mesh"] == behavior._made_mesh_identity(
+        "120km", behavior._refinement(REQUEST)
     )
 
 
@@ -447,11 +462,17 @@ async def test_a_refined_mesh_is_reused_and_replaced(
     assert again["reused"] is True and pipeline.steps().count("jigsaw") == runs
     assert again["generated"] == first["generated"]
     assert again["quality"]["report_file"] == first["quality"]["report_file"]
+    # Replacing the name links it to the shared mesh again, without making it,
+    # as for a made uniform mesh
     replaced = await behavior.generate_mesh(REQUEST, meshes, overwrite=True)
-    assert pipeline.steps().count("jigsaw") == runs + 1
-    # Its own report, where the mesh is now
+    assert pipeline.steps().count("jigsaw") == runs
+    assert replaced["generated"] == first["generated"]
     assert replaced["quality"]["report_file"] == first["quality"]["report_file"]
     assert Path(replaced["quality"]["report_file"]).is_file()
+    # Another name with the same regions shares it too
+    other_name = await behavior.generate_mesh({**REQUEST, "name": "twin"}, meshes)
+    assert pipeline.steps().count("jigsaw") == runs
+    assert Path(other_name["static"]).resolve() == Path(first["static"]).resolve()
     other = {**REQUEST, "refinements": [{"resolution": "15km", "circle": CIRCLE}]}
     with pytest.raises(FileExistsError, match="its refinements differ"):
         await behavior.generate_mesh(other, meshes)
@@ -762,3 +783,282 @@ def test_a_nested_mesh_is_measured_by_its_zones(tmp_path, arrays):
         "background",
     ]
     assert sum(z["cells"] for z in zones.values()) == report["measurements"]["cells"]
+
+
+# Cuts of refined global meshes
+
+# A circle in the 30 km core of REQUEST's region
+CUT = {
+    **REQUEST,
+    "name": "cut",
+    "regional": {
+        "create_region": {
+            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 1000.0}
+        }
+    },
+}
+
+
+@pytest.fixture
+def cutter(monkeypatch, behavior):
+    """Stand in for create_region and the measuring of the cut.
+
+    create_region writes the cut and records the parent it saw. The measure
+    records its arguments and returns ``counts``, which a test may change.
+    """
+    calls = {"parents": [], "measured": [], "counts": {"0": (500, 500)}}
+
+    def run(mesh_dir, **kwargs):
+        directory = Path(mesh_dir)
+        calls["parents"].append((directory / "parent.static.nc").resolve())
+        for name in ("region.static.nc", "region.graph.info"):
+            (directory / name).write_text(f"cut {name}")
+        return done_future()
+
+    def measure(source, cut, refinement, **kwargs):
+        calls["measured"].append((source, cut, refinement, kwargs))
+        regions = {
+            path: {"core_cells": core, "in_cut": inside}
+            for path, (core, inside) in calls["counts"].items()
+        }
+        return done_future({"regions": regions})
+
+    monkeypatch.setattr(behavior, "install_limited_area", AsyncMock())
+    monkeypatch.setattr(behavior, "_run_create_region", Mock(side_effect=run))
+    monkeypatch.setattr(behavior, "_finish_refined_cut", Mock(side_effect=measure))
+    return calls
+
+
+def test_a_cut_of_a_refined_mesh_is_valid(behavior):
+    behavior._validate_mesh_config(CUT)
+    for shape in ("ellipse", "polygon", "channel"):
+        block = {
+            "ellipse": {
+                "center_lat": 40.0,
+                "center_lon": -100.0,
+                "semi_major_axis_km": 900.0,
+                "semi_minor_axis_km": 500.0,
+            },
+            "polygon": {
+                "vertices": [[35, -105], [45, -105], [45, -95], [35, -95]],
+                "inside_lat": 40,
+                "inside_lon": -100,
+            },
+            "channel": {"upper_lat": 50.0, "lower_lat": 30.0},
+        }[shape]
+        behavior._validate_mesh_config(
+            {**CUT, "regional": {"create_region": {shape: block}}}
+        )
+
+
+async def test_a_cut_apart_from_every_region_is_refused_before_any_work(
+    behavior, pipeline, cutter, tmp_path
+):
+    far = {
+        **CUT,
+        "regional": {
+            "create_region": {
+                "circle": {"center_lat": -30.0, "center_lon": 80.0, "radius_km": 800}
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="apart from every refinement region"):
+        await behavior.generate_mesh(far, str(tmp_path / "meshes"))
+    assert pipeline.calls == [] and not (tmp_path / "meshes").exists()
+
+
+async def test_a_refined_mesh_is_cut_from_the_shared_refined_mesh(
+    behavior, pipeline, start, cutter, tmp_path
+):
+    meshes = tmp_path / "meshes"
+    refinement = behavior._refinement(REQUEST)
+    entry, _ = behavior._made_entry("120km", meshes, refinement)
+    result = await behavior.generate_mesh(CUT, str(meshes))
+    # The refined global mesh is made in the shared directory, and cut
+    assert pipeline.steps().count("jigsaw") == 1
+    assert cutter["parents"] == [entry / "refined.static.nc"]
+    mesh_dir = meshes / "cut"
+    assert result["static"] == str(mesh_dir / "cut.static.nc")
+    assert not Path(result["static"]).is_symlink()
+    source = result["source"]
+    assert source["static"] == str(entry / "refined.static.nc")
+    assert source["reused"] is False and source["cells"] == pipeline.prepared["points"]
+    assert source["generated"]["refinements"][0]["path"] == "0"
+    assert source["quality"]["report_file"] == str(entry / "refined.quality.json")
+    # Measured on compute, against the refined mesh's own regions
+    ((measured_source, cut, regions, kwargs),) = cutter["measured"]
+    assert (measured_source, cut) == (source["static"], result["static"])
+    assert regions == refinement and kwargs["executor"] == ["compute"]
+    assert result["cut_regions"] == {
+        "0": {"core_cells": 500, "in_cut": 500, "holds": "whole"}
+    }
+    record = json.loads((mesh_dir / "cut.mesh.json").read_text())
+    assert record["cut_regions"] == result["cut_regions"]
+    assert record["mesh"]["refinement"] == behavior._mesh_identity(CUT)["refinement"]
+    assert record["mesh"]["regional"] == CUT["regional"]
+    # Reused, with what it holds and its source's report
+    again = await behavior.generate_mesh(CUT, str(meshes))
+    assert again["reused"] is True and again["cut_regions"] == result["cut_regions"]
+    assert again["source"]["reused"] is True
+    assert again["source"]["quality"]["report_file"] == source["quality"]["report_file"]
+    # The refined global mesh of the same regions, by name, is the one cut
+    globe = await behavior.generate_mesh(REQUEST, str(meshes))
+    assert pipeline.steps().count("jigsaw") == 1
+    assert Path(globe["static"]).resolve() == Path(source["static"])
+    # Replaced, it is cut again, from the same shared mesh
+    replaced = await behavior.generate_mesh(CUT, str(meshes), overwrite=True)
+    assert len(cutter["parents"]) == 2 and pipeline.steps().count("jigsaw") == 1
+    assert replaced["cut_regions"] == result["cut_regions"]
+    assert replaced["source"]["reused"] is True
+
+
+async def test_a_refined_cut_s_partitions_keep_its_record(
+    monkeypatch, behavior, pipeline, start, cutter, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    first = await behavior.generate_mesh(CUT, meshes)
+
+    async def partition(graph, ranks):
+        for rank in ranks:
+            Path(f"{graph}.part.{rank}").write_text("parts")
+        return {rank: f"{graph}.part.{rank}" for rank in ranks}
+
+    monkeypatch.setattr(behavior, "partition_mesh", partition)
+    again = await behavior.generate_mesh({**CUT, "init_ranks": 4}, meshes)
+    assert again["cut_regions"] == first["cut_regions"]
+    record = json.loads((tmp_path / "meshes" / "cut" / "cut.mesh.json").read_text())
+    assert record["cut_regions"] == first["cut_regions"]
+    assert set(record["partitions"]) == {"4"}
+
+
+async def test_a_cut_holds_each_core_whole_in_part_or_not_at_all(
+    behavior, pipeline, start, cutter, tmp_path
+):
+    cutter["counts"] = {"0": (500, 120), "0.0": (300, 0), "1": (200, 200)}
+    regions = await behavior._measure_refined_cut(
+        "/g/refined.static.nc", tmp_path / "cut.static.nc", {}
+    )
+    assert {path: region["holds"] for path, region in regions.items()} == {
+        "0": "part",
+        "0.0": "none",
+        "1": "whole",
+    }
+    assert regions["0"] == {"core_cells": 500, "in_cut": 120, "holds": "part"}
+
+
+async def test_a_cut_holding_no_core_cell_fails_and_keeps_the_refined_mesh(
+    behavior, pipeline, start, cutter, tmp_path
+):
+    # Near enough to pass the bounds, but holding only transition cells
+    cutter["counts"] = {"0": (500, 0)}
+    meshes = tmp_path / "meshes"
+    with pytest.raises(ValueError, match="holds no cell of any refinement region"):
+        await behavior.generate_mesh(CUT, str(meshes))
+    assert not (meshes / "cut").exists()
+    entry, _ = behavior._made_entry("120km", meshes, behavior._refinement(REQUEST))
+    assert (entry / "refined.static.nc").is_file()
+
+
+@pytest.mark.parametrize(
+    ("future", "message"),
+    [
+        (done_future(error=OSError("worker lost")), "failed: worker lost"),
+        (done_future({"error": "No module named 'netCDF4'"}), "failed: No module"),
+    ],
+)
+async def test_a_cut_that_cannot_be_measured_fails(
+    monkeypatch, behavior, pipeline, start, cutter, tmp_path, future, message
+):
+    monkeypatch.setattr(behavior, "_finish_refined_cut", Mock(return_value=future))
+    with pytest.raises(RuntimeError, match=f"Measuring the refined cut {message}"):
+        await behavior.generate_mesh(CUT, str(tmp_path / "meshes"))
+    assert not (tmp_path / "meshes" / "cut").exists()
+
+
+async def test_a_refined_cut_has_one_plot(
+    monkeypatch, behavior, pipeline, start, cutter, tmp_path
+):
+    image = tmp_path / "meshes" / "cut" / "cut.png"
+
+    async def plot(static):
+        image.write_bytes(b"png")
+        return [str(image)], None
+
+    draw = AsyncMock(side_effect=plot)
+    monkeypatch.setattr(behavior, "_plot", draw)
+    monkeypatch.setattr(behavior, "install_plotting", AsyncMock())
+    request = {**CUT, "plot": True}
+    assert (await behavior.generate_mesh(request, str(tmp_path / "meshes")))[
+        "plots"
+    ] == [str(image)]
+    # Reused with its one image, though the refinement has a region
+    again = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
+    assert again["plots"] == [str(image)] and draw.await_count == 1
+
+
+def test_finishing_a_refined_cut(tmp_path, arrays, behavior):
+    refinement = behavior._refinement(REQUEST)
+    config = config_of(refinement)
+    source = refined_mesh(tmp_path / "global.nc", arrays, config)
+    # The cut is the same cells, with those south of 40N in boundary layers
+    points = arrays["points"]
+    lat = np.degrees(np.arcsin(points[:, 2]))
+    mask = np.where(lat < 40.0, 3, 0)
+    cut = write_mesh(tmp_path / "cut.nc", arrays, mask=mask)
+    result = _MeshBehavior._finish_refined_cut.func(
+        behavior, str(source), str(cut), refinement
+    )
+    zones = dict(R.zones(refinement, points))
+    core = int(zones["core 0"].sum())
+    assert result == {
+        "regions": {
+            "0": {
+                "core_cells": core,
+                "in_cut": int((zones["core 0"] & (mask == 0)).sum()),
+            }
+        }
+    }
+    assert 0 < result["regions"]["0"]["in_cut"] < core
+    with Dataset(cut) as dataset:
+        assert dataset.getncattr("mesh_config") == config
+    # A source without one leaves the cut without one too
+    plain = refined_mesh(tmp_path / "plain.nc", arrays, None)
+    other = write_mesh(tmp_path / "other.nc", arrays)
+    result = _MeshBehavior._finish_refined_cut.func(
+        behavior, str(plain), str(other), refinement
+    )
+    assert result["regions"]["0"]["in_cut"] == core
+    with Dataset(other) as dataset:
+        assert "mesh_config" not in dataset.ncattrs()
+
+
+def test_finishing_a_refined_cut_says_numpy_is_missing(tmp_path, behavior, monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    result = _MeshBehavior._finish_refined_cut.func(behavior, "a", "b", {})
+    assert "Install chiltepin[mpas]" in result["error"]
+
+
+def test_the_cells_of_a_made_mesh():
+    assert _MeshBehavior._made_cells("x1.2562", None) == 2562
+    assert _MeshBehavior._made_cells("refined", {"cells": 46552}) == 46552
+    # A record without a count, or with one that is not a number, has none
+    assert _MeshBehavior._made_cells("refined", {}) is None
+    assert _MeshBehavior._made_cells("refined", {"cells": "many"}) is None
+    assert _MeshBehavior._made_cells("refined", None) is None
+
+
+async def test_a_refined_cut_and_a_plain_cut_of_one_name_differ(
+    behavior, pipeline, start, cutter, tmp_path
+):
+    meshes = str(tmp_path / "meshes")
+    plain = {key: value for key, value in CUT.items() if key != "refinements"}
+    await behavior.generate_mesh(CUT, meshes)
+    with pytest.raises(FileExistsError, match="of a refined global mesh, not a"):
+        await behavior.generate_mesh(plain, meshes)
+    differences = behavior._mesh_differences(
+        behavior._mesh_identity(plain), behavior._mesh_identity(CUT)
+    )
+    assert (
+        "it is a create_region circle, not a create_region circle of a "
+        in (differences[0])
+    )
