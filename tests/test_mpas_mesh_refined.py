@@ -457,6 +457,40 @@ async def test_a_refined_mesh_is_reused_and_replaced(
         await behavior.generate_mesh(other, meshes)
 
 
+async def test_a_refined_mesh_has_a_plot_per_top_level_region(
+    behavior, pipeline, start, tmp_path, monkeypatch
+):
+    far = {"center_lat": 20.0, "center_lon": 20.0, "radius_km": 1600.0}
+    request = {
+        **REQUEST,
+        "plot": True,
+        "refinements": [
+            {"resolution": "30km", "circle": CIRCLE},
+            {"resolution": "30km", "circle": far},
+        ],
+    }
+    mesh_dir = tmp_path / "meshes" / "refined"
+    images = [mesh_dir / "refined.png", mesh_dir / "refined.1.png"]
+
+    async def plot(static):
+        for image in images:
+            image.write_bytes(b"png")
+        return [str(image) for image in images], None
+
+    draw = AsyncMock(side_effect=plot)
+    monkeypatch.setattr(behavior, "_plot", draw)
+    monkeypatch.setattr(behavior, "install_plotting", AsyncMock())
+    result = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
+    assert result["plots"] == [str(image) for image in images]
+    # A reused mesh keeps its images while all are there
+    again = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
+    assert again["reused"] is True and again["plots"] == result["plots"]
+    draw.assert_awaited_once()
+    images[1].unlink()
+    again = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
+    assert again["plots"] == result["plots"] and draw.await_count == 2
+
+
 # The tasks
 
 

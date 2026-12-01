@@ -2030,9 +2030,9 @@ def test_plot_script_is_next_to_the_mesh_module(behavior):
 
 async def test_plot_mesh(monkeypatch, behavior, plotting):
     task = fake_plot_task(behavior, monkeypatch)
-    image = await behavior.plot_mesh(str(plotting))
-    assert image == str(plotting.with_name("cut.png"))
-    assert Path(image).read_bytes() == b"\x89PNG new image"
+    images = await behavior.plot_mesh(str(plotting))
+    assert images == [str(plotting.with_name("cut.png"))]
+    assert Path(images[0]).read_bytes() == b"\x89PNG new image"
     # Only the image is added, under its final name
     assert {path.name for path in plotting.parent.iterdir()} == {
         "cut.static.nc",
@@ -2048,6 +2048,67 @@ async def test_plot_mesh(monkeypatch, behavior, plotting):
     assert task.call_args.kwargs["stderr"].startswith(
         str(behavior.log_dir / "plot_mesh.")
     )
+
+
+def write_region_images(output_path, paths=("2", "10", "1")):
+    """Write images beside ``output_path`` as the script does for regions."""
+    output = Path(output_path)
+    for path in paths:
+        output.with_name(f"{output.stem}.{path}.png").write_bytes(path.encode())
+
+
+async def test_plot_mesh_returns_an_image_per_top_level_region(
+    monkeypatch, behavior, plotting
+):
+    task = fake_plot_task(behavior, monkeypatch)
+    run = task.side_effect
+
+    def regions(mesh_path, output_path, options, **kwargs):
+        write_region_images(output_path)
+        return run(mesh_path, output_path, options, **kwargs)
+
+    task.side_effect = regions
+    # An image of another call is left alone
+    plotting.with_name(".cut.other.1.png").write_bytes(b"other")
+    images = await behavior.plot_mesh(str(plotting))
+    # Ordered by region, and under their final names
+    assert images == [
+        str(plotting.with_name(name))
+        for name in ("cut.png", "cut.1.png", "cut.2.png", "cut.10.png")
+    ]
+    assert Path(images[3]).read_bytes() == b"10"
+    assert {path.name for path in plotting.parent.iterdir()} == {
+        "cut.static.nc",
+        ".cut.other.1.png",
+        *(Path(image).name for image in images),
+    }
+
+
+async def test_failed_plot_removes_its_region_images(monkeypatch, behavior, plotting):
+    plotting.with_name("cut.1.png").write_bytes(b"old")
+
+    def fails(mesh_path, output_path, options, **kwargs):
+        write_region_images(output_path, paths=("1",))
+        return done_future(error=BashExitFailure("plot", 1))
+
+    monkeypatch.setattr(behavior, "_run_plot_mesh", Mock(side_effect=fails))
+    with pytest.raises(RuntimeError, match="Plotting failed"):
+        await behavior.plot_mesh(str(plotting))
+    assert {path.name for path in plotting.parent.iterdir()} == {
+        "cut.static.nc",
+        "cut.1.png",
+    }
+    assert plotting.with_name("cut.1.png").read_bytes() == b"old"
+
+
+def test_the_image_paths_of_a_mesh():
+    mesh = Path("/m/conus.static.nc")
+    assert _MeshBehavior._plot_paths(mesh) == [Path("/m/conus.png")]
+    assert _MeshBehavior._plot_paths(mesh, 3) == [
+        Path("/m/conus.png"),
+        Path("/m/conus.1.png"),
+        Path("/m/conus.2.png"),
+    ]
 
 
 async def test_plot_mesh_passes_the_view(monkeypatch, behavior, plotting):
@@ -2084,9 +2145,9 @@ async def test_plot_mesh_passes_values_starting_with_a_dash(
 async def test_plot_mesh_makes_relative_paths_absolute(monkeypatch, behavior, plotting):
     fake_plot_task(behavior, monkeypatch)
     monkeypatch.chdir(plotting.parent)
-    assert await behavior.plot_mesh("cut.static.nc") == str(
-        plotting.with_name("cut.png")
-    )
+    assert await behavior.plot_mesh("cut.static.nc") == [
+        str(plotting.with_name("cut.png"))
+    ]
 
 
 async def test_plot_mesh_replaces_an_earlier_image(monkeypatch, behavior, plotting):
@@ -2134,13 +2195,13 @@ async def test_plot_without_some_map_layers_still_gives_an_image(
     warning = Mock()
     monkeypatch.setattr(mesh_module.logger, "warning", warning)
     task = fake_plot_task(behavior, monkeypatch, code=EXIT_MISSING_MAP)
-    image = await behavior.plot_mesh(str(plotting))
-    assert Path(image).read_bytes() == b"\x89PNG new image"
+    images = await behavior.plot_mesh(str(plotting))
+    assert Path(images[0]).read_bytes() == b"\x89PNG new image"
     warning.assert_called_once()
     assert "without some map layers" in warning.call_args.args[2]
     assert task.call_args.kwargs["stderr"] in warning.call_args.args[2]
-    path, message = await behavior._plot(str(plotting))
-    assert path == image
+    paths, message = await behavior._plot(str(plotting))
+    assert paths == images
     assert "without some map layers" in message
 
 
@@ -2259,7 +2320,7 @@ async def test_generate_mesh_with_a_plot(monkeypatch, mesh_download, behavior):
     assert result == {
         "static": str(mesh_dir / "g.static.nc"),
         "graph": str(mesh_dir / "g.graph.info"),
-        "plot": str(mesh_dir / "g.png"),
+        "plots": [str(mesh_dir / "g.png")],
     }
     assert (mesh_dir / "g.png").read_bytes() == b"\x89PNG new image"
     # The mesh's own file is plotted, with the defaults
@@ -2285,7 +2346,7 @@ async def test_plot_comes_after_the_partitions(monkeypatch, mesh_download, behav
     plot.side_effect = lambda *a, **k: (order.append("plot"), plot_run(*a, **k))[1]
     result = await behavior.generate_mesh({**PARTITIONED, "plot": True}, str(output))
     assert order == ["partition", "partition", "plot"]
-    assert set(result) == {"static", "graph", "partitions", "plot"}
+    assert set(result) == {"static", "graph", "partitions", "plots"}
 
 
 @pytest.mark.parametrize("code", [1, 139])
@@ -2315,7 +2376,7 @@ async def test_plot_without_some_map_layers_reports_it(
     fake_plot_task(behavior, monkeypatch, code=EXIT_MISSING_MAP)
     config = {"resolution": "480km", "name": "g", "plot": True}
     result = await behavior.generate_mesh(config, str(output))
-    assert result["plot"] == str(output / "g" / "g.png")
+    assert result["plots"] == [str(output / "g" / "g.png")]
     assert "without some map layers" in result["plot_error"]
 
 
@@ -2328,7 +2389,7 @@ async def test_failed_plotting_install_does_not_fail_the_request(
     config = {"resolution": "480km", "name": "g", "plot": True}
     result = await behavior.generate_mesh(config, str(output))
     assert "Plotting check failed" in result["plot_error"]
-    assert "plot" not in result
+    assert "plots" not in result
     assert (output / "g" / "g.static.nc").is_symlink()
     task.assert_not_called()
 
@@ -2369,11 +2430,11 @@ async def test_regional_meshes_are_plotted(monkeypatch, regional, behavior, cutt
     hexes = await behavior.generate_mesh(
         {**regional_config(), "plot": True}, str(regional.output)
     )
-    assert hexes["plot"] == str(regional.output / "region" / "region.png")
+    assert hexes["plots"] == [str(regional.output / "region" / "region.png")]
     cut = await behavior.generate_mesh(
         {**create_region_config(), "plot": True}, str(cutting.output)
     )
-    assert cut["plot"] == str(cutting.output / "cut" / "cut.png")
+    assert cut["plots"] == [str(cutting.output / "cut" / "cut.png")]
     assert [call.args[0] for call in task.call_args_list] == [
         hexes["static"],
         cut["static"],
@@ -4076,18 +4137,18 @@ async def test_reused_mesh_keeps_its_plot_or_draws_one(
 
     async def plot(static):
         image.write_bytes(b"png")
-        return str(image), None
+        return [str(image)], None
 
     draw = AsyncMock(side_effect=plot)
     monkeypatch.setattr(behavior, "_plot", draw)
     await behavior.generate_mesh(config, str(output))
     # Without an image, one is drawn
     result = await behavior.generate_mesh({**config, "plot": True}, str(output))
-    assert result["plot"] == str(image)
+    assert result["plots"] == [str(image)]
     draw.assert_awaited_once()
     # With one, it is kept
     result = await behavior.generate_mesh({**config, "plot": True}, str(output))
-    assert result["plot"] == str(image)
+    assert result["plots"] == [str(image)]
     draw.assert_awaited_once()
 
 

@@ -12,8 +12,10 @@ A mesh is regional if any cell has a nonzero ``bdyMaskCell``, or its cells cover
 less of the sphere than a global mesh does, and global otherwise. A regional
 mesh is drawn on a flat map, with its cells colored by boundary layer, or all
 as interior if it has no ``bdyMaskCell``. A global mesh is drawn on a sphere,
-seen from above the view center. Cell edges are drawn only when cells come out
-at least ``MIN_CELL_PIXELS`` across in the image, since smaller ones blur together.
+seen from above the view center, and a refined one, unless a view is given, in
+one image per top-level region. On a flat map cell edges are drawn only when
+cells come out at least ``MIN_CELL_PIXELS`` across in the image, since smaller
+ones blur together. On a sphere they fade out below that size instead.
 
 Usage::
 
@@ -59,8 +61,12 @@ SPHERE_RADIUS_KM = 6371.229
 # A mesh whose cells cover less than this part of the sphere is regional
 GLOBAL_AREA_FRACTION = 0.999
 
-# Cells smaller than this many pixels across are drawn without edges
+# Cell edges are drawn in full where cells come out at least MIN_CELL_PIXELS
+# across in the image, fade below, and are gone at NO_EDGE_PIXELS, where they
+# would blur into gray. On a sphere, a cell's size is as seen face on, so a
+# cell's edges are as strong at the globe's edge as at its center.
 MIN_CELL_PIXELS = 10.0
+NO_EDGE_PIXELS = 2.5
 
 # The sphere is drawn on a square figure, with an orthographic projection. At
 # zoom 1 a unit sphere is SPHERE_PIXELS_PER_UNIT pixels in radius, as measured,
@@ -95,6 +101,38 @@ LAYER_COLORS = (
     "#aa3090",
 )
 EDGE_COLOR = "#999999"
+# A refined mesh's regions, each its own color, in the order of their paths.
+# None is red, blue, orange or black, which mark cells by their shape. Past the
+# last, they repeat.
+REGION_COLORS = (
+    "#2ca02c",
+    "#9467bd",
+    "#8c564b",
+    "#e377c2",
+    "#17becf",
+    "#bcbd22",
+    "#006d5b",
+    "#c51b7d",
+)
+# How strongly a region's core and its transition are tinted with its color
+CORE_TINT = 0.16
+TRANSITION_TINT = 0.07
+# Cells that are not hexagons, by their number of sides, and their names
+SHAPE_COLORS = {5: "#d62728", 7: "#1f77b4", 8: "#000000"}
+OTHER_SHAPE_COLOR = "#ff7f0e"
+SHAPE_NAMES = {
+    3: "triangle",
+    4: "quadrilateral",
+    5: "pentagon",
+    7: "heptagon",
+    8: "octagon",
+    9: "nonagon",
+    10: "decagon",
+}
+# Shapes this few sides from 6 are common; others are ringed, so one is found
+COMMON_SHAPES = (5, 7)
+# A view of a region fits it, with its transition, in this part of the image
+FIT_FRACTION = 0.9
 
 # Natural Earth map layers, as (resolution, category, name)
 COASTLINE = ("10m", "physical", "coastline")
@@ -356,16 +394,23 @@ def main(argv: Sequence[str]) -> int:
         return EXIT_VIEW_OF_REGIONAL_MESH
     if regional:
         missing = draw_flat(args.mesh, args.output, title, args.map_data)
+        print(f"Wrote {args.output}")
     else:
-        zoom = args.zoom if args.zoom is not None else DEFAULT_ZOOM
-        missing = draw_sphere(
-            args.mesh,
-            args.output,
-            title,
-            args.map_data,
-            zoom,
-            view_center(args.center_lat, args.center_lon),
-        )
+        refinement = recorded_refinement(args.mesh)
+        missing = []
+        for view in sphere_views(args, refinement):
+            for path in draw_sphere(
+                args.mesh,
+                view["output"],
+                view["title"],
+                args.map_data,
+                view["zoom"],
+                view["center"],
+                refinement,
+            ):
+                if path not in missing:
+                    missing.append(path)
+            print(f"Wrote {view['output']}")
     if missing:
         print(
             "Plotted without these map layers, which are missing: "
@@ -582,6 +627,163 @@ def draw_flat(mesh: Path, output: Path, title: str, map_data: Path) -> List[Path
     return missing
 
 
+def edge_fade(pixels):
+    """Return how strongly to draw cell edges, from 0 to 1, at cell sizes in pixels.
+
+    It falls as the square, so edges of cells a few pixels across, which would
+    make a moire of their lattice, are faint.
+    """
+    import numpy as np
+
+    span = MIN_CELL_PIXELS - NO_EDGE_PIXELS
+    linear = np.clip((np.asarray(pixels, dtype=float) - NO_EDGE_PIXELS) / span, 0, 1)
+    return linear**2
+
+
+def fit_zoom(reach: float) -> float:
+    """Return the zoom that fits a cap of ``reach`` radians around the view center.
+
+    It is at least ``DEFAULT_ZOOM``, which shows the whole globe.
+    """
+    if reach >= math.pi / 2:
+        return DEFAULT_ZOOM
+    half_width = SPHERE_FIGURE_INCHES * SPHERE_DPI / 2
+    fit = FIT_FRACTION * half_width / (SPHERE_PIXELS_PER_UNIT * math.sin(reach))
+    return max(DEFAULT_ZOOM, fit)
+
+
+def recorded_refinement(mesh: Path):
+    """Return the refinement a refined mesh records, or None for any other mesh."""
+    from netCDF4 import Dataset
+
+    from chiltepin.agents.mpas._mesh_quality import _recorded_refinement
+
+    with Dataset(mesh) as ds:
+        return _recorded_refinement(ds)
+
+
+def _lat_lon(vector) -> Tuple[float, float]:
+    return (
+        math.degrees(math.asin(max(-1.0, min(1.0, vector[2])))),
+        math.degrees(math.atan2(vector[1], vector[0])),
+    )
+
+
+def sphere_views(args: argparse.Namespace, refinement) -> List[dict]:
+    """Return the images to draw of a global mesh: their files, views and titles.
+
+    A refined mesh, unless a view is given, gets one image per top-level region,
+    centered on it, zoomed to fit it with its transition: ``OUTPUT`` for the
+    first, and ``<stem>.<path>.png`` beside it for the others. Any other mesh,
+    or one with a view given, gets one image at that view, centered by default
+    on 0N 0E, or on a refined mesh's first region.
+    """
+    from chiltepin.agents.mpas import _refinement
+
+    title = args.title if args.title is not None else default_title(args.mesh)
+    given = args.zoom is not None or args.center_lat is not None
+    if refinement is None or given:
+        if args.center_lat is not None or refinement is None:
+            center = view_center(args.center_lat, args.center_lon)
+        else:
+            first = refinement["regions"][0]
+            center = _lat_lon(_refinement.center(first["shape"], first["block"]))
+        zoom = args.zoom if args.zoom is not None else DEFAULT_ZOOM
+        return [{"output": args.output, "center": center, "zoom": zoom, "title": title}]
+    views = []
+    tops = [r for r in refinement["regions"] if r["parent"] is None]
+    for number, region in enumerate(tops):
+        middle = _refinement.center(region["shape"], region["block"])
+        reach = (
+            _refinement.reach_km(region["shape"], region["block"])
+            + region["transition_km"]
+        ) / SPHERE_RADIUS_KM
+        output = args.output
+        if number:
+            output = args.output.with_name(f"{args.output.stem}.{region['path']}.png")
+        name = (
+            title
+            if args.title is not None or len(tops) == 1
+            else (f"{title}, region {region['path']}")
+        )
+        views.append(
+            {
+                "output": output,
+                "center": _lat_lon(middle),
+                "zoom": fit_zoom(reach),
+                "title": name,
+            }
+        )
+    return views
+
+
+def region_edge(region, offset_km: float, count: int = 720):
+    """Return points where a region's signed distance is ``offset_km``, around it.
+
+    They are found along rays from the region's center, by bisection, so the
+    edge of a transition crossing the 180th meridian or a pole is whole.
+    """
+    import numpy as np
+
+    from chiltepin.agents.mpas import _refinement
+
+    middle = np.array(_refinement.center(region["shape"], region["block"]))
+    north, east = _refinement._frame(middle)
+    azimuth = np.linspace(0, 2 * np.pi, count, endpoint=False)
+    direction = np.cos(azimuth)[:, None] * north + np.sin(azimuth)[:, None] * east
+    low, high = np.zeros(count), np.full(count, math.pi)
+    for _ in range(40):
+        half = (low + high) / 2
+        points = np.cos(half)[:, None] * middle + np.sin(half)[:, None] * direction
+        inside = _refinement._signed_distances(region, points) <= offset_km
+        low, high = np.where(inside, half, low), np.where(inside, high, half)
+    return np.cos(low)[:, None] * middle + np.sin(low)[:, None] * direction
+
+
+def _on_near_side(points, view):
+    """Return points on the near side of the globe, those behind moved to its edge."""
+    import numpy as np
+
+    out = np.array(points, dtype=float)
+    behind = out @ view < 0
+    out[behind] -= np.outer(out[behind] @ view, view)
+    out[behind] /= np.linalg.norm(out[behind], axis=1, keepdims=True)
+    return out
+
+
+def zone_outline(region, offset_km: float, view):
+    """Return the outline of a region's zone as seen from ``view``, or None if hidden.
+
+    The zone is where the region's signed distance is at most ``offset_km``.
+    Its edge's points behind the globe are moved to the globe's edge. If the
+    whole edge is behind, the zone covers either the whole near side, when it
+    holds the view point, or none of it.
+    """
+    from chiltepin.agents.mpas import _refinement
+
+    points = region_edge(region, offset_km)
+    if (points @ view < 0).all():
+        holds = _refinement._signed_distances(region, view[None, :])[0] <= offset_km
+        if not holds:
+            return None
+    return _on_near_side(points, view)
+
+
+def _tint(color: str, strength: float) -> Tuple[float, float, float]:
+    import matplotlib.colors
+
+    return tuple(1 - strength * (1 - c) for c in matplotlib.colors.to_rgb(color))
+
+
+def region_color(index: int) -> str:
+    """Return the color of the region at an index of a refinement's regions."""
+    return REGION_COLORS[index % len(REGION_COLORS)]
+
+
+def shape_name(sides: int) -> str:
+    return SHAPE_NAMES.get(sides, f"{sides}-sided cell")
+
+
 def draw_sphere(
     mesh: Path,
     output: Path,
@@ -589,8 +791,16 @@ def draw_sphere(
     map_data: Path,
     zoom: float,
     center: Tuple[float, float],
+    refinement=None,
 ) -> List[Path]:
-    """Draw a global mesh on a sphere, and return the missing map layers."""
+    """Draw a global mesh on a sphere, and return the missing map layers.
+
+    Cell edges fade with each cell's size seen face on, from full at
+    ``MIN_CELL_PIXELS`` to none at ``NO_EDGE_PIXELS``. A refined mesh's regions
+    are outlined and tinted, each in its color: the core's edge solid, the
+    transition's dashed. Its cells that are not hexagons are filled by shape,
+    those of uncommon shapes ringed, and a legend names the regions and shapes.
+    """
     import cartopy.io.shapereader as shpreader
     import matplotlib
     import numpy as np
@@ -598,6 +808,7 @@ def draw_sphere(
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.patches import Patch
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
     def xyz(lat, lon, radius=1.0):
@@ -612,68 +823,149 @@ def draw_sphere(
         )
 
     view = xyz(*center)
-    # The image is square, with room above it for the title
+    regions = [] if refinement is None else refinement["regions"]
+    # The image is square, with room above it for the title, and for a refined
+    # mesh below it for the legend
     title_inches = 0.6
-    fig_height = SPHERE_FIGURE_INCHES + title_inches
-    fig = plt.figure(figsize=(SPHERE_FIGURE_INCHES, fig_height), dpi=SPHERE_DPI)
-    ax = fig.add_axes([0, 0, 1, SPHERE_FIGURE_INCHES / fig_height], projection="3d")
-    ax.set_proj_type("ortho")
-    ax.computed_zorder = False
-    fig.text(
-        0.5,
-        1 - title_inches / 2 / fig_height,
-        title,
-        ha="center",
-        va="center",
-        fontsize=16,
-        parse_math=False,
-    )
-
+    legend_inches = 0.0
+    shapes: dict = {}
     with Dataset(mesh) as ds:
+        if refinement is not None:
+            sides_all = ds.variables["nEdgesOnCell"][:]
+            values, counts = np.unique(sides_all, return_counts=True)
+            shapes = {int(v): int(c) for v, c in zip(values, counts) if v != 6}
+            rows = len(regions) + len(shapes)
+            legend_inches = 0.3 + 0.27 * math.ceil(rows / 2)
+        fig_height = SPHERE_FIGURE_INCHES + title_inches + legend_inches
+        fig = plt.figure(figsize=(SPHERE_FIGURE_INCHES, fig_height), dpi=SPHERE_DPI)
+        ax = fig.add_axes(
+            [0, legend_inches / fig_height, 1, SPHERE_FIGURE_INCHES / fig_height],
+            projection="3d",
+        )
+        ax.set_proj_type("ortho")
+        ax.computed_zorder = False
+        fig.text(
+            0.5,
+            1 - title_inches / 2 / fig_height,
+            title,
+            ha="center",
+            va="center",
+            fontsize=16,
+            parse_math=False,
+        )
+        # Cells are read in pieces, keeping those in view whose edges show,
+        # and for a refined mesh those that are not hexagons, and then only the
+        # vertices they need. Coordinates are normalized to the unit sphere,
+        # whatever radius the file uses.
+        least = max(visible_dot(zoom), 0.05)
+        per_km = sphere_pixels_per_unit(zoom) / SPHERE_RADIUS_KM
+        scale = (SPHERE_RADIUS_KM / sphere_radius(ds)) ** 2
+        kept = {"sides": [], "on_cell": [], "fade": [], "xyz": []}
         n_cells = ds.dimensions["nCells"].size
-        if sphere_cell_pixels(global_cell_spacing_km(n_cells), zoom) >= MIN_CELL_PIXELS:
-            # Coordinates are normalized to the unit sphere, whatever radius
-            # the file uses. Edges are drawn only when cells are large in the
-            # image, so few are in view. Cells are read in pieces, keeping
-            # those in view, and then only the vertices they need.
-            least = max(visible_dot(zoom), 0.05)
-            kept_edges, kept_on_cell = [], []
-            for start in range(0, n_cells, READ_STEP):
-                piece = slice(start, start + READ_STEP)
-                cells = np.stack(
-                    [ds.variables[f"{axis}Cell"][piece] for axis in "xyz"], axis=-1
-                )
-                cells /= np.linalg.norm(cells, axis=-1, keepdims=True)
-                keep = np.where(cells @ view > least)[0]
-                kept_edges.append(ds.variables["nEdgesOnCell"][piece][keep])
-                kept_on_cell.append(ds.variables["verticesOnCell"][piece][keep] - 1)
-            n_edges = np.concatenate(kept_edges)
-            on_cell = np.concatenate(kept_on_cell)
-            corner = np.arange(on_cell.shape[1])[None, :] < n_edges[:, None]
-            needed = np.unique(on_cell[corner])
-            vertices = np.empty((needed.size, 3))
-            for start in range(0, ds.dimensions["nVertices"].size, READ_STEP):
-                low, high = np.searchsorted(needed, [start, start + READ_STEP])
-                if low < high:
-                    rows = needed[low:high] - start
-                    for column, axis in enumerate("xyz"):
-                        values = ds.variables[f"{axis}Vertex"][
-                            start : start + READ_STEP
-                        ]
-                        vertices[low:high, column] = values[rows]
-            vertices /= np.linalg.norm(vertices, axis=-1, keepdims=True)
-            rows = np.searchsorted(needed, on_cell)
-            polygons = [vertices[row[:count]] for count, row in zip(n_edges, rows)]
-            ax.add_collection3d(
-                Poly3DCollection(
-                    polygons,
-                    edgecolors=EDGE_COLOR,
-                    facecolors="white",
-                    linewidths=0.25,
-                    zorder=1,
-                )
+        for start in range(0, n_cells, READ_STEP):
+            piece = slice(start, start + READ_STEP)
+            cells = np.stack(
+                [ds.variables[f"{axis}Cell"][piece] for axis in "xyz"], axis=-1
             )
+            cells /= np.linalg.norm(cells, axis=-1, keepdims=True)
+            facing = cells @ view
+            # A cell's size seen face on, not foreshortened toward the globe's
+            # edge. Without cell areas, every cell is taken as the mean size.
+            if "areaCell" in ds.variables:
+                area = ds.variables["areaCell"][piece] * scale
+                spacing = np.sqrt(2 * np.asarray(area) / math.sqrt(3))
+            else:
+                spacing = np.full(len(cells), global_cell_spacing_km(n_cells))
+            pixels = spacing * per_km
+            fade = edge_fade(pixels)
+            sides = ds.variables["nEdgesOnCell"][piece]
+            keep = (facing > least) & (
+                (fade > 0) | ((sides != 6) & (refinement is not None))
+            )
+            index = np.where(keep)[0]
+            kept["sides"].append(sides[index])
+            kept["on_cell"].append(ds.variables["verticesOnCell"][piece][index] - 1)
+            kept["fade"].append(fade[index])
+            kept["xyz"].append(cells[index])
+        n_edges = np.concatenate(kept["sides"])
+        on_cell = np.concatenate(kept["on_cell"])
+        fade = np.concatenate(kept["fade"])
+        centers = np.concatenate(kept["xyz"])
+        corner = np.arange(on_cell.shape[1])[None, :] < n_edges[:, None]
+        needed = np.unique(on_cell[corner])
+        vertices = np.empty((needed.size, 3))
+        for start in range(0, ds.dimensions["nVertices"].size, READ_STEP):
+            low, high = np.searchsorted(needed, [start, start + READ_STEP])
+            if low < high:
+                rows = needed[low:high] - start
+                for column, axis in enumerate("xyz"):
+                    values = ds.variables[f"{axis}Vertex"][start : start + READ_STEP]
+                    vertices[low:high, column] = values[rows]
+    if needed.size:
+        vertices /= np.linalg.norm(vertices, axis=-1, keepdims=True)
+    rows = np.searchsorted(needed, on_cell)
+    polygons = [vertices[row[:count]] for count, row in zip(n_edges, rows)]
 
+    # A refined mesh's zones, tinted under the cells: each region's transition,
+    # then its core, parents before their children
+    for index, region in enumerate(regions):
+        color = region_color(index)
+        for offset, strength in (
+            (region["transition_km"], TRANSITION_TINT),
+            (0.0, CORE_TINT),
+        ):
+            outline = zone_outline(region, offset, view)
+            if outline is not None:
+                ax.add_collection3d(
+                    Poly3DCollection(
+                        [outline],
+                        facecolors=[_tint(color, strength)],
+                        edgecolors="none",
+                        zorder=0,
+                    )
+                )
+    gray = np.array(matplotlib.colors.to_rgb(EDGE_COLOR))
+    plain = n_edges == 6 if refinement is not None else np.ones(len(n_edges), bool)
+    edged = plain & (fade > 0)
+    if edged.any():
+        # Faces are given as transparent colors rather than "none": with "none"
+        # matplotlib's depth sort reorders the polygons but not their edge
+        # colors, which scrambles the fade
+        ax.add_collection3d(
+            Poly3DCollection(
+                [polygons[i] for i in np.flatnonzero(edged)],
+                facecolors=np.zeros((edged.sum(), 4)),
+                edgecolors=np.column_stack(
+                    [np.tile(gray, (edged.sum(), 1)), fade[edged]]
+                ),
+                linewidths=0.25,
+                zorder=1,
+            )
+        )
+    odd = np.flatnonzero(~plain)
+    if odd.size:
+        ax.add_collection3d(
+            Poly3DCollection(
+                [polygons[i] for i in odd],
+                facecolors=[
+                    SHAPE_COLORS.get(int(n_edges[i]), OTHER_SHAPE_COLOR) for i in odd
+                ],
+                edgecolors="none",
+                zorder=2,
+            )
+        )
+        rare = odd[~np.isin(n_edges[odd], COMMON_SHAPES)]
+        if rare.size:
+            rings = centers[rare] * 1.003
+            ax.scatter(
+                *rings.T,
+                s=260,
+                facecolors="none",
+                edgecolors="black",
+                linewidths=1.6,
+                depthshade=False,
+                zorder=30,
+            )
     # The edge of the globe, which is the circle around the view direction
     up = np.array([0.0, 0.0, 1.0]) if abs(view[2]) < 0.9 else np.array([1.0, 0, 0])
     side = np.cross(view, up)
@@ -683,6 +975,14 @@ def draw_sphere(
     limb = np.cos(angle) * side + np.sin(angle) * up
     ax.plot3D(*limb.T, color="#666666", linewidth=1.0, zorder=5)
 
+    def front_pieces(line):
+        """Yield the pieces of a line on the side of the globe facing the view."""
+        front = line @ view > 0
+        breaks = np.where(np.diff(front.astype(int)) != 0)[0] + 1
+        for piece in np.split(np.arange(len(line)), breaks):
+            if len(piece) > 1 and front[piece[0]]:
+                yield line[piece]
+
     missing: List[Path] = []
     path = map_layer(map_data, sphere_coastline(zoom), missing)
     if path is not None:
@@ -691,15 +991,48 @@ def draw_sphere(
             for part in geometry.geoms if multi else [geometry]:
                 coords = np.asarray(part.coords)
                 line = xyz(coords[:, 1], coords[:, 0], radius=1.001)
-                # Draw only the pieces on the side of the globe facing the view
-                front = line @ view > 0
-                breaks = np.where(np.diff(front.astype(int)) != 0)[0] + 1
-                for piece in np.split(np.arange(len(line)), breaks):
-                    if len(piece) > 1 and front[piece[0]]:
-                        ax.plot3D(
-                            *line[piece].T, color="darkblue", linewidth=1.8, zorder=10
-                        )
+                for piece in front_pieces(line):
+                    ax.plot3D(*piece.T, color="darkblue", linewidth=1.8, zorder=10)
 
+    # The regions' outlines, and the legend
+    handles = []
+    for index, region in enumerate(regions):
+        color = region_color(index)
+        for offset, style in ((region["transition_km"], "--"), (0.0, "-")):
+            line = region_edge(region, offset)
+            line = np.vstack([line, line[:1]]) * 1.002
+            for piece in front_pieces(line):
+                ax.plot3D(
+                    *piece.T, color=color, linewidth=2.2, linestyle=style, zorder=20
+                )
+        handles.append(
+            Patch(
+                facecolor=_tint(color, CORE_TINT),
+                edgecolor=color,
+                linewidth=2.2,
+                label=f"{region['path']}: {region['resolution_km']:g} km "
+                f"{region['shape']}, its transition (dashed) {region['transition_km']:.0f}"
+                f" km to {region['target_km']:g} km",
+            )
+        )
+    for sides, count in sorted(shapes.items()):
+        rare = sides not in COMMON_SHAPES
+        handles.append(
+            Patch(
+                facecolor=SHAPE_COLORS.get(sides, OTHER_SHAPE_COLOR),
+                edgecolor="black" if rare else "none",
+                label=f"{shape_name(sides)}s: {count:,}" + (", ringed" if rare else ""),
+            )
+        )
+    if handles:
+        fig.legend(
+            handles=handles,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 0.0),
+            ncol=2,
+            frameon=False,
+            fontsize=10,
+        )
     # SPHERE_PIXELS_PER_UNIT was measured with these limits
     limit = 1.0 / zoom
     ax.set_xlim(-limit, limit)

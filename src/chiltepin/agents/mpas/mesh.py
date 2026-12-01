@@ -3,6 +3,7 @@
 """Generate MPAS meshes."""
 
 import asyncio
+import glob
 import hashlib
 import json
 import logging
@@ -2973,6 +2974,19 @@ class _MeshBehavior:
         name = mesh.name.removesuffix(".nc").removesuffix(".static")
         return mesh.with_name(f"{name}.png")
 
+    @classmethod
+    def _plot_paths(cls, mesh: Path, regions: int = 1) -> List[Path]:
+        """Return the image paths of a mesh drawn with its default view.
+
+        A refined mesh with ``regions`` top-level regions gets one image per
+        region: ``<name>.png`` for the first and ``<name>.<path>.png`` for each
+        other, where ``<path>`` is the region's path, such as ``1``.
+        """
+        first = cls._plot_path(mesh)
+        return [first] + [
+            first.with_name(f"{first.stem}.{path}.png") for path in range(1, regions)
+        ]
+
     async def _plot(
         self,
         mesh_path: str,
@@ -2980,11 +2994,13 @@ class _MeshBehavior:
         zoom: Optional[float] = None,
         center_lat: Optional[float] = None,
         center_lon: Optional[float] = None,
-    ) -> Tuple[str, Optional[str]]:
-        """Draw a mesh, and return the image's path and any warning about it.
+    ) -> Tuple[List[str], Optional[str]]:
+        """Draw a mesh, and return the images' paths and any warning about them.
 
-        The image is written under a temporary name and renamed when it is
-        complete, so a failed plot leaves an earlier image of the mesh alone.
+        A refined global mesh drawn with its default view gets one image per
+        top-level region, as ``_plot_paths`` names them, and any other mesh one.
+        The images are written under temporary names and renamed when all are
+        complete, so a failed plot leaves earlier images of the mesh alone.
         The warning names the log of a plot drawn without some map layers.
 
         Raises
@@ -3049,10 +3065,24 @@ class _MeshBehavior:
             except Exception as e:
                 raise RuntimeError(f"Plotting failed: {e}") from e
             self._require_output(partial, "plot_mesh", call_id)
-            partial.replace(output)
+            # The script writes a refined mesh's other images beside the first
+            # as <stem>.<path>.png, where the path is a top-level region's
+            # number, and the call ID keeps the names unique
+            others = {
+                extra: extra.name[len(partial.stem) + 1 : -len(".png")]
+                for extra in partial.parent.glob(f"{glob.escape(partial.stem)}.*.png")
+            }
+            written = [(partial, output)] + [
+                (extra, output.with_name(f"{output.stem}.{path}.png"))
+                for extra, path in sorted(others.items(), key=lambda item: int(item[1]))
+            ]
+            for source, target in written:
+                source.replace(target)
         finally:
             partial.unlink(missing_ok=True)
-        return str(output), warning
+            for extra in partial.parent.glob(f"{glob.escape(partial.stem)}.*.png"):
+                extra.unlink(missing_ok=True)
+        return [str(target) for _, target in written], warning
 
     @agent_action
     async def plot_mesh(
@@ -3062,15 +3092,20 @@ class _MeshBehavior:
         zoom: Optional[float] = None,
         center_lat: Optional[float] = None,
         center_lon: Optional[float] = None,
-    ) -> str:
-        """Draw a PNG image of a mesh, and return its path.
+    ) -> List[str]:
+        """Draw PNG images of a mesh, and return their paths.
 
         The image is written next to the mesh as ``<name>.png``, replacing an
         earlier one. A regional mesh is drawn on a flat map, with its cells
-        colored by boundary layer. A global mesh is drawn on a sphere. Cell
-        edges are drawn when cells come out large enough in the image to tell
-        apart. Plotting is installed first if it is not already installed, and
-        runs on the ``compute`` resource.
+        colored by boundary layer. A global mesh is drawn on a sphere, with cell
+        edges that fade out as cells come out too small in the image to tell
+        apart. A refined global mesh's regions are tinted and outlined, each in
+        its own color, its cells that are not hexagons are colored by shape,
+        and a legend names both. Unless a view is given, it gets one image per
+        top-level region, centered on the region and zoomed to fit it with its
+        transition, the others named ``<name>.<path>.png``, such as
+        ``conus.1.png``. Plotting is installed first if it is not already
+        installed, and runs on the ``compute`` resource.
 
         Parameters
         ----------
@@ -3085,13 +3120,15 @@ class _MeshBehavior:
             larger cells.
         center_lat, center_lon : float, optional
             Point of a global mesh to center the view on, given together, by
-            default 0N 0E.
+            default 0N 0E, or a refined mesh's first region. Giving a view
+            draws a refined mesh in one image.
 
         Returns
         -------
-        str
-            Absolute path of the image. If some map layers are missing, it is
-            drawn without them, and a warning naming the log is logged.
+        list of str
+            Absolute paths of the images, the first ``<name>.png``. If some map
+            layers are missing, they are drawn without them, and a warning
+            naming the log is logged.
 
         Raises
         ------
@@ -3104,8 +3141,8 @@ class _MeshBehavior:
             If plotting cannot be installed, a resource it needs is not defined,
             or the plot fails. The message names the log files.
         """
-        path, _ = await self._plot(mesh_path, title, zoom, center_lat, center_lon)
-        return path
+        paths, _ = await self._plot(mesh_path, title, zoom, center_lat, center_lon)
+        return paths
 
     @staticmethod
     def _quality_path(mesh: Path) -> Path:
@@ -4075,7 +4112,7 @@ class _MeshBehavior:
             ``semi_minor_axis_km``, optional ``orientation_degrees``),
             ``polygon`` (``vertices`` as ``[lat, lon]`` pairs, ``inside_lat``,
             ``inside_lon``) or ``channel`` (``upper_lat``, ``lower_lat``).
-            An optional ``plot`` of True draws an image of the mesh, as
+            An optional ``plot`` of True draws images of the mesh, as
             ``plot_mesh()`` does with its defaults.
             A global request may have ``refinements``, a list of regions each
             with a finer ``resolution`` and one ``circle``, ``ellipse`` or
@@ -4107,8 +4144,10 @@ class _MeshBehavior:
             - graph: path to graph.info file (in mesh_name subdirectory)
             - partitions: dict of {num_ranks: partition_file_path} (in mesh_name
               subdirectory), present only if a partition was requested
-            - plot: path to the PNG image of the mesh (in mesh_name
-              subdirectory), present only if a plot was requested and drawn
+            - plots: list of paths to the PNG images of the mesh (in mesh_name
+              subdirectory), one per top-level refinement region of a refined
+              mesh and otherwise one, present only if a plot was requested and
+              drawn
             - plot_error: why the plot failed, or that it was drawn without
               some map layers, present only then. A plot that fails does not
               fail the request.
@@ -4212,17 +4251,19 @@ class _MeshBehavior:
                     request_mesh_data_dir,
                 )
         if mesh_config.get("plot"):
-            image = self._plot_path(Path(result["static"]))
-            if result.get("reused") and image.is_file():
-                result["plot"] = str(image)
+            images = self._plot_paths(
+                Path(result["static"]), len(mesh_config.get("refinements", [None]))
+            )
+            if result.get("reused") and all(image.is_file() for image in images):
+                result["plots"] = [str(image) for image in images]
             else:
                 # The mesh is complete, so a plot that fails only reports why
                 try:
-                    plot, warning = await self._plot(result["static"])
+                    plots, warning = await self._plot(result["static"])
                 except Exception as e:
                     result["plot_error"] = str(e)
                 else:
-                    result["plot"] = plot
+                    result["plots"] = plots
                     if warning is not None:
                         result["plot_error"] = warning
         return result

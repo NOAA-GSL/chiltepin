@@ -10,6 +10,7 @@ The integration test runs the script in the agent's own environment.
 import http.client
 import io
 import math
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -21,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import shapefile
+import yaml
 from netCDF4 import Dataset
 from PIL import Image
 
@@ -697,6 +699,17 @@ def test_draw_global_mesh_with_a_view(tmp_path, global_mesh, map_data, view):
     assert count_light_gray(output) > 20_000
 
 
+def test_draw_global_mesh_without_cell_areas(tmp_path, global_mesh, map_data):
+    # Every cell is taken as the mean size, which at 480km shows its edges
+    bare = tmp_path / "bare.nc"
+    shutil.copy(global_mesh, bare)
+    with Dataset(bare, "a") as ds:
+        ds.renameVariable("areaCell", "unused")
+    output = tmp_path / "bare.png"
+    assert run_main(bare, output, map_data) == 0
+    assert count_light_gray(output) > 50_000
+
+
 def test_draw_global_mesh_with_no_cell_in_view(tmp_path, global_mesh, map_data):
     output = tmp_path / "view.png"
     view = ["--zoom=5000", "--center-lat=10", "--center-lon=10"]
@@ -908,3 +921,229 @@ def test_script_runs_as_a_program(tmp_path, global_mesh, map_data):
     )
     assert done.returncode == 0, done.stderr
     assert output.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# Refined meshes
+
+
+def circle(path, parent, lat, lon, radius, transition, km=240.0):
+    """Return a circle region as a refined mesh records it."""
+    return {
+        "path": path,
+        "parent": parent,
+        "resolution_km": km,
+        "shape": "circle",
+        "block": {"center_lat": lat, "center_lon": lon, "radius_km": radius},
+        "target_km": 2 * km,
+        "transition_km": transition,
+    }
+
+
+# Two top-level regions on opposite sides of the globe, the first with a child
+REFINEMENT = {
+    "background_km": 480.0,
+    "regions": [
+        circle("0", None, 40, -100, 2000, 1500),
+        circle("0.0", 0, 40, -100, 600, 400, km=120.0),
+        circle("1", None, -20, 100, 2000, 1500),
+    ],
+}
+
+
+def great_circle_km(points, lat, lon):
+    lat, lon = math.radians(lat), math.radians(lon)
+    center = np.array(
+        [math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)]
+    )
+    return np.arccos(np.clip(points @ center, -1, 1)) * plot.SPHERE_RADIUS_KM
+
+
+def view_args(**options):
+    values = {"zoom": None, "center_lat": None, "center_lon": None, "title": None}
+    values.update(options)
+    return plot.parse_args(
+        ["/m/refined.static.nc", "/m/refined.png", "--map-data", "/d"]
+        + [f"--{k.replace('_', '-')}={v}" for k, v in values.items() if v is not None]
+    )
+
+
+def test_edges_fade_with_cell_size():
+    fade = plot.edge_fade([0, plot.NO_EDGE_PIXELS, plot.MIN_CELL_PIXELS, 100])
+    assert list(fade) == [0, 0, 1, 1]
+    # As the square, so cells a few pixels across have faint edges
+    middle = (plot.NO_EDGE_PIXELS + plot.MIN_CELL_PIXELS) / 2
+    assert plot.edge_fade(middle) == pytest.approx(0.25)
+
+
+def test_fit_zoom():
+    # A cap of a hemisphere or more fits at the default zoom
+    assert plot.fit_zoom(math.pi / 2) == plot.DEFAULT_ZOOM
+    assert plot.fit_zoom(1.4) == plot.DEFAULT_ZOOM
+    # A smaller one fills FIT_FRACTION of the image's half width
+    reach = 0.3
+    zoom = plot.fit_zoom(reach)
+    half_width = plot.SPHERE_FIGURE_INCHES * plot.SPHERE_DPI / 2
+    edge = plot.sphere_pixels_per_unit(zoom) * math.sin(reach)
+    assert edge == pytest.approx(plot.FIT_FRACTION * half_width)
+
+
+def test_a_refined_mesh_has_a_view_per_top_level_region():
+    views = plot.sphere_views(view_args(), REFINEMENT)
+    assert [view["output"] for view in views] == [
+        Path("/m/refined.png"),
+        Path("/m/refined.1.png"),
+    ]
+    assert [view["title"] for view in views] == [
+        "MPAS mesh: refined, region 0",
+        "MPAS mesh: refined, region 1",
+    ]
+    assert views[0]["center"] == pytest.approx((40, -100))
+    assert views[1]["center"] == pytest.approx((-20, 100))
+    # Zoomed to fit the region with its transition
+    reach = 3500 / plot.SPHERE_RADIUS_KM
+    assert views[0]["zoom"] == pytest.approx(plot.fit_zoom(reach))
+    assert views[0]["zoom"] > plot.DEFAULT_ZOOM
+
+
+def test_a_title_given_is_kept_for_every_region():
+    views = plot.sphere_views(view_args(title="Mine"), REFINEMENT)
+    assert [view["title"] for view in views] == ["Mine", "Mine"]
+
+
+def test_one_top_level_region_is_not_named_in_the_title():
+    one = {**REFINEMENT, "regions": REFINEMENT["regions"][:2]}
+    (view,) = plot.sphere_views(view_args(), one)
+    assert view["title"] == "MPAS mesh: refined"
+
+
+def test_a_view_given_draws_a_refined_mesh_once():
+    (view,) = plot.sphere_views(view_args(zoom=3), REFINEMENT)
+    # Centered on the first region by default
+    assert view["output"] == Path("/m/refined.png")
+    assert view["center"] == pytest.approx((40, -100))
+    assert view["zoom"] == 3
+    assert view["title"] == "MPAS mesh: refined"
+    (view,) = plot.sphere_views(view_args(center_lat=5, center_lon=6), REFINEMENT)
+    assert view["center"] == (5, 6) and view["zoom"] == plot.DEFAULT_ZOOM
+
+
+def test_a_mesh_that_is_not_refined_has_one_view():
+    (view,) = plot.sphere_views(view_args(), None)
+    assert view["center"] == (0.0, 0.0) and view["zoom"] == plot.DEFAULT_ZOOM
+
+
+@pytest.mark.parametrize(
+    ("lat", "lon"), [(40, -100), (0, 180), (89, 0), (-90, 0)], ids=str
+)
+@pytest.mark.parametrize("offset", [0.0, 500.0])
+def test_region_edge(lat, lon, offset):
+    # Whole across the 180th meridian and around a pole
+    region = circle("0", None, lat, lon, 1000, 800)
+    points = plot.region_edge(region, offset, count=90)
+    assert points.shape == (90, 3)
+    assert np.linalg.norm(points, axis=1) == pytest.approx(1)
+    assert great_circle_km(points, lat, lon) == pytest.approx(1000 + offset, abs=0.1)
+
+
+def test_points_behind_the_globe_move_to_its_edge():
+    view = np.array([1.0, 0, 0])
+    points = np.array([[0.6, 0.8, 0], [-0.6, 0, 0.8]])
+    moved = plot._on_near_side(points, view)
+    assert moved[0] == pytest.approx(points[0])
+    assert moved[1] == pytest.approx([0, 0, 1])
+
+
+def test_a_zone_behind_the_globe_is_hidden_unless_it_holds_the_view():
+    view = np.array([1.0, 0, 0])
+    # Across the globe from the view point
+    far = circle("0", None, 0, 180, 1000, 800)
+    assert plot.zone_outline(far, 0.0, view) is None
+    # Partly in front, its points behind moved to the globe's edge
+    side = circle("0", None, 0, 90, 1000, 800)
+    outline = plot.zone_outline(side, 800.0, view)
+    assert (outline @ view >= -1e-12).all()
+    # Around the view point, with its edge all behind, so the whole near side
+    big = circle("0", None, 0, 0, 12000, 800)
+    outline = plot.zone_outline(big, 0.0, view)
+    assert outline @ view == pytest.approx(0, abs=1e-12)
+
+
+def test_region_colors_repeat_past_their_number():
+    count = len(plot.REGION_COLORS)
+    assert len(set(plot.REGION_COLORS)) == count
+    assert plot.region_color(count + 1) == plot.region_color(1)
+
+
+def test_shape_names():
+    assert plot.shape_name(5) == "pentagon"
+    assert plot.shape_name(8) == "octagon"
+    assert plot.shape_name(11) == "11-sided cell"
+
+
+@pytest.fixture(scope="module")
+def refined_mesh(global_mesh, tmp_path_factory):
+    """The 480km mesh, recording REFINEMENT, with two of its cells made quadrilaterals.
+
+    The quadrilaterals, near the first region, stand in for a rare shape.
+    """
+    path = tmp_path_factory.mktemp("plot-refined") / "refined.static.nc"
+    shutil.copy(global_mesh, path)
+    with Dataset(path, "a") as ds:
+        config = {"chiltepin": {"refinement": REFINEMENT, "hfun": None}}
+        ds.mesh_config = yaml.safe_dump(config)
+        distance = great_circle_km(
+            np.column_stack([ds[f"{axis}Cell"][:] for axis in "xyz"])
+            / ds.sphere_radius,
+            40,
+            -100,
+        )
+        sides = ds["nEdgesOnCell"][:]
+        sides[np.argsort(distance)[:2]] = 4
+        ds["nEdgesOnCell"][:] = sides
+    return path
+
+
+def test_recorded_refinement(global_mesh, refined_mesh):
+    assert plot.recorded_refinement(global_mesh) is None
+    assert plot.recorded_refinement(refined_mesh)["regions"] == REFINEMENT["regions"]
+
+
+def globe_count(image, color):
+    """Return how many pixels of the globe, not the title or legend, are a color."""
+    pixels = np.asarray(Image.open(image).convert("RGB")).astype(int)
+    title = round(0.6 * plot.SPHERE_DPI)
+    globe = pixels[title : title + pixels.shape[1]].reshape(-1, 3)
+    return int(np.sum(np.abs(globe - rgb(color)).max(axis=1) <= 4))
+
+
+def test_draw_a_refined_mesh(tmp_path, refined_mesh, map_data, capsys):
+    output = tmp_path / "refined.png"
+    assert run_main(refined_mesh, output, map_data) == 0
+    first, second = output, output.with_name("refined.1.png")
+    assert capsys.readouterr().out.split("\n")[:2] == [
+        f"Wrote {first}",
+        f"Wrote {second}",
+    ]
+    for image in (first, second):
+        with Image.open(image) as opened:
+            # Taller than a plain globe, for the legend
+            assert opened.size[0] == 1500 and opened.size[1] > 1590
+        # Pentagons, and the quadrilaterals, filled and ringed
+        assert has_color(image, plot.SHAPE_COLORS[5], tolerance=4)
+    assert globe_count(first, plot.OTHER_SHAPE_COLOR) > 50
+    # Each region's outline in its color. The two top-level regions are on
+    # opposite sides of the globe, so each image shows only its own, and the
+    # first the child too.
+    assert globe_count(first, plot.region_color(0)) > 200
+    assert globe_count(first, plot.region_color(1)) > 200
+    assert globe_count(first, plot.region_color(2)) == 0
+    assert globe_count(second, plot.region_color(2)) > 200
+    assert globe_count(second, plot.region_color(1)) == 0
+    # The top of the first globe is in no zone, and is white but for the
+    # edges, without the tint of the region behind the globe
+    top = np.asarray(Image.open(first).convert("RGB"))[96:106, 745:755]
+    assert (top.reshape(-1, 3).max(axis=0) == 255).all()
+    # A view given gives one image
+    single = tmp_path / "single.png"
+    assert run_main(refined_mesh, single, map_data, "--zoom=2") == 0
+    assert not single.with_name("single.1.png").exists()

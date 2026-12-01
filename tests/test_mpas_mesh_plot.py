@@ -74,12 +74,12 @@ async def test_real_plots(mesh_test_directory, launch_mesh_agent):
         )
         for result, name in ((globe, "globe"), (hexes, "hexes"), (cut, "cut")):
             assert "plot_error" not in result, result
-            assert result["plot"] == str(Path(mesh_data_dir) / name / f"{name}.png")
+            assert result["plots"] == [str(Path(mesh_data_dir) / name / f"{name}.png")]
         # The global mesh is a sphere, and the regional ones flat maps shaped
         # like their regions
-        assert image_size(globe["plot"]) == SPHERE_SIZE
+        assert image_size(globe["plots"][0]) == SPHERE_SIZE
         for result in (hexes, cut):
-            width, height = image_size(result["plot"])
+            width, height = image_size(result["plots"][0])
             assert (width, height) != SPHERE_SIZE
             assert 1000 < width <= 2124 and 400 < height <= 1368
         # The map layers were downloaded to work_dir, and plotting was checked
@@ -88,19 +88,19 @@ async def test_real_plots(mesh_test_directory, launch_mesh_agent):
         assert len(layers) == 4 and all(layer.stat().st_size > 0 for layer in layers)
 
         # A zoomed view of the global mesh replaces its image
-        before = Path(globe["plot"]).read_bytes()
+        before = Path(globe["plots"][0]).read_bytes()
         zoomed = await agent.plot_mesh(
             globe["static"], title="Zoomed", zoom=4, center_lat=50, center_lon=10
         )
-        assert zoomed == globe["plot"]
-        assert image_size(zoomed) == SPHERE_SIZE
-        assert Path(zoomed).read_bytes() != before
+        assert zoomed == globe["plots"]
+        assert image_size(zoomed[0]) == SPHERE_SIZE
+        assert Path(zoomed[0]).read_bytes() != before
 
         # A view of a regional mesh is refused, and its image is kept
-        kept = Path(cut["plot"]).read_bytes()
+        kept = Path(cut["plots"][0]).read_bytes()
         with pytest.raises(ValueError, match="apply only to global meshes"):
             await agent.plot_mesh(cut["static"], zoom=2)
-        assert Path(cut["plot"]).read_bytes() == kept
+        assert Path(cut["plots"][0]).read_bytes() == kept
 
         installed = (marker.stat().st_mtime_ns, download_log.stat().st_mtime_ns)
         await agent.install_plotting()
@@ -108,7 +108,7 @@ async def test_real_plots(mesh_test_directory, launch_mesh_agent):
     # A new agent has no memory of the install, and finds it on disk
     async with launch_mesh_agent("restart", **VERSIONS) as agent:
         again = await agent.plot_mesh(hexes["static"], title="Again")
-        assert again == hexes["plot"]
+        assert again == hexes["plots"]
     assert (marker.stat().st_mtime_ns, download_log.stat().st_mtime_ns) == installed
 
     # Every plot wrote its own logs: three requests, the zoomed view, the
