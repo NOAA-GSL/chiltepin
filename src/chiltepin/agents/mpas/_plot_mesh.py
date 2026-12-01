@@ -63,8 +63,8 @@ GLOBAL_AREA_FRACTION = 0.999
 
 # Cell edges are drawn in full where cells come out at least MIN_CELL_PIXELS
 # across in the image, fade below, and are gone at NO_EDGE_PIXELS, where they
-# would blur into gray. On a sphere, a cell's size is as it appears, smaller
-# toward the edge of the globe.
+# would blur into gray. On a sphere, a cell's size is as seen face on, so a
+# cell's edges are as strong at the globe's edge as at its center.
 MIN_CELL_PIXELS = 10.0
 NO_EDGE_PIXELS = 2.5
 
@@ -795,7 +795,7 @@ def draw_sphere(
 ) -> List[Path]:
     """Draw a global mesh on a sphere, and return the missing map layers.
 
-    Cell edges fade with each cell's size as it appears, from full at
+    Cell edges fade with each cell's size seen face on, from full at
     ``MIN_CELL_PIXELS`` to none at ``NO_EDGE_PIXELS``. A refined mesh's regions
     are outlined and tinted, each in its color: the core's edge solid, the
     transition's dashed. Its cells that are not hexagons are filled by shape,
@@ -869,14 +869,14 @@ def draw_sphere(
             )
             cells /= np.linalg.norm(cells, axis=-1, keepdims=True)
             facing = cells @ view
-            # A cell's size as it appears: foreshortened toward the globe's edge.
-            # Without cell areas, every cell is taken as the mean size.
+            # A cell's size seen face on, not foreshortened toward the globe's
+            # edge. Without cell areas, every cell is taken as the mean size.
             if "areaCell" in ds.variables:
                 area = ds.variables["areaCell"][piece] * scale
                 spacing = np.sqrt(2 * np.asarray(area) / math.sqrt(3))
             else:
                 spacing = np.full(len(cells), global_cell_spacing_km(n_cells))
-            pixels = spacing * per_km * np.clip(facing, 0, 1)
+            pixels = spacing * per_km
             fade = edge_fade(pixels)
             sides = ds.variables["nEdgesOnCell"][piece]
             keep = (facing > least) & (

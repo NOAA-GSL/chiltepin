@@ -559,9 +559,9 @@ Actions
 
    On a sphere, cell edges are drawn in full where cells come out at least 10
    pixels across in the image, and fade out below, until they are gone at 2.5
-   pixels, so finer cells do not blur into gray. A cell's size is measured as it
-   appears, shrinking toward the edge of the globe, so edges fade there too. At
-   the default zoom a 120km mesh shows its edges in full and a 60km mesh shows
+   pixels, so finer cells do not blur into gray. A cell's size is measured face
+   on, so its edges do not fade toward the edge of the globe, where the
+   foreshortened cells crowd into a gray band. At the default zoom a 120km mesh shows its edges in full and a 60km mesh shows
    faint ones.
 
    If a map layer is missing, the image is drawn without it, and a warning
