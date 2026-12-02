@@ -7,6 +7,7 @@ request is checked as ``generate_mesh()`` and its overlap task check it.
 """
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -88,8 +89,13 @@ def checked(behavior, config):
 
 
 def km(value):
-    """Return a resolution as the agent writes it, at its division."""
-    return prompt.normalize_resolution(_refinement.snapped_km(value)[0])
+    """Return an inferred resolution as the agent writes it, to 0.01 km."""
+    return prompt.normalize_resolution(round(value, 2))
+
+
+def made(value):
+    """Return the resolution a written one is made at, at its division."""
+    return _refinement.snapped_km(value)[0]
 
 
 def shape_of(block):
@@ -240,9 +246,8 @@ def test_left_out_resolutions_are_four_times_their_coarsest_child(looked_up, beh
         ],
     )
     (big,) = config["refinements"]
-    parent = _refinement.snapped_km(4 * _refinement.snapped_km(4)[0])[0]
-    assert big["resolution"] == km(parent)
-    assert config["resolution"] == km(4 * parent)
+    assert big["resolution"] == km(4 * made(4))
+    assert config["resolution"] == km(4 * made(round(4 * made(4), 2)))
     assert [child["resolution"] for child in big["refinements"]] == ["3km", km(4)]
     checked(behavior, config)
 
@@ -693,7 +698,7 @@ def test_a_region_too_narrow_at_four_times_is_three_times(looked_up, text, field
     config = request(text, **fields)
     (parent,) = config["refinements"]
     assert parent["resolution"] == km(3 * 3)
-    assert config["resolution"] == km(4 * _refinement.snapped_km(9)[0])
+    assert config["resolution"] == km(4 * made(9))
 
 
 def test_a_narrow_region_at_three_times_is_valid(looked_up, behavior):
@@ -751,3 +756,25 @@ def test_inferred_resolutions_are_finer_than_a_given_one_above_them(looked_up):
     # finer than Huge's
     assert middle["resolution"] == "12km"
     assert big["resolution"] == km(36)
+
+
+def test_resolutions_are_written_as_given_or_to_hundredths(looked_up, behavior):
+    config = request(
+        "A global mesh with 7 km over Big and 2.7 km over Small in it",
+        refinements=[
+            {"resolution": "7km", "region_names": ["Big"]},
+            {"region_names": ["Small"], "inside": 0},
+            {"resolution": "0.9km", "region_names": ["Hole"], "inside": 1},
+        ],
+    )
+    (big,) = config["refinements"]
+    (small,) = big["refinements"]
+    (hole,) = small["refinements"]
+    # 7 km and 0.9 km are made at other spacings, and are written as given
+    assert made(7) != 7 and made(0.9) != 0.9
+    assert (big["resolution"], hole["resolution"]) == ("7km", "0.9km")
+    # Small's is 4 times 0.9 km's spacing, to 0.01 km, and the background's
+    # 4 times 7 km's
+    assert small["resolution"] == km(4 * made(0.9)) == "3.6km"
+    assert config["resolution"] == km(4 * made(7))
+    assert re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?km", config["resolution"])

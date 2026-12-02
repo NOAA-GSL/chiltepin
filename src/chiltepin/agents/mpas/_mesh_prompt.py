@@ -935,22 +935,35 @@ def refined_request(
                 f"and the one over {', '.join(entry.region_names)} is {depth}"
             )
 
-    def snapped(km: float) -> float:
-        return _refinement.snapped_km(km)[0]
+    # How each resolution the request uses is written: as the prompt gives
+    # it, or for one inferred, to 0.01 km, which is snapped to the same
+    # division when the request is made
+    texts: Dict[float, str] = {}
+
+    def snapped(km: float, text: str) -> float:
+        """Return the resolution ``text`` is made at, which is ``km``."""
+        used = _refinement.snapped_km(km)[0]
+        texts.setdefault(used, text)
+        return used
+
+    def inferred(km: float) -> float:
+        """Return the resolution of one inferred as ``km``, written rounded."""
+        text = normalize_resolution(round(km, 2))
+        return snapped(_km(text), text)
 
     explicit = {
-        number: snapped(_km(entry.resolution))
+        number: snapped(_km(entry.resolution), entry.resolution)
         for number, entry in enumerate(entries)
         if entry.resolution is not None
     }
     given_area = None
     given = answer.background_resolution
     if regional and answer.resolution:
-        given_area = snapped(_km(answer.resolution))
+        given_area = snapped(_km(answer.resolution), answer.resolution)
     elif not regional:
         # A global mesh's resolution is its background's
         given = answer.resolution or given
-    given_background = snapped(_km(given)) if given else None
+    given_background = snapped(_km(given), given) if given else None
     # What a region at the top must be finer than, if the prompt gives it
     top_bound = given_area if regional and given_area else given_background
 
@@ -965,7 +978,7 @@ def refined_request(
 
     def options(coarsest: float, bound: Optional[float]) -> List[float]:
         """Return the resolutions a region left without one may have."""
-        found = [snapped(ratio * coarsest) for ratio in REFINEMENT_RATIOS]
+        found = [inferred(ratio * coarsest) for ratio in REFINEMENT_RATIOS]
         return [
             km
             for km in dict.fromkeys(found)
@@ -1063,7 +1076,7 @@ def refined_request(
         resolution[number], blocks[number] = km, block
 
     def written(km: float) -> str:
-        return normalize_resolution(km)
+        return texts[km]
 
     def tree(number: int) -> Dict[str, Any]:
         node = {"resolution": written(resolution[number]), **blocks[number]}
@@ -1075,7 +1088,7 @@ def refined_request(
     coarsest_top = max(resolution[number] for number in tops)
     refinements = [tree(number) for number in tops]
     if not regional:
-        background = given_background or snapped(REFINEMENT_RATIOS[0] * coarsest_top)
+        background = given_background or inferred(REFINEMENT_RATIOS[0] * coarsest_top)
         config: Dict[str, Any] = {
             "resolution": written(background),
             "name": answer.name,
@@ -1128,7 +1141,7 @@ def refined_request(
                 given_background,
                 f"at {area:.4g} km it is under {_refinement.MIN_CELLS_ACROSS} cells across",
             )
-        background = given_background or snapped(REFINEMENT_RATIOS[0] * area)
+        background = given_background or inferred(REFINEMENT_RATIOS[0] * area)
         config = {
             "resolution": written(background),
             "name": answer.name,
