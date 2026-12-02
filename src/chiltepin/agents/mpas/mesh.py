@@ -3486,10 +3486,9 @@ class _MeshBehavior:
             If an argument is invalid, or the prompt asks for a mesh that
             cannot be made, such as a place that is not found.
         RuntimeError
-            If prompting cannot be installed, the ``service`` resource is not
-            defined, or for a prompt with refinements, which are checked
-            there, ``compute``, or the model cannot be reached or gives no
-            valid answer.
+            If prompting cannot be installed, the ``service`` or ``compute``
+            resource is not defined, or the model cannot be reached or gives
+            no valid answer.
         """
         mesh_config, _ = await self._request_from_prompt(
             prompt, model, buffer_km, reasoning_effort
@@ -3513,10 +3512,11 @@ class _MeshBehavior:
         """
         margin = self._validate_prompt(prompt, model, buffer_km, reasoning_effort)
         await self.install_prompting()
-        self._require_resources("Reading a prompt", "service")
+        # Refinements are checked on compute, and nearly every mesh a prompt
+        # asks for is made there, so both are needed before the model is asked
+        self._require_resources("Reading a prompt", "service", "compute")
         result = await self._prompt_result(prompt, model, margin, reasoning_effort)
         if self._regions_may_meet(result["mesh_config"]):
-            self._require_resources("Checking a prompt's refinements", "compute")
             try:
                 await self._check_overlaps(result["mesh_config"])
             except ValueError as e:

@@ -814,7 +814,6 @@ async def test_an_answer_again_with_one_region_is_not_checked(monkeypatch, behav
 
 async def test_one_region_from_a_prompt_needs_no_check(monkeypatch, behavior):
     mark_prompting_installed(behavior)
-    define_resources(monkeypatch, "service")
     single = {"mesh_config": {**REFINED, "refinements": [REGION]}}
     reads(monkeypatch, behavior, single)
     checked = overlap_checks(monkeypatch, behavior)
@@ -840,14 +839,13 @@ async def test_a_model_failing_when_asked_again_says_why_it_was(monkeypatch, beh
     )
 
 
-async def test_checking_refinements_from_a_prompt_needs_compute(monkeypatch, behavior):
+async def test_reading_a_prompt_needs_compute(monkeypatch, behavior):
     mark_prompting_installed(behavior)
     define_resources(monkeypatch, "service")
-    reads(monkeypatch, behavior, refined_result("first"))
-    checked = overlap_checks(monkeypatch, behavior, None)
+    task = reads(monkeypatch, behavior, refined_result("first"))
     with pytest.raises(RuntimeError, match="'compute'"):
         await behavior.mesh_config_from_prompt("Big", MODEL)
-    assert checked == []
+    task.assert_not_called()
 
 
 async def test_invalid_refinements_from_a_prompt_are_named_by_place(

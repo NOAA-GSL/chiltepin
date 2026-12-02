@@ -1109,7 +1109,10 @@ the prompt became. The model reads the prompt again each time, so if it reads
 it a little differently, such as a circle a few kilometers larger, the request
 no longer matches the mesh it made before, and raises ``FileExistsError``.
 
-A prompt is read with an LLM on the ``service`` resource:
+A prompt is read with an LLM on the ``service`` resource. Reading one also
+needs the ``compute`` resource, where a request's refinements are checked and
+nearly every mesh a prompt asks for is made, so both are checked before the
+model is asked:
 
 1. The model answers in fixed fields: the resolution, a name, the places the
    mesh covers and those it leaves out, and, if the prompt names them, a shape
@@ -1240,7 +1243,7 @@ it is refused by the check of every request.
 
 The regions of a prompt's request must also be apart by their transitions,
 or inside the region holding them. This is checked on the ``compute``
-resource, which reading a prompt with refinements then needs. If they are
+resource. If they are
 not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
 model did not put inside the one holding it, the model is told why and asked
 once more, since it can fix the second. If its answer still cannot be made,
