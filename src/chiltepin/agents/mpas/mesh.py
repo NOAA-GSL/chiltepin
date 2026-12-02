@@ -63,6 +63,8 @@ _SHARED_MESH_FILE_RE = re.compile(r"x1\.[0-9]+\.(static\.nc|graph\.info)")
 # Directory in mesh_data_dir of the made global meshes, which named global
 # meshes and cuts share, so a mesh name must not be it
 _MADE_DIR = "made"
+# The file name of a refined global mesh in the made directory
+_REFINED_NAME = "refined"
 
 
 # Longest prompt a prompt action takes, in characters
@@ -453,11 +455,11 @@ class _MeshBehavior:
             identity.update(self._made_identity(identity["resolution"]))
         if "refinements" in mesh_config:
             # Made with JIGSAW from the regions at their divisions, in any order
-            identity.update(self._made_identity(identity["resolution"]))
-            identity["refinement"] = self._refinement_tree(
-                self._refinement(mesh_config)
+            identity.update(
+                self._made_mesh_identity(
+                    identity["resolution"], self._refinement(mesh_config)
+                )
             )
-            identity["hfun_rule"] = _REFINEMENT_HFUN_RULE
         return identity
 
     def _made_identity(self, resolution: str) -> Dict[str, Any]:
@@ -474,6 +476,21 @@ class _MeshBehavior:
             "mkgrid_version": self.mkgrid_version,
             "mesh_tools_version": self.mesh_tools_version,
         }
+
+    def _made_mesh_identity(
+        self, resolution: str, refinement: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Return what makes a made global mesh, uniform or refined.
+
+        A uniform one is ``_made_identity()``. A refined one also has its
+        regions, as ``_refinement_tree()`` orders them, and the rule its size
+        grid was made by.
+        """
+        identity = self._made_identity(resolution)
+        if refinement is not None:
+            identity["refinement"] = self._refinement_tree(refinement)
+            identity["hfun_rule"] = _REFINEMENT_HFUN_RULE
+        return identity
 
     @staticmethod
     def _refinement_tree(refinement: Dict[str, Any]) -> Dict[str, Any]:
@@ -531,7 +548,7 @@ class _MeshBehavior:
         """
         regional = mesh_config.get("regional")
         if "refinements" in mesh_config:
-            # Made for its own name, not shared
+            # A refined mesh, shared by the requests with its regions
             return False
         return (
             regional is None or "create_region" in regional
@@ -553,12 +570,14 @@ class _MeshBehavior:
         partitions: Dict[int, str],
         generated: Optional[Dict[str, Any]] = None,
         source: Optional[Dict[str, Any]] = None,
+        cut_regions: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Write a mesh's record, with the Metis version of each partition.
 
         A mesh made with JIGSAW also has ``generated``, how it was made, such as
         the commits of the tools, and a cut has ``source``, the global mesh it
-        was cut from. It is written to a temporary file and renamed, so a
+        was cut from, and a cut of a refined one ``cut_regions``, how much of
+        each region's core it holds. It is written to a temporary file and renamed, so a
         record is never partly written.
         """
         record: Dict[str, Any] = {
@@ -569,6 +588,8 @@ class _MeshBehavior:
             record["generated"] = generated
         if source is not None:
             record["source"] = source
+        if cut_regions is not None:
+            record["cut_regions"] = cut_regions
         path = cls._mesh_record_path(mesh_dir, mesh_name)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
         try:
@@ -620,14 +641,14 @@ class _MeshBehavior:
 
         def kind(identity):
             regional = identity.get("regional")
-            if regional is None and "refinement" in identity:
-                return "a refined global mesh"
+            refined = "refinement" in identity
             if regional is None:
-                return "a global mesh"
+                return "a refined global mesh" if refined else "a global mesh"
             ((method, block),) = regional.items()
             if method == "create_region":
                 ((shape, _),) = block.items()
-                return f"a create_region {shape}"
+                of = " of a refined global mesh" if refined else ""
+                return f"a create_region {shape}{of}"
             return "a project_hexes mesh"
 
         differences = []
@@ -745,19 +766,24 @@ class _MeshBehavior:
     def _validate_refinements(cls, mesh_config: Dict[str, Any]) -> None:
         """Check a request's ``refinements``, ``transition_profile`` and scale.
 
-        Refinements are for a global mesh. Each has a ``resolution``, one shape,
+        Refinements are for a global mesh, or a ``create_region`` cut of one.
+        Each has a ``resolution``, one shape,
         a circle, an ellipse or a convex polygon, and optionally
         ``refinements`` of its own, at most ``_refinement.MAX_DEPTH`` levels in
         all. ``_refinement.check_regions()`` checks each on its own. Whether
         siblings' transitions meet, and children fit in their parents, is
         checked by ``generate_mesh()`` on the ``compute`` resource, since it is
-        costly.
+        costly. A cut must be able to hold part of a region: one bounded apart
+        from every region is refused. Which regions it holds, and how much of
+        each, is measured once it is cut.
 
         Raises
         ------
         ValueError
             If the profile or scale is given without refinements, or is invalid,
-            refinements are given with ``regional``, are not a non-empty list of
+            refinements are given with ``project_hexes``, or with a
+            ``create_region`` cut apart from every region, are not a non-empty
+            list of
             valid blocks, are nested more than ``_refinement.MAX_DEPTH`` levels,
             or a region is not finer than its parent, or the background, or too
             narrow.
@@ -772,10 +798,12 @@ class _MeshBehavior:
             if extra:
                 raise ValueError(f"{', '.join(extra)} needs refinements")
             return
-        if mesh_config.get("regional") is not None:
+        regional = mesh_config.get("regional")
+        if regional is not None and "create_region" not in regional:
             raise ValueError(
-                "refinements are for a global mesh, and cannot be combined with "
-                "regional"
+                "refinements cannot be combined with project_hexes, which makes "
+                "uniform meshes. Cut the region from the refined global mesh with "
+                "create_region instead"
             )
         profile = mesh_config.get("transition_profile", "linear")
         if profile not in _TRANSITION_PROFILES:
@@ -792,9 +820,19 @@ class _MeshBehavior:
                 )
         blocks = cls._refinement_blocks(refinements, "", 1)
         background = cls._parse_resolution_km(mesh_config.get("resolution", "120km"))
-        _refinement.check_regions(
-            _refinement.refinement_of(background, blocks, profile, scale)
-        )
+        refinement = _refinement.refinement_of(background, blocks, profile, scale)
+        _refinement.check_regions(refinement)
+        if regional is not None:
+            ((shape, block),) = regional["create_region"].items()
+            if not any(
+                _refinement.cut_may_hold(shape, block, region)
+                for region in refinement["regions"]
+            ):
+                raise ValueError(
+                    f"The create_region {shape} is apart from every refinement "
+                    "region, so the refinements would be made and then cut away. "
+                    "Cut a region that holds part of one, or leave out refinements"
+                )
 
     @classmethod
     def _refinement_blocks(
@@ -2358,6 +2396,64 @@ class _MeshBehavior:
         return {}
 
     @python_task
+    def _finish_refined_cut(
+        self, source: str, cut: str, refinement: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Copy a refined global mesh's ``mesh_config`` into its cut, and count cores.
+
+        Runs on ``compute``, since it reads every cell of the global mesh.
+        create_region keeps only the sphere's attributes, and the plot and the
+        quality check read the regions from ``mesh_config``. Returns
+        ``{"regions": {path: {"core_cells": n, "in_cut": n}}}``, counting the
+        global mesh's cells in each core and the cut's interior cells there, or
+        ``{"error": ...}`` if numpy or netCDF4 is missing.
+        """
+        try:
+            import numpy as np
+            from netCDF4 import Dataset
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[mpas] in the environment of the "
+                "compute resource"
+            }
+
+        def centers(dataset, interior):
+            points = np.column_stack(
+                [
+                    np.asarray(dataset.variables[f"{axis}Cell"][:], dtype=np.float64)
+                    for axis in "xyz"
+                ]
+            )
+            if interior and "bdyMaskCell" in dataset.variables:
+                points = points[np.asarray(dataset.variables["bdyMaskCell"][:]) == 0]
+            return points / np.linalg.norm(points, axis=1, keepdims=True)
+
+        def cores(points):
+            return {
+                name.removeprefix("core "): int(cells.sum())
+                for name, cells in _refinement.zones(refinement, points)
+                if name.startswith("core ")
+            }
+
+        with Dataset(source) as dataset:
+            config = (
+                dataset.getncattr("mesh_config")
+                if "mesh_config" in dataset.ncattrs()
+                else None
+            )
+            whole = cores(centers(dataset, interior=False))
+        with Dataset(cut, "a") as dataset:
+            if config is not None:
+                dataset.setncattr("mesh_config", config)
+            held = cores(centers(dataset, interior=True))
+        return {
+            "regions": {
+                path: {"core_cells": count, "in_cut": held[path]}
+                for path, count in whole.items()
+            }
+        }
+
+    @python_task
     def _prepare_refined_start(
         self, mesh_dir: str, refinement: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -3512,47 +3608,75 @@ class _MeshBehavior:
                 f"see {log}.stdout and {log}.stderr"
             )
 
-    def _made_entry(self, resolution: str, mesh_data_dir: Path) -> Tuple[Path, str]:
-        """Return the directory and file name of a resolution's made global mesh.
+    def _made_entry(
+        self,
+        resolution: str,
+        mesh_data_dir: Path,
+        refinement: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Path, str]:
+        """Return the directory and file name of a made global mesh.
 
-        It is ``<mesh_data_dir>/made/x1.<cells>.<key>``, where ``<key>`` is a
-        hash of the made mesh's identity, so meshes the tools of other versions
-        make are kept apart. Its files are named ``x1.<cells>``, as the
-        downloaded meshes are.
+        A uniform one is ``<mesh_data_dir>/made/x1.<cells>.<key>``, its files
+        named ``x1.<cells>``, as the downloaded meshes are. A refined one is
+        ``<mesh_data_dir>/made/refined.<key>``, its files named ``refined``.
+        ``<key>`` is a hash of the made mesh's identity, so meshes of other
+        regions, or that the tools of other versions make, are kept apart.
         """
-        identity = self._made_identity(resolution)
-        cells = _global_mesh.cell_count(identity["division"])
+        identity = self._made_mesh_identity(resolution, refinement)
         text = json.dumps(identity, sort_keys=True).encode()
         key = hashlib.sha256(text).hexdigest()[:12]
-        name = f"x1.{cells}"
+        if refinement is None:
+            name = f"x1.{_global_mesh.cell_count(identity['division'])}"
+        else:
+            name = _REFINED_NAME
         return mesh_data_dir / _MADE_DIR / f"{name}.{key}", name
 
     def _read_made_mesh(
-        self, entry: Path, name: str, resolution: str
+        self,
+        entry: Path,
+        name: str,
+        resolution: str,
+        refinement: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Return a finished made global mesh, or None if there is none.
 
-        It is finished if its record is of the resolution's made mesh and its
-        mesh and graph are there. Its quality report is read from beside it,
-        and left out if it cannot be read.
+        It is finished if its record is of that made mesh and its mesh and
+        graph are there. Its quality report is read from beside it, and left
+        out if it cannot be read.
         """
         record = self._read_mesh_record(entry, name)
-        if record is None or record["mesh"] != self._made_identity(resolution):
+        if record is None or record["mesh"] != self._made_mesh_identity(
+            resolution, refinement
+        ):
             return None
         static = entry / f"{name}.static.nc"
         graph = entry / f"{name}.graph.info"
         if not (static.is_file() and graph.is_file()):
             return None
+        generated = record.get("generated")
         found: Dict[str, Any] = {
             "static": str(static),
             "graph": str(graph),
-            "cells": int(name.removeprefix("x1.")),
-            "generated": record.get("generated"),
+            "cells": self._made_cells(name, generated),
+            "generated": generated,
         }
         report = self._read_quality(static)
         if report is not None:
             found["quality"] = report
         return found
+
+    @staticmethod
+    def _made_cells(name: str, generated: Any) -> Optional[int]:
+        """Return a made global mesh's number of cells.
+
+        A uniform one's name gives it, and a refined one's record of how it was
+        made, or None if the record does not have it.
+        """
+        if name != _REFINED_NAME:
+            return int(name.removeprefix("x1."))
+        if isinstance(generated, dict) and isinstance(generated.get("cells"), int):
+            return generated["cells"]
+        return None
 
     def _read_quality(self, static: Path) -> Optional[Dict[str, Any]]:
         """Return the quality report beside a mesh, naming where it is, or None."""
@@ -3569,13 +3693,17 @@ class _MeshBehavior:
         return report
 
     async def _made_global_mesh(
-        self, resolution: str, mesh_data_dir: Path
+        self,
+        resolution: str,
+        mesh_data_dir: Path,
+        refinement: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Return the made global mesh of a resolution, making it if there is none.
+        """Return a made global mesh, uniform or refined, making it if there is none.
 
         Made global meshes are shared by every request in ``mesh_data_dir``, as
         the downloaded ones are: a named global mesh links to one, and a cut is
-        cut from one. One is made in a new directory beside where it goes, and
+        cut from one. A refined one, made from ``refinement``, is shared by the
+        requests with its regions. One is made in a new directory beside where it goes, and
         renamed into place once it is complete, so a mesh that is there is
         whole, and a failure leaves nothing. Concurrent requests of this agent
         for one wait, and it is made once. If another agent puts it in place
@@ -3594,10 +3722,10 @@ class _MeshBehavior:
             If something that is not a finished made mesh has its place, or as
             ``_generate_global_mesh()`` raises.
         """
-        entry, name = self._made_entry(resolution, mesh_data_dir)
+        entry, name = self._made_entry(resolution, mesh_data_dir, refinement)
         lock = self._made_locks.setdefault(str(entry), asyncio.Lock())
         async with lock:
-            found = self._read_made_mesh(entry, name, resolution)
+            found = self._read_made_mesh(entry, name, resolution, refinement)
             if found is not None:
                 return {**found, "reused": True}
             if entry.exists() or entry.is_symlink():
@@ -3609,15 +3737,21 @@ class _MeshBehavior:
             build = entry.with_name(f".{entry.name}.new-{uuid.uuid4().hex[:8]}")
             build.mkdir()
             try:
-                made = await self._generate_global_mesh(build, name, resolution)
+                made = await self._generate_global_mesh(
+                    build, name, resolution, refinement
+                )
                 self._write_mesh_record(
-                    build, name, self._made_identity(resolution), {}, made["generated"]
+                    build,
+                    name,
+                    self._made_mesh_identity(resolution, refinement),
+                    {},
+                    made["generated"],
                 )
                 try:
                     build.rename(entry)
                 except OSError:
                     # Another agent may have put its mesh in place first
-                    found = self._read_made_mesh(entry, name, resolution)
+                    found = self._read_made_mesh(entry, name, resolution, refinement)
                     if found is None:
                         raise
                     return {**found, "reused": True}
@@ -3628,7 +3762,7 @@ class _MeshBehavior:
             return {
                 "static": str(static),
                 "graph": str(entry / f"{name}.graph.info"),
-                "cells": int(name.removeprefix("x1.")),
+                "cells": self._made_cells(name, made["generated"]),
                 "generated": made["generated"],
                 # A report that could not be written has no file to read
                 "quality": self._read_quality(static) or made["quality"],
@@ -3909,12 +4043,16 @@ class _MeshBehavior:
         resolution: str,
         config: Dict[str, Any],
         mesh_data_dir: Path,
+        refinement: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Cut a regional mesh from a global mesh with create_region.
 
         The global mesh of ``resolution`` is downloaded to ``mesh_data_dir`` at
-        a UCAR resolution, and made in its ``made`` directory at any other,
-        unless it is already there. It is linked into ``mesh_dir`` while the
+        a UCAR resolution, and made in its ``made`` directory at any other, or,
+        with ``refinement``, the refined global mesh of its regions is made
+        there, unless it is already there. A refined cut is then given the
+        refined mesh's ``mesh_config``, which create_region leaves out, and
+        measured, as ``_measure_refined_cut()`` does. It is linked into ``mesh_dir`` while the
         tool runs. Everything else is written in ``mesh_dir``, which the caller
         created and removes if this fails. The points file stays there, and the
         mesh and graph end up named after the mesh.
@@ -3931,6 +4069,9 @@ class _MeshBehavior:
             A validated ``regional.create_region`` block
         mesh_data_dir : Path
             Absolute path of the directory holding the shared global meshes
+        refinement : dict, optional
+            The regions of the refined global mesh to cut from, as
+            ``_refinement.refinement_of()`` returns them
 
         Returns
         -------
@@ -3938,19 +4079,24 @@ class _MeshBehavior:
             ``{"static": path, "graph": path, "source": global mesh}``, where
             ``source`` has the global mesh's ``static``, ``graph`` and
             ``cells``, and for a made one, as ``_made_global_mesh()`` returns.
+            A refined cut also has ``cut_regions``.
 
         Raises
         ------
+        ValueError
+            If a refined cut holds no cell of any region's core.
         RuntimeError
             If MPAS-Limited-Area cannot be installed, the global mesh cannot be
-            downloaded or made, or create_region fails or does not write its
-            files.
+            downloaded or made, create_region fails or does not write its
+            files, or a refined cut cannot be measured.
         """
         # Write the points first, so a value the tool cannot take fails at once
         points = self._create_region_points(config)
         (mesh_dir / _REGION_POINTS).write_text(points)
         await self.install_limited_area()
-        if resolution in self.resolution_cells:
+        if refinement is not None:
+            source = await self._made_global_mesh(resolution, mesh_data_dir, refinement)
+        elif resolution in self.resolution_cells:
             parent = await self.download_global_mesh(resolution, str(mesh_data_dir))
             source = {**parent, "cells": self.resolution_cells[resolution]}
         else:
@@ -3974,7 +4120,54 @@ class _MeshBehavior:
         graph = mesh_dir / f"{mesh_name}.graph.info"
         mesh_file.replace(static)
         graph_file.replace(graph)
-        return {"static": str(static), "graph": str(graph), "source": source}
+        result = {"static": str(static), "graph": str(graph), "source": source}
+        if refinement is not None:
+            result["cut_regions"] = await self._measure_refined_cut(
+                source["static"], static, refinement
+            )
+        return result
+
+    async def _measure_refined_cut(
+        self, source: str, cut: Path, refinement: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Give a refined cut its source's ``mesh_config``, and measure it on ``compute``.
+
+        Returns, for each region's path, how many cells its core has in the
+        global mesh, ``core_cells``, how many of them are interior cells of the
+        cut, ``in_cut``, and whether the cut ``holds`` the core ``"whole"``, in
+        ``"part"``, or ``"none"`` of it. Cells in the cut's boundary layers are
+        not counted, since the model only relaxes them toward their boundary
+        values.
+
+        Raises
+        ------
+        ValueError
+            If the cut holds no cell of any region's core.
+        RuntimeError
+            If the task cannot run.
+        """
+        future = self._finish_refined_cut(
+            source, str(cut), refinement, executor=["compute"]
+        )
+        try:
+            measured = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Measuring the refined cut failed: {e}") from e
+        if "error" in measured:
+            raise RuntimeError(f"Measuring the refined cut failed: {measured['error']}")
+        regions: Dict[str, Any] = {}
+        for path, counts in measured["regions"].items():
+            core, inside = counts["core_cells"], counts["in_cut"]
+            holds = "none" if inside == 0 else "whole" if inside >= core else "part"
+            regions[path] = {"core_cells": core, "in_cut": inside, "holds": holds}
+        if all(region["holds"] == "none" for region in regions.values()):
+            raise ValueError(
+                "The create_region cut holds no cell of any refinement region's "
+                "core, so its cells are all of the transitions and the background. "
+                "Cut a region that holds part of one, or leave out refinements. "
+                f"The refined global mesh is kept in {Path(source).parent}"
+            )
+        return regions
 
     # -------------------------------------------------------------------------
     # Public agent actions — Mesh operations
@@ -4119,8 +4312,10 @@ class _MeshBehavior:
             convex ``polygon`` (``vertices`` only), with optional
             ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
             ``transition_scale``, for a variable-resolution mesh made with
-            JIGSAW for its name alone. A refinement may have refinements of its
-            own, inside its core, up to 5 levels.
+            JIGSAW, and shared by the requests with its regions. A refinement
+            may have refinements of its own, inside its core, up to 5 levels.
+            A ``create_region`` request may have them too, and is cut from
+            that refined mesh.
 
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for
@@ -4158,6 +4353,9 @@ class _MeshBehavior:
               one, ``generated``, ``quality`` (its report, with the path of the
               report file) and ``reused`` (whether it was made before this
               request). A cut has no quality report of its own.
+            - cut_regions: for a ``create_region`` cut of a refined mesh, for
+              each region's path, ``core_cells``, ``in_cut`` and whether it
+              ``holds`` the core ``"whole"``, in ``"part"`` or ``"none"``
             - mesh_config: for a request with a prompt, the request it was
               made into, which makes the same mesh again without the prompt
             - fallback: for a request with a prompt whose region was to be a
@@ -4251,9 +4449,14 @@ class _MeshBehavior:
                     request_mesh_data_dir,
                 )
         if mesh_config.get("plot"):
-            images = self._plot_paths(
-                Path(result["static"]), len(mesh_config.get("refinements", [None]))
+            # A refined global mesh has an image per top-level region, and any
+            # other, a refined cut too, one
+            regions = (
+                1
+                if regional is not None
+                else len(mesh_config.get("refinements", [None]))
             )
+            images = self._plot_paths(Path(result["static"]), regions)
             if result.get("reused") and all(image.is_file() for image in images):
                 result["plots"] = [str(image) for image in images]
             else:
@@ -4318,14 +4521,21 @@ class _MeshBehavior:
         try:
             # Install tools before downloading so a failure wastes no download
             await self._install_tools(mesh_config, plotting=False)
-            if "refinements" in mesh_config:
-                # A variable-resolution global mesh, made for this name alone
-                result = await self._generate_global_mesh(
-                    mesh_dir, mesh_name, resolution, self._refinement(mesh_config)
-                )
-                generated = result["generated"]
-            elif regional is None:
-                if resolution in self.resolution_cells:
+            refinement = (
+                self._refinement(mesh_config) if "refinements" in mesh_config else None
+            )
+            if regional is None:
+                if refinement is not None:
+                    # A variable-resolution global mesh, shared with the cuts
+                    # of its regions
+                    paths = await self._made_global_mesh(
+                        resolution, mesh_data_dir, refinement
+                    )
+                    generated = paths["generated"]
+                    result["generated"] = generated
+                    if "quality" in paths:
+                        result["quality"] = paths["quality"]
+                elif resolution in self.resolution_cells:
                     # Downloaded precomputed from UCAR
                     paths = await self.download_global_mesh(
                         resolution, str(mesh_data_dir)
@@ -4353,13 +4563,15 @@ class _MeshBehavior:
                     mesh_dir, mesh_name, resolution, regional["project_hexes"]
                 )
             else:
-                # Cut from the global mesh of the same resolution
+                # Cut from the global mesh of the same resolution, or the
+                # refined one
                 result = await self._generate_create_region_mesh(
                     mesh_dir,
                     mesh_name,
                     resolution,
                     regional["create_region"],
                     mesh_data_dir,
+                    refinement,
                 )
             if ranks:
                 result["partitions"] = await self.partition_mesh(result["graph"], ranks)
@@ -4370,6 +4582,7 @@ class _MeshBehavior:
                 {rank: self.metis_version for rank in ranks},
                 generated,
                 self._recorded_source(result.get("source")),
+                result.get("cut_regions"),
             )
             complete = True
         finally:
@@ -4429,14 +4642,9 @@ class _MeshBehavior:
                 rank: moved(path) for rank, path in made["partitions"].items()
             }
         # A made global mesh, and its report, are shared, so they stay
-        for key in ("generated", "quality", "source"):
+        for key in ("generated", "quality", "source", "cut_regions"):
             if key in made:
                 result[key] = made[key]
-        report_file = result.get("quality", {}).get("report_file")
-        if report_file and Path(report_file).is_relative_to(build_dir):
-            # A refined mesh's own report, written before its directory was
-            # renamed
-            result["quality"] = {**result["quality"], "report_file": moved(report_file)}
         return result
 
     @staticmethod
@@ -4516,15 +4724,18 @@ class _MeshBehavior:
             ]
             if needed:
                 kept = {rank: v for rank, v in made.items() if rank not in needed}
-                generated = record.get("generated")
-                source = record.get("source")
+                kept_fields = (
+                    record.get("generated"),
+                    record.get("source"),
+                    record.get("cut_regions"),
+                )
                 self._write_mesh_record(
-                    mesh_dir, mesh_name, record["mesh"], kept, generated, source
+                    mesh_dir, mesh_name, record["mesh"], kept, *kept_fields
                 )
                 await self.partition_mesh(str(graph), needed)
                 kept.update({rank: self.metis_version for rank in needed})
                 self._write_mesh_record(
-                    mesh_dir, mesh_name, record["mesh"], kept, generated, source
+                    mesh_dir, mesh_name, record["mesh"], kept, *kept_fields
                 )
             result["partitions"] = {rank: f"{graph}.part.{rank}" for rank in ranks}
         if isinstance(record.get("generated"), dict):
@@ -4543,6 +4754,8 @@ class _MeshBehavior:
                 report = self._read_quality(Path(source["static"]))
                 if report is not None:
                     result["source"]["quality"] = report
+        if isinstance(record.get("cut_regions"), dict):
+            result["cut_regions"] = record["cut_regions"]
         result["reused"] = True
         return result
 

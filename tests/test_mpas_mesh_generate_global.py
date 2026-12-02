@@ -220,9 +220,22 @@ REFINED = {
 }
 
 
+# A circle inside the region's core
+REFINED_CUT = {
+    **REFINED,
+    "name": "cut",
+    "plot": True,
+    "regional": {
+        "create_region": {
+            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 1500.0}
+        }
+    },
+}
+
+
 @pytest.mark.asyncio
 async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
-    """Make a mesh with a refinement region, check its zones and plot, and reuse it."""
+    """Make a mesh with a refinement region, check it, reuse it, and cut it."""
     mesh_data_dir = str(mesh_test_directory / "meshes")
     logs = mesh_test_directory / "work" / "logs"
     async with launch_mesh_agent("refined", with_mpi=True) as agent:
@@ -234,7 +247,10 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         assert result["plots"] == [str(mesh_dir / "refined.png")]
         with Image.open(result["plots"][0]) as image:
             assert image.size[0] == 1500 and image.size[1] > 1590
-        assert not Path(result["static"]).is_symlink()
+        # Shared, in the made directory
+        shared = Path(result["static"]).resolve()
+        assert shared.parent.parent == mesh_test_directory / "meshes" / "made"
+        assert shared.parent.name.startswith("refined.")
         generated = result["generated"]
         assert generated["division"] == 32 and generated["finest_spacing_km"] == 60.0
         assert generated["refinements"][0]["transition_km"] == pytest.approx(6000.0)
@@ -262,6 +278,22 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         assert again["reused"] is True and again["generated"] == generated
         assert again["quality"]["report_file"] == quality["report_file"]
         assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
+        # A cut inside the region's core, from the same refined mesh
+        cut = await agent.generate_mesh(REFINED_CUT, mesh_data_dir)
+        assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
+        assert Path(cut["source"]["static"]) == shared
+        assert cut["source"]["reused"] is True
+        region = cut["cut_regions"]["0"]
+        assert region["holds"] == "part" and 0 < region["in_cut"] < region["core_cells"]
+        assert "plot_error" not in cut, cut
+        with Dataset(cut["static"]) as mesh:
+            assert mesh.dimensions["nCells"].size < generated["cells"]
+            assert int(mesh["bdyMaskCell"][:].max()) > 0
+            config = yaml.safe_load(mesh.getncattr("mesh_config"))
+        assert config["chiltepin"]["refinement"]["regions"][0]["path"] == "0"
+        # Drawn on a flat map, in one image
+        assert cut["plots"] == [str(Path(cut["static"]).with_name("cut.png"))]
+        assert Path(cut["plots"][0]).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 # Inside the 60 km circle, a 30 km circle 100 cells across, whose transition
