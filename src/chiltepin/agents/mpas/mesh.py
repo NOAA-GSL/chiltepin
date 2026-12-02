@@ -3515,20 +3515,31 @@ class _MeshBehavior:
         await self.install_prompting()
         self._require_resources("Reading a prompt", "service")
         result = await self._prompt_result(prompt, model, margin, reasoning_effort)
-        if "refinements" in result["mesh_config"]:
+        if self._regions_may_meet(result["mesh_config"]):
             self._require_resources("Checking a prompt's refinements", "compute")
             try:
                 await self._check_overlaps(result["mesh_config"])
             except ValueError as e:
                 reason = self._named_regions(str(e), result.get("labels", {}))
-                result = await self._prompt_result(
-                    prompt,
-                    model,
-                    margin,
-                    reasoning_effort,
-                    correction=(result["answer"], reason),
-                )
-                if "refinements" in result["mesh_config"]:
+                try:
+                    result = await self._prompt_result(
+                        prompt,
+                        model,
+                        margin,
+                        reasoning_effort,
+                        correction=(result["answer"], reason),
+                    )
+                except RuntimeError as again:
+                    raise RuntimeError(
+                        f"{again}, when asked again because: {reason}"
+                    ) from None
+                # An answer that drops the refinements no longer says what the
+                # prompt asks for
+                if "refinements" not in result["mesh_config"]:
+                    raise ValueError(
+                        f"The prompt cannot be made into a mesh: {reason}"
+                    ) from None
+                if self._regions_may_meet(result["mesh_config"]):
                     try:
                         await self._check_overlaps(result["mesh_config"])
                     except ValueError as e:
@@ -3537,6 +3548,17 @@ class _MeshBehavior:
                             f"The prompt cannot be made into a mesh: {reason}"
                         ) from None
         return result["mesh_config"], result.get("fallback")
+
+    @staticmethod
+    def _regions_may_meet(mesh_config: Dict[str, Any]) -> bool:
+        """Whether a request has regions that could meet, or not fit each other.
+
+        One region alone has nothing to meet or fit in, so needs no check.
+        """
+        refinements = mesh_config.get("refinements", ())
+        return len(refinements) > 1 or any(
+            "refinements" in block for block in refinements
+        )
 
     async def _prompt_result(
         self,
@@ -4517,11 +4539,7 @@ class _MeshBehavior:
         if made:
             needed.append("mpi")
         self._require_resources("This mesh request", *needed)
-        if "refinements" in mesh_config and (
-            len(mesh_config["refinements"]) > 1
-            or any("refinements" in block for block in mesh_config["refinements"])
-        ):
-            # One region alone has nothing to meet or fit in, so needs no task
+        if self._regions_may_meet(mesh_config):
             await self._check_overlaps(mesh_config)
         request_mesh_data_dir = self._resolve_mesh_data_dir(mesh_data_dir)
         mesh_dir = request_mesh_data_dir / mesh_name

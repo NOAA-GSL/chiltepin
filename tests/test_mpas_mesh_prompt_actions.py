@@ -664,13 +664,26 @@ def test_prompting_paths(behavior):
 
 # Refinements that cannot be made together
 
+REGION = {
+    "resolution": "15km",
+    "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 3000},
+}
 REFINED = {
     "resolution": "60km",
     "name": "refined",
     "refinements": [
         {
-            "resolution": "15km",
-            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 3000},
+            **REGION,
+            "refinements": [
+                {
+                    "resolution": "3km",
+                    "circle": {
+                        "center_lat": 40.0,
+                        "center_lon": -100.0,
+                        "radius_km": 1000,
+                    },
+                }
+            ],
         }
     ],
 }
@@ -777,14 +790,54 @@ async def test_refinements_that_meet_again_are_refused(monkeypatch, behavior):
     )
 
 
-async def test_an_answer_again_without_refinements_is_not_checked(
-    monkeypatch, behavior
-):
+async def test_an_answer_again_without_refinements_is_refused(monkeypatch, behavior):
     mark_prompting_installed(behavior)
     reads(monkeypatch, behavior, refined_result("first"), {"mesh_config": CONFIG})
     checked = overlap_checks(monkeypatch, behavior, MEETING)
-    assert await behavior.mesh_config_from_prompt("Big", MODEL) == CONFIG
+    with pytest.raises(ValueError) as info:
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert str(info.value) == (
+        "The prompt cannot be made into a mesh: The transitions of the refinement "
+        "over Small and refinements[1] overlap"
+    )
     assert len(checked) == 1
+
+
+async def test_an_answer_again_with_one_region_is_not_checked(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    single = {"mesh_config": {**REFINED, "refinements": [REGION]}}
+    reads(monkeypatch, behavior, refined_result("first"), single)
+    checked = overlap_checks(monkeypatch, behavior, MEETING)
+    assert await behavior.mesh_config_from_prompt("Big", MODEL) == single["mesh_config"]
+    assert len(checked) == 1
+
+
+async def test_one_region_from_a_prompt_needs_no_check(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    define_resources(monkeypatch, "service")
+    single = {"mesh_config": {**REFINED, "refinements": [REGION]}}
+    reads(monkeypatch, behavior, single)
+    checked = overlap_checks(monkeypatch, behavior)
+    assert await behavior.mesh_config_from_prompt("Big", MODEL) == single["mesh_config"]
+    assert checked == []
+
+
+async def test_a_model_failing_when_asked_again_says_why_it_was(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    task = Mock(
+        side_effect=[
+            done_future(refined_result("first")),
+            done_future(error=RuntimeError("model refused")),
+        ]
+    )
+    monkeypatch.setattr(behavior, "_read_prompt", task)
+    overlap_checks(monkeypatch, behavior, MEETING)
+    with pytest.raises(RuntimeError) as info:
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert str(info.value) == (
+        "Reading the prompt failed: model refused, when asked again because: The "
+        "transitions of the refinement over Small and refinements[1] overlap"
+    )
 
 
 async def test_checking_refinements_from_a_prompt_needs_compute(monkeypatch, behavior):
@@ -802,7 +855,10 @@ async def test_invalid_refinements_from_a_prompt_are_named_by_place(
 ):
     mark_prompting_installed(behavior)
     result = refined_result("first")
-    result["mesh_config"]["refinements"][0]["resolution"] = "90km"
+    result["mesh_config"] = {
+        **REFINED,
+        "refinements": [{**REGION, "resolution": "90km"}],
+    }
     reads(monkeypatch, behavior, result)
     with pytest.raises(
         ValueError, match=r"^The refinement over Big is 90.35 km, which is not finer"

@@ -474,7 +474,8 @@ def system_prompt() -> str:
 # together, as when a place inside another was not put inside its refinement
 NESTING_FIX = (
     "with each refinement over places inside another refinement's places "
-    "inside that refinement, by setting its inside to that refinement's number"
+    "inside that refinement, by setting its inside to that refinement's number. "
+    "If none is, give the same answer, as the user asked for it"
 )
 
 
@@ -903,7 +904,7 @@ def refined_request(
     """
     import numpy as np
 
-    from chiltepin.agents.mpas import _refinement
+    from chiltepin.agents.mpas import _global_mesh, _refinement
     from chiltepin.agents.mpas._region_shapes import (
         MARGIN_DIRECTIONS,
         RegionTooLarge,
@@ -978,6 +979,13 @@ def refined_request(
 
     def snapped(km: float, text: str) -> float:
         """Return the resolution ``text`` is made at, which is ``km``."""
+        if not _global_mesh.division_valid(_global_mesh.division(km)):
+            finest = _global_mesh.nominal_spacing_km(_global_mesh.MAX_DIVISION)
+            coarsest = _global_mesh.nominal_spacing_km(_global_mesh.MIN_DIVISION)
+            raise ValueError(
+                f"A refined mesh cannot be made at {text}. Its resolutions can be "
+                f"from {finest:.2f} km to {coarsest:.0f} km"
+            )
         used = _refinement.snapped_km(km)[0]
         texts.setdefault(used, text)
         return used
@@ -1042,6 +1050,13 @@ def refined_request(
         """Return a region's points, with its children grown by their transitions."""
         parts = [places]
         for child in kids:
+            if resolution[child] >= parent_km:
+                raise ValueError(
+                    f"A refinement's resolution must be finer than the one around "
+                    f"it, and the one over {', '.join(entries[child].region_names)} "
+                    f"is {texts[resolution[child]]}, not finer than "
+                    f"{texts[parent_km]}"
+                )
             width = _refinement.transition_width_km(
                 resolution[child], parent_km, scale, profile
             )
@@ -1152,7 +1167,10 @@ def refined_request(
             # The core is fitted to the cut's edge grown by the layers
             ((cut_shape, block),) = regional_block["create_region"].items()
             edge = grown(cut_shape, block, CUT_BOUNDARY_ROWS * area)
-            return regional_block, fitted(edge, [shape], what, 0.0)[1]
+            # With the area's own points, so a cut past a hemisphere is held
+            # by a core around it, not one around the far side of the globe
+            core_points = np.concatenate((edge, points))
+            return regional_block, fitted(core_points, [shape], what, 0.0)[1]
 
         for area in choices:
             points = with_kids(places, tops, area)

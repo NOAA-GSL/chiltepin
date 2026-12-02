@@ -595,6 +595,31 @@ def nested(levels):
             "The limited area over Vast does not fit a polygon. The region reaches",
         ),
         (
+            "A global 20000 km mesh with 60 km over Big",
+            {
+                "resolution": "20000km",
+                "refinements": [{"resolution": "60km", "region_names": ["Big"]}],
+            },
+            "A refined mesh cannot be made at 20000km. Its resolutions can be from "
+            "0.91 km to 3840 km",
+        ),
+        (
+            "A global mesh with 0.001 km over Small",
+            {"refinements": [{"resolution": "0.001km", "region_names": ["Small"]}]},
+            "A refined mesh cannot be made at 0.001km",
+        ),
+        (
+            "A global mesh with 15 km over Small inside 3 km over Big",
+            {
+                "refinements": [
+                    {"resolution": "3km", "region_names": ["Big"]},
+                    {"resolution": "15km", "region_names": ["Small"], "inside": 0},
+                ]
+            },
+            "A refinement's resolution must be finer than the one around it, and the "
+            "one over Small is 15km, not finer than 3km",
+        ),
+        (
             "A global mesh with finer cells over Small",
             {"refinements": [{"region_names": ["Small"]}]},
             "The refinement over Small needs a resolution",
@@ -764,18 +789,18 @@ def test_resolutions_are_written_as_given_or_to_hundredths(looked_up, behavior):
         refinements=[
             {"resolution": "7km", "region_names": ["Big"]},
             {"region_names": ["Small"], "inside": 0},
-            {"resolution": "0.9km", "region_names": ["Hole"], "inside": 1},
+            {"resolution": "1.1km", "region_names": ["Hole"], "inside": 1},
         ],
     )
     (big,) = config["refinements"]
     (small,) = big["refinements"]
     (hole,) = small["refinements"]
-    # 7 km and 0.9 km are made at other spacings, and are written as given
-    assert made(7) != 7 and made(0.9) != 0.9
-    assert (big["resolution"], hole["resolution"]) == ("7km", "0.9km")
-    # Small's is 4 times 0.9 km's spacing, to 0.01 km, and the background's
+    # 7 km and 1.1 km are made at other spacings, and are written as given
+    assert made(7) != 7 and made(1.1) != 1.1
+    assert (big["resolution"], hole["resolution"]) == ("7km", "1.1km")
+    # Small's is 4 times 1.1 km's spacing, to 0.01 km, and the background's
     # 4 times 7 km's
-    assert small["resolution"] == km(4 * made(0.9)) == "3.6km"
+    assert small["resolution"] == km(4 * made(1.1)) == "4.4km"
     assert config["resolution"] == km(4 * made(7))
     assert re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?km", config["resolution"])
 
