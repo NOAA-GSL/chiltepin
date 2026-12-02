@@ -2,8 +2,9 @@
 """Ask an LLM what mesh a prompt describes.
 
 The model answers in the fields of ``MeshPromptResponse``: a resolution, a
-name, the places the mesh covers, and optionally a shape, a method, and the
-latitudes of a channel. instructor makes it answer with a tool call, and its
+name, the places the mesh covers, and optionally a shape, a method, the
+latitudes of a channel, and refinements, regions of finer cells, each with its
+places and the refinement it is inside, if any. instructor makes it answer with a tool call, and its
 validators normalize what a model writes in different ways, such as "15 km" or
 "limited area". A value they cannot normalize is sent back to the model with
 the reason, for it to try again.
@@ -74,6 +75,21 @@ FILTER_ATTEMPTS = 4
 # Times instructor sends an invalid answer back to the model
 VALIDATION_RETRIES = 3
 
+
+# A resolution a prompt leaves out is the first of these times its coarsest
+# child's that its region is wide enough for, and the background's the first
+# times its coarsest region's: the ratio of MPAS's own variable-resolution
+# meshes, such as 60-15 km, or for a small region, 3
+REFINEMENT_RATIOS = (4.0, 3.0)
+
+# The resolution of a mesh without refinements whose prompt gives none
+DEFAULT_RESOLUTION = "60km"
+
+TRANSITION_PROFILES = {
+    "linear": ("linear", "straight", "constant"),
+    "smoothstep": ("smoothstep", "smooth step", "smooth", "s curve", "sigmoid"),
+}
+
 _RESOLUTION_RE = re.compile(
     r"\s*([0-9]+(?:\.[0-9]+)?)\s*(?:km|kms|kilometers?|kilometres?)?\s*",
     re.IGNORECASE,
@@ -128,6 +144,22 @@ def normalize_resolution(value: Any) -> str:
     return f"{digits}km"
 
 
+def normalize_optional_resolution(value: Any) -> Optional[str]:
+    """Return a resolution as ``normalize_resolution()`` does, or None for none."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, str) and value.strip().casefold() in ("null", "none"):
+        return None
+    return normalize_resolution(value)
+
+
+def normalize_profile(value: Any) -> Optional[str]:
+    """Return the transition profile a name stands for, such as "smooth"."""
+    if value is None or str(value).strip().casefold() in ("", "null", "none"):
+        return None
+    return _lookup(str(value), TRANSITION_PROFILES, "transition profile")
+
+
 def normalize_name(value: Any) -> str:
     """Return a mesh name made safe for a file name, such as "japan_15km".
 
@@ -177,10 +209,94 @@ def _names(values: Any) -> List[str]:
     return names
 
 
+class RefinementAnswer(BaseModel):
+    """A region of finer cells a prompt asks for."""
+
+    resolution: Optional[str] = Field(
+        default=None, description="Its resolution in km, such as '3km', or null"
+    )
+    region_names: List[str] = Field(
+        default_factory=list, description="Names of the places it covers"
+    )
+    exclude_names: List[str] = Field(
+        default_factory=list, description="Names of places to leave out of it"
+    )
+    shape: Optional[str] = Field(
+        default=None,
+        description="'circle', 'ellipse', 'polygon' or 'rectangle' if the user "
+        "names a shape for it, 'channel' for a band of latitude, or null",
+    )
+    inside: Optional[int] = Field(
+        default=None,
+        description="The number of the refinement it is inside, counting from 0 "
+        "in this list, or null if it is inside no other refinement",
+    )
+
+    @field_validator("resolution", mode="before")
+    @classmethod
+    def check_resolution(cls, value: Any) -> Optional[str]:
+        return normalize_optional_resolution(value)
+
+    @field_validator("region_names", "exclude_names", mode="before")
+    @classmethod
+    def check_names(cls, value: Any) -> List[str]:
+        return _names(value)
+
+    @field_validator("shape", mode="before")
+    @classmethod
+    def check_shape(cls, value: Any) -> Optional[str]:
+        return normalize_shape(value)
+
+    @field_validator("inside", mode="before")
+    @classmethod
+    def check_inside(cls, value: Any) -> Optional[int]:
+        # Small models write null as a word, or a number as text
+        if value is None or (
+            isinstance(value, str) and value.strip().casefold() in ("", "null", "none")
+        ):
+            return None
+        if isinstance(value, bool):
+            raise ValueError(f"inside must be a refinement's number, got {value!r}")
+        try:
+            number = int(str(value).strip())
+        except ValueError:
+            raise ValueError(
+                f"inside must be a refinement's number, got {value!r}"
+            ) from None
+        if number < 0:
+            raise ValueError(f"inside must be 0 or more, got {number}")
+        return number
+
+
 class MeshPromptResponse(BaseModel):
     """The mesh a prompt describes."""
 
-    resolution: str = Field(description="Mesh resolution in km, such as '15km'")
+    resolution: Optional[str] = Field(
+        default=None,
+        description="Mesh resolution in km, such as '15km', or null if the user "
+        "gives none",
+    )
+    background_resolution: Optional[str] = Field(
+        default=None,
+        description="For a limited area mesh with refinements only: the "
+        "resolution of the global mesh it is cut from, if the user gives one, "
+        "or null",
+    )
+    refinements: List[RefinementAnswer] = Field(
+        default_factory=list,
+        description="Regions of finer cells, if the user asks for any. Otherwise "
+        "empty.",
+    )
+    transition_profile: Optional[str] = Field(
+        default=None,
+        description="'linear' or 'smoothstep' if the user names how refinements' "
+        "cells change size, or null",
+    )
+    transition_scale: Optional[float] = Field(
+        default=None,
+        description="How many times wider than usual refinements' transitions "
+        "are, if the user asks, or null",
+    )
     name: str = Field(description="Short mesh name, such as 'japan_15km'")
     method: Optional[str] = Field(
         default=None,
@@ -209,10 +325,22 @@ class MeshPromptResponse(BaseModel):
         default=None, description="Southern latitude of a channel, in degrees"
     )
 
-    @field_validator("resolution", mode="before")
+    @field_validator("resolution", "background_resolution", mode="before")
     @classmethod
-    def check_resolution(cls, value: Any) -> str:
-        return normalize_resolution(value)
+    def check_resolution(cls, value: Any) -> Optional[str]:
+        return normalize_optional_resolution(value)
+
+    @field_validator("transition_profile", mode="before")
+    @classmethod
+    def check_profile(cls, value: Any) -> Optional[str]:
+        return normalize_profile(value)
+
+    @field_validator("transition_scale")
+    @classmethod
+    def check_scale(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not (math.isfinite(value) and value > 0):
+            raise ValueError(f"transition_scale must be greater than 0, got {value}")
+        return value
 
     @field_validator("name", mode="before")
     @classmethod
@@ -240,6 +368,21 @@ class MeshPromptResponse(BaseModel):
         if value is not None and not -90 <= value <= 90:
             raise ValueError(f"A latitude must be from -90 to 90, got {value}")
         return value
+
+    @model_validator(mode="after")
+    def check_refinements(self) -> "MeshPromptResponse":
+        for number, refinement in enumerate(self.refinements):
+            # A band has no places, and is refused with the reason
+            if not refinement.region_names and refinement.shape != "channel":
+                raise ValueError(
+                    f"refinement {number} needs the names of the places it covers"
+                )
+            if refinement.inside is not None and refinement.inside >= number:
+                raise ValueError(
+                    f"refinement {number} is inside refinement {refinement.inside}, "
+                    "which must come before it in the list"
+                )
+        return self
 
     @model_validator(mode="after")
     def check_channel(self) -> "MeshPromptResponse":
@@ -270,9 +413,10 @@ def system_prompt() -> str:
         "You turn a request for an MPAS weather model mesh into the fields of the "
         "MeshPromptResponse tool. Answer only by calling that tool.\n"
         "A global or regional mesh of any shape can have any resolution the user "
-        "asks for.\n"
-        "- resolution: the resolution the user asks for, such as '15km'. If they "
-        "give none, use '60km'.\n"
+        "asks for, and regions of finer cells, called refinements.\n"
+        "- resolution: the resolution the user asks for, such as '15km', of the "
+        "whole mesh, or for a mesh with refinements, of the mesh outside them: "
+        "the global background, or the limited area. If they give none, null.\n"
         "- name: a short name for the mesh, made of letters, digits and "
         "underscores, such as 'japan_15km'. Use the name the user gives, if any.\n"
         "- region_names: the places the mesh covers, as English names of "
@@ -303,6 +447,26 @@ def system_prompt() -> str:
         "not places.\n"
         "- upper_lat and lower_lat: for a channel only, its northern and "
         "southern latitudes in degrees. The tropics are 23.43676 to -23.43676.\n"
+        "- refinements: only if the user asks for finer cells over some places, "
+        "such as '3 km over Colorado inside 15 km over the US in a 60 km "
+        "globe'. Otherwise empty. One entry for each region of finer cells, in "
+        "the order outer regions first, each with its resolution (null if the "
+        "user gives none), its region_names (and exclude_names) as above, its "
+        "shape only if the user names one, or 'channel' with no region_names "
+        "for a band of latitude such as the tropics, and inside: the number of "
+        "the refinement it is inside, counting from 0, or null. For the example: "
+        "[{resolution: '15km', region_names: ['Contiguous United States'], "
+        "inside: null}, {resolution: '3km', region_names: ['Colorado'], inside: "
+        "0}], with resolution '60km' and empty region_names, since the mesh is "
+        "global. For a limited area mesh with refinements, region_names and "
+        "resolution are of the limited area itself, and the refinements are "
+        "inside it.\n"
+        "- background_resolution: for a limited area mesh with refinements only, "
+        "the resolution of the global mesh it is cut from, if the user gives "
+        "one. Otherwise null.\n"
+        "- transition_profile and transition_scale: only if the user says how "
+        "the cells change size around refinements: 'linear' or 'smoothstep', "
+        "and how many times wider than usual the change is. Otherwise null.\n"
     )
 
 
@@ -420,6 +584,15 @@ FALLBACKS = (
 
 # The shapes that make a shape the prompt names. A rectangle is a polygon.
 MADE_AS = {"polygon": ("polygon", "rectangle")}
+
+
+# A limited area with refinements is a refinement too, whose core reaches this
+# many of its cells past the cut, since create_region adds its boundary layers,
+# 8 rows of cells, outside the cut's edge, so they have the area's resolution
+CUT_BOUNDARY_ROWS = 9
+# The shapes a refinement, or a limited area holding refinements, is tried as,
+# in order, when the prompt names none: the polygon wastes the least space
+DEFAULT_REFINEMENT_SHAPES = ("polygon", "ellipse", "circle")
 
 
 # Letters with no decomposition into a plain letter and an accent
@@ -606,8 +779,25 @@ def mesh_request(
         regional_config,
     )
 
+    if answer.refinements:
+        return (
+            refined_request(
+                answer,
+                lambda names, exclude: lookup_region(
+                    names,
+                    data_dir,
+                    exclude_names=exclude,
+                    nominatim_contact=nominatim_contact,
+                    cache_dir=cache_dir,
+                ),
+                buffer_km,
+                prompt,
+            ),
+            None,
+        )
     choices = method_choices(answer, prompt)
-    config: Dict[str, Any] = {"resolution": answer.resolution, "name": answer.name}
+    resolution = answer.resolution or DEFAULT_RESOLUTION
+    config: Dict[str, Any] = {"resolution": resolution, "name": answer.name}
     ((method, shape), *_) = choices
     if method is None:
         return config, None
@@ -622,7 +812,7 @@ def mesh_request(
         nominatim_contact=nominatim_contact,
         cache_dir=cache_dir,
     )
-    resolution_km = float(answer.resolution[:-2])
+    resolution_km = float(resolution[:-2])
     # The first choice the region fits. A region too small for its cells as
     # one shape can be large enough as another, so every choice is tried.
     errors = []
@@ -643,6 +833,316 @@ def mesh_request(
             }
         return config, fallback
     raise _no_fit(errors, choices)
+
+
+def _km(resolution: str) -> float:
+    return float(resolution[:-2])
+
+
+def refined_request(
+    answer: MeshPromptResponse, lookup, buffer_km: float, prompt: Optional[str]
+) -> Dict[str, Any]:
+    """Return the request of a prompt with refinements.
+
+    ``lookup(names, exclude_names)`` returns a region's outline. A refinement
+    is fitted to its places and to each of its children grown by the child's
+    transition, so every child, with its transition, is inside its parent's
+    core. Its shape is the one the prompt names, or the first of
+    ``DEFAULT_REFINEMENT_SHAPES`` it fits, and a shape on a global mesh is its
+    top-level refinements'. A resolution the prompt leaves out is the first of
+    ``REFINEMENT_RATIOS`` times its coarsest child's that is finer than the
+    resolution it is in, if given, and that its region is
+    ``_refinement.MIN_CELLS_ACROSS`` cells across at. The background's is the
+    first ratio times its coarsest region's. A limited area is a refinement
+    at its resolution holding the others, cut with ``create_region``, whose
+    core reaches ``CUT_BOUNDARY_ROWS`` of its cells past the cut.
+
+    Raises
+    ------
+    ValueError
+        If the mesh cannot be made as asked: refinements with project_hexes,
+        or in a latitude band, a method on a global mesh, nesting too deep, a
+        refinement without a resolution that cannot be inferred, or places
+        that fit no shape.
+    """
+    import numpy as np
+
+    from chiltepin.agents.mpas import _refinement
+    from chiltepin.agents.mpas._region_shapes import (
+        MARGIN_DIRECTIONS,
+        RegionTooLarge,
+        _points,
+        _with_margin,
+        margin_km,
+        refinement_shape,
+        regional_config,
+    )
+
+    entries = answer.refinements
+    places = [*answer.region_names, *answer.exclude_names] + [
+        name for e in entries for name in (*e.region_names, *e.exclude_names)
+    ]
+    named = None if prompt is None else shapes_named(prompt, places)
+    regional = not answer.is_global
+    if answer.exclude_names and answer.is_global:
+        raise ValueError(
+            f"A global mesh goes around the whole globe, so it cannot leave out "
+            f"{', '.join(answer.exclude_names)}. Name the places a refinement "
+            "covers instead."
+        )
+    if answer.shape == "channel" or any(e.shape == "channel" for e in entries):
+        raise ValueError(
+            "Refinements cannot be latitude bands yet, and a limited area with "
+            "refinements cannot be one. Name the places a refinement covers instead."
+        )
+    method = answer.method
+    if prompt is not None and method not in methods_named(prompt, places):
+        method = None
+    if method == "project_hexes":
+        raise ValueError(
+            "project_hexes makes only uniform meshes, so a mesh with refinements "
+            "is cut from a refined global mesh with create_region. Ask for a "
+            "limited area mesh instead."
+        )
+    if not regional and method:
+        raise ValueError(
+            "A method is for a regional mesh, so name the places it covers"
+        )
+    profile = answer.transition_profile or "linear"
+    scale = 1.0 if answer.transition_scale is None else answer.transition_scale
+    children: Dict[Optional[int], List[int]] = {None: []}
+    for number, entry in enumerate(entries):
+        children[number] = []
+    for number, entry in enumerate(entries):
+        children[entry.inside].append(number)
+    asked = {number: entry.shape for number, entry in enumerate(entries)}
+    if not regional and answer.shape is not None:
+        # A shape on a global mesh is its refinements', as for "a global mesh
+        # with a 3 km circle over Colorado", where a model can misplace it
+        for number in children[None]:
+            asked[number] = asked[number] or answer.shape
+
+    # A limited area is a level of its own, around the others
+    deepest = _refinement.MAX_DEPTH - (1 if regional else 0)
+    for number, entry in enumerate(entries):
+        depth, inside = 1, entry.inside
+        while inside is not None:
+            depth, inside = depth + 1, entries[inside].inside
+        if depth > deepest:
+            where = " in a limited area, which is a level itself" if regional else ""
+            raise ValueError(
+                f"Refinements can be nested at most {deepest} levels deep{where}, "
+                f"and the one over {', '.join(entry.region_names)} is {depth}"
+            )
+
+    def snapped(km: float) -> float:
+        return _refinement.snapped_km(km)[0]
+
+    explicit = {
+        number: snapped(_km(entry.resolution))
+        for number, entry in enumerate(entries)
+        if entry.resolution is not None
+    }
+    given_area = None
+    given = answer.background_resolution
+    if regional and answer.resolution:
+        given_area = snapped(_km(answer.resolution))
+    elif not regional:
+        # A global mesh's resolution is its background's
+        given = answer.resolution or given
+    given_background = snapped(_km(given)) if given else None
+    # What a region at the top must be finer than, if the prompt gives it
+    top_bound = given_area if regional and given_area else given_background
+
+    def bound_of(number: int) -> Optional[float]:
+        """Return the resolution a refinement's must be finer than, if given."""
+        inside = entries[number].inside
+        while inside is not None:
+            if inside in explicit:
+                return explicit[inside]
+            inside = entries[inside].inside
+        return top_bound
+
+    def options(coarsest: float, bound: Optional[float]) -> List[float]:
+        """Return the resolutions a region left without one may have."""
+        found = [snapped(ratio * coarsest) for ratio in REFINEMENT_RATIOS]
+        return [
+            km
+            for km in dict.fromkeys(found)
+            if km > coarsest and (bound is None or km < bound)
+        ]
+
+    def needs(what: str, coarsest: float, bound: Optional[float], why: str):
+        """Return the error for a region whose resolution cannot be inferred."""
+        within = f" and finer than {bound:.4g} km" if bound is not None else ""
+        return ValueError(
+            f"{what} needs a resolution the prompt gives: {why}. It must be "
+            f"coarser than its refinements' {coarsest:.4g} km{within}."
+        )
+
+    def grown(shape: str, block: Dict[str, Any], width: float):
+        """Return points around a shape's boundary, ``width`` and more past it."""
+        spacing = max(1.0, min(50.0, width / 4))
+        edge = np.array(_refinement.boundary_points(shape, block, spacing))
+        return _with_margin(edge, width / math.cos(math.pi / MARGIN_DIRECTIONS))
+
+    resolution: Dict[int, float] = {}
+    blocks: Dict[int, Dict[str, Any]] = {}
+
+    def with_kids(places, kids, parent_km: float):
+        """Return a region's points, with its children grown by their transitions."""
+        parts = [places]
+        for child in kids:
+            width = _refinement.transition_width_km(
+                resolution[child], parent_km, scale, profile
+            )
+            ((shape, block),) = blocks[child].items()
+            parts.append(grown(shape, block, width))
+        return np.concatenate(parts)
+
+    def shapes_of(asked: Optional[str]) -> List[str]:
+        """Return a shape the prompt names, or the shapes to try in order."""
+        if asked is not None and (named is None or asked in named):
+            return [asked]
+        return list(DEFAULT_REFINEMENT_SHAPES)
+
+    def fitted(points, shapes: Sequence[str], what: str, margin=None):
+        """Return the first shape a region fits, or say why it fits none.
+
+        The margin is ``margin_km()``'s, unless given.
+        """
+        reasons = []
+        for shape in shapes:
+            try:
+                if margin is None:
+                    margin = margin_km(points, buffer_km)
+                return shape, refinement_shape(points, shape, margin)
+            except RegionTooLarge as e:
+                reasons.append(f"As a {shape}: {e}" if len(shapes) > 1 else str(e))
+        if len(shapes) == 1:
+            raise ValueError(f"{what} does not fit a {shapes[0]}. {reasons[0]}")
+        raise ValueError(f"{what} fits no shape. {' '.join(reasons)}")
+
+    def wide_enough(block: Dict[str, Any], km: float) -> bool:
+        ((shape, value),) = block.items()
+        return (
+            _refinement.minimum_width_km(shape, value)
+            >= _refinement.MIN_CELLS_ACROSS * km
+        )
+
+    # Finest first, since a region's resolution and shape follow from its
+    # children's. A resolution left out is the first of its options the
+    # region is wide enough for.
+    for number in reversed(range(len(entries))):
+        entry = entries[number]
+        what = f"The refinement over {', '.join(entry.region_names)}"
+        kids = children[number]
+        if number in explicit:
+            choices = [explicit[number]]
+        elif kids:
+            coarsest = max(resolution[child] for child in kids)
+            bound = bound_of(number)
+            choices = options(coarsest, bound)
+            if not choices:
+                raise needs(what, coarsest, bound, "none can be inferred")
+        else:
+            raise ValueError(f"{what} needs a resolution, such as '3 km over ...'")
+        places = _points(lookup(entry.region_names, entry.exclude_names))
+        for km in choices:
+            points = with_kids(places, kids, km)
+            _, block = fitted(points, shapes_of(asked[number]), what)
+            if number in explicit or wide_enough(block, km):
+                break
+        else:
+            raise needs(
+                what,
+                coarsest,
+                bound,
+                f"at {km:.4g} km it is under {_refinement.MIN_CELLS_ACROSS} cells across",
+            )
+        resolution[number], blocks[number] = km, block
+
+    def written(km: float) -> str:
+        return normalize_resolution(km)
+
+    def tree(number: int) -> Dict[str, Any]:
+        node = {"resolution": written(resolution[number]), **blocks[number]}
+        if children[number]:
+            node["refinements"] = [tree(child) for child in children[number]]
+        return node
+
+    tops = children[None]
+    coarsest_top = max(resolution[number] for number in tops)
+    refinements = [tree(number) for number in tops]
+    if not regional:
+        background = given_background or snapped(REFINEMENT_RATIOS[0] * coarsest_top)
+        config: Dict[str, Any] = {
+            "resolution": written(background),
+            "name": answer.name,
+        }
+    else:
+        what = f"The limited area over {', '.join(answer.region_names)}"
+        if given_area is not None:
+            choices = [given_area]
+        else:
+            choices = options(coarsest_top, given_background)
+            if not choices:
+                raise needs(
+                    what, coarsest_top, given_background, "none can be inferred"
+                )
+        places = _points(lookup(answer.region_names, answer.exclude_names))
+
+        def cut_of(points, shape: str, area: float):
+            """Return the cut of a shape, and the core holding its boundary layers."""
+            try:
+                regional_block = regional_config(
+                    points, "create_region", shape, area, margin_km(points, buffer_km)
+                )
+            except RegionTooLarge as e:
+                raise ValueError(f"{what} does not fit a {shape}. {e}") from None
+            # The core is fitted to the cut's edge grown by the layers
+            ((cut_shape, block),) = regional_block["create_region"].items()
+            edge = grown(cut_shape, block, CUT_BOUNDARY_ROWS * area)
+            return regional_block, fitted(edge, [shape], what, 0.0)[1]
+
+        for area in choices:
+            points = with_kids(places, tops, area)
+            shapes = shapes_of(answer.shape)
+            reasons = []
+            for shape in shapes:
+                try:
+                    regional_block, core = cut_of(points, shape, area)
+                    break
+                except ValueError as e:
+                    reasons.append(str(e))
+            else:
+                if len(shapes) == 1:
+                    raise ValueError(reasons[0])
+                raise ValueError(" ".join(reasons))
+            if given_area is not None or wide_enough(core, area):
+                break
+        else:
+            raise needs(
+                what,
+                coarsest_top,
+                given_background,
+                f"at {area:.4g} km it is under {_refinement.MIN_CELLS_ACROSS} cells across",
+            )
+        background = given_background or snapped(REFINEMENT_RATIOS[0] * area)
+        config = {
+            "resolution": written(background),
+            "name": answer.name,
+            "regional": regional_block,
+        }
+        refinements = [
+            {"resolution": written(area), **core, "refinements": refinements}
+        ]
+    config["refinements"] = refinements
+    if answer.transition_profile is not None:
+        config["transition_profile"] = answer.transition_profile
+    if answer.transition_scale is not None:
+        config["transition_scale"] = answer.transition_scale
+    return config
 
 
 def _no_fit(errors, choices):
