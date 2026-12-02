@@ -102,10 +102,12 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
         assert conus["resolution"] == "3km"
         assert_covers_the_contiguous_states(conus)
 
-        # Nested refinements, only read, since the mesh is large to make
+        # Nested refinements, only read, since the mesh is large to make. The
+        # prompt does not say Colorado is inside, so a model may answer with
+        # the two side by side, and is then asked again.
         refined = await agent.mesh_config_from_prompt(
             "A global mesh with 15 km over the contiguous United States, and 3 km "
-            "over Colorado inside it",
+            "over Colorado",
             MODEL,
             **options,
         )

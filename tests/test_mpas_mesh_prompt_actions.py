@@ -284,6 +284,16 @@ async def test_concurrent_prompting_installs_run_once(monkeypatch, behavior):
 # Reading a prompt on service
 
 
+class Answer(str):
+    """A model's answer, as the stand-in for the model gives it."""
+
+    refinements = ()
+
+    def model_dump(self, mode):
+        assert mode == "json"
+        return {"name": str(self)}
+
+
 @pytest.fixture
 def stand_ins(monkeypatch):
     """Replace the model and the request builder, recording their arguments.
@@ -293,9 +303,10 @@ def stand_ins(monkeypatch):
     """
     calls = {"ask": [], "failures": [], "fallback": None}
 
-    def ask(prompt, model, reasoning_effort=None, correction=None):
+    def ask(prompt, model, reasoning_effort=None, correction=None, **kwargs):
         calls["ask"].append((prompt, model, reasoning_effort, correction))
-        return f"answer {len(calls['ask'])}"
+        calls["fix"] = kwargs.get("fix")
+        return Answer(f"answer {len(calls['ask'])}")
 
     def mesh_request(answer, data_dir, buffer_km, **kwargs):
         calls["mesh_request"] = (answer, data_dir, buffer_km, kwargs)
@@ -311,7 +322,7 @@ def stand_ins(monkeypatch):
 def test_read_prompt(tmp_path, stand_ins):
     behavior = _MeshBehavior(str(tmp_path), nominatim_contact="me@example.org")
     result = _MeshBehavior._read_prompt.func(behavior, "Texas", MODEL, 75.0, "low")
-    assert result == {"mesh_config": CONFIG}
+    assert result == {"mesh_config": CONFIG, "answer": {"name": "answer 1"}}
     assert stand_ins["ask"] == [("Texas", MODEL, "low", None)]
     assert stand_ins["mesh_request"] == (
         "answer 1",
@@ -328,7 +339,7 @@ def test_read_prompt(tmp_path, stand_ins):
 def test_read_prompt_asks_again_when_places_are_not_found(behavior, stand_ins):
     stand_ins["failures"] = [RegionNotFound("No place is named 'Florida'")]
     result = _MeshBehavior._read_prompt.func(behavior, "Florida", MODEL, 50.0, "none")
-    assert result == {"mesh_config": CONFIG}
+    assert result == {"mesh_config": CONFIG, "answer": {"name": "answer 2"}}
     # The model is told its answer and why it could not be used
     first, second = stand_ins["ask"]
     assert first[3] is None
@@ -341,7 +352,11 @@ def test_read_prompt_returns_the_fallback_it_took(behavior, stand_ins):
     fallback = {"from": "project_hexes rectangle", "to": "create_region polygon"}
     stand_ins["fallback"] = {**fallback, "reason": "It reaches the pole."}
     result = _MeshBehavior._read_prompt.func(behavior, "Arctic", MODEL, 50.0)
-    assert result == {"mesh_config": CONFIG, "fallback": stand_ins["fallback"]}
+    assert result == {
+        "mesh_config": CONFIG,
+        "answer": {"name": "answer 1"},
+        "fallback": stand_ins["fallback"],
+    }
 
 
 def test_read_prompt_asks_again_only_once(behavior, stand_ins):
@@ -645,3 +660,151 @@ def test_prompting_paths(behavior):
     assert behavior._boundaries_dir == behavior.work_dir / "geo" / "natural_earth"
     assert behavior._nominatim_cache_dir == behavior.work_dir / "geo" / "nominatim"
     assert mesh_module._MAX_PROMPT_CHARS == 10_000
+
+
+# Refinements that cannot be made together
+
+REFINED = {
+    "resolution": "60km",
+    "name": "refined",
+    "refinements": [
+        {
+            "resolution": "15km",
+            "circle": {"center_lat": 40.0, "center_lon": -100.0, "radius_km": 3000},
+        }
+    ],
+}
+LABELS = {
+    "refinements[0]": "the refinement over Big",
+    "refinements[0].refinements[0]": "the refinement over Small",
+}
+MEETING = "The transitions of refinements[0].refinements[0] and refinements[1] overlap"
+
+
+def test_read_prompt_tells_the_model_why_refinements_cannot_be_made(
+    behavior, stand_ins
+):
+    earlier = {"name": "two", "refinements": [{"region_names": ["Big"]}]}
+    result = _MeshBehavior._read_prompt.func(
+        behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
+    )
+    assert result == {"mesh_config": CONFIG, "answer": {"name": "answer 1"}}
+    ((_, _, _, (answer, reason)),) = stand_ins["ask"]
+    assert answer == _mesh_prompt.MeshPromptResponse(**earlier)
+    assert reason == "They overlap"
+    assert stand_ins["fix"] == _mesh_prompt.NESTING_FIX
+
+
+def test_read_prompt_names_the_refinements_of_its_answer(
+    monkeypatch, behavior, stand_ins
+):
+    class Refined(Answer):
+        refinements = ("one",)
+
+    monkeypatch.setattr(_mesh_prompt, "ask", lambda *args, **kwargs: Refined("a"))
+    monkeypatch.setattr(_mesh_prompt, "refinement_labels", lambda answer: LABELS)
+    result = _MeshBehavior._read_prompt.func(behavior, "Big", MODEL, 50.0)
+    assert result["labels"] == LABELS
+
+
+def reads(monkeypatch, behavior, *results):
+    """Replace the prompt task with one returning each result in turn."""
+    task = Mock(side_effect=[done_future(result) for result in results])
+    monkeypatch.setattr(behavior, "_read_prompt", task)
+    return task
+
+
+def overlap_checks(monkeypatch, behavior, *errors):
+    """Replace the overlap check with one raising each error in turn, or None."""
+    checked = []
+
+    async def check(mesh_config):
+        checked.append(mesh_config)
+        error = errors[len(checked) - 1]
+        if error is not None:
+            raise ValueError(error)
+
+    monkeypatch.setattr(behavior, "_check_overlaps", check)
+    return checked
+
+
+def refined_result(name):
+    return {
+        "mesh_config": {**REFINED, "name": name},
+        "answer": {"name": name},
+        "labels": LABELS,
+    }
+
+
+async def test_refinements_from_a_prompt_are_checked_on_compute(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    task = reads(monkeypatch, behavior, refined_result("first"))
+    checked = overlap_checks(monkeypatch, behavior, None)
+    config = await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert config == {**REFINED, "name": "first"}
+    assert checked == [config]
+    task.assert_called_once()
+
+
+async def test_the_model_is_asked_again_when_refinements_meet(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    task = reads(
+        monkeypatch, behavior, refined_result("first"), refined_result("second")
+    )
+    checked = overlap_checks(monkeypatch, behavior, MEETING, None)
+    config = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
+    assert config["name"] == "second" and len(checked) == 2
+    first, second = task.call_args_list
+    assert first.kwargs == {"executor": ["service"]}
+    assert second.args == ("Big", MODEL, 75.0, None)
+    assert second.kwargs == {
+        "executor": ["service"],
+        "correction": (
+            {"name": "first"},
+            "The transitions of the refinement over Small and refinements[1] overlap",
+        ),
+    }
+
+
+async def test_refinements_that_meet_again_are_refused(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"), refined_result("second"))
+    overlap_checks(monkeypatch, behavior, MEETING, "refinements[0] meets it")
+    with pytest.raises(ValueError) as info:
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert str(info.value) == (
+        "The prompt cannot be made into a mesh: The refinement over Big meets it"
+    )
+
+
+async def test_an_answer_again_without_refinements_is_not_checked(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"), {"mesh_config": CONFIG})
+    checked = overlap_checks(monkeypatch, behavior, MEETING)
+    assert await behavior.mesh_config_from_prompt("Big", MODEL) == CONFIG
+    assert len(checked) == 1
+
+
+async def test_checking_refinements_from_a_prompt_needs_compute(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    define_resources(monkeypatch, "service")
+    reads(monkeypatch, behavior, refined_result("first"))
+    checked = overlap_checks(monkeypatch, behavior, None)
+    with pytest.raises(RuntimeError, match="'compute'"):
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert checked == []
+
+
+async def test_invalid_refinements_from_a_prompt_are_named_by_place(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    result = refined_result("first")
+    result["mesh_config"]["refinements"][0]["resolution"] = "90km"
+    reads(monkeypatch, behavior, result)
+    with pytest.raises(
+        ValueError, match=r"^The refinement over Big is 90.35 km, which is not finer"
+    ):
+        await behavior.mesh_config_from_prompt("Big", MODEL)

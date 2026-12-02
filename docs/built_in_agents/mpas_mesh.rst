@@ -1236,12 +1236,16 @@ global mesh that leaves out places, or names a method; a refinement with
 neither a resolution nor refinements inside it; places that fit no shape; or
 refinements nested more than 5 levels, or 4 in a limited area, which is a
 level itself. A refinement too narrow for 100 of the cells the prompt gives
-it is refused by the check of every request, which
-``mesh_config_from_prompt`` runs too. Refinements whose transitions meet,
-such as "3 km over Texas and 3 km over Oklahoma", or a place the model did
-not put inside the one holding it, are refused only when ``generate_mesh``
-makes the mesh, since that check runs on ``compute``. Both name the regions
-as ``refinements[0].refinements[1]``.
+it is refused by the check of every request.
+
+The regions of a prompt's request must also be apart by their transitions,
+or inside the region holding them. This is checked on the ``compute``
+resource, which reading a prompt with refinements then needs. If they are
+not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
+model did not put inside the one holding it, the model is told why and asked
+once more, since it can fix the second. If its answer still cannot be made,
+the prompt is refused with the reason. Messages name a prompt's regions by
+their places, as "the refinement over Colorado".
 
 Credentials
 ~~~~~~~~~~~

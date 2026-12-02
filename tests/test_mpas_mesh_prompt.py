@@ -320,15 +320,18 @@ def test_reasoning_effort_is_passed_only_when_given(model):
 
 def test_correction_tells_the_model_why(model):
     answer = {"resolution": "15km", "name": "florida", "region_names": ["Florida"]}
-    model.answers = [answer]
+    model.answers = [answer, answer]
     earlier = response(name="florida", region_names=["Florida"])
     prompt.ask("Florida", "m", correction=(earlier, "Florida is ambiguous"))
     messages = model.calls[0]["messages"]
     assert messages[2] == {"role": "assistant", "content": earlier.model_dump_json()}
     assert messages[3]["role"] == "user"
-    assert (
-        "That answer could not be used: Florida is ambiguous" in messages[3]["content"]
+    assert messages[3]["content"] == (
+        "That answer could not be used: Florida is ambiguous. Answer again with "
+        "place names that fix this."
     )
+    prompt.ask("Florida", "m", correction=(earlier, "It overlaps"), fix="nested")
+    assert model.calls[1]["messages"][3]["content"].endswith("Answer again nested.")
 
 
 def test_invalid_answer_is_sent_back(model):

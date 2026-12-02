@@ -470,6 +470,41 @@ def system_prompt() -> str:
     )
 
 
+# How the model is asked to answer again when refinements cannot be made
+# together, as when a place inside another was not put inside its refinement
+NESTING_FIX = (
+    "with each refinement over places inside another refinement's places "
+    "inside that refinement, by setting its inside to that refinement's number"
+)
+
+
+def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
+    """Return the refinements of an answer's request, by how checks name them.
+
+    Checks name a request's regions as ``refinements[0].refinements[1]``, and
+    these say which places each covers, as ``refined_request()`` orders them.
+    """
+    entries = answer.refinements
+    labels: Dict[str, str] = {}
+
+    def add(prefix: str, inside: Optional[int]) -> None:
+        held = [n for n, entry in enumerate(entries) if entry.inside == inside]
+        for place, number in enumerate(held):
+            label = f"{prefix}refinements[{place}]"
+            names = ", ".join(entries[number].region_names)
+            labels[label] = f"the refinement over {names}"
+            add(f"{label}.", number)
+
+    if entries and not answer.is_global:
+        labels["refinements[0]"] = (
+            f"the limited area over {', '.join(answer.region_names)}"
+        )
+        add("refinements[0].", None)
+    elif entries:
+        add("", None)
+    return labels
+
+
 def _secrets() -> List[str]:
     """Return the values of environment variables that look like credentials."""
     pattern = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
@@ -493,6 +528,7 @@ def ask(
     timeout: float = 120,
     reasoning_effort: Optional[str] = None,
     correction: Optional[Tuple[MeshPromptResponse, str]] = None,
+    fix: str = "with place names that fix this",
 ) -> MeshPromptResponse:
     """Return the mesh the model reads in a prompt.
 
@@ -509,7 +545,7 @@ def ask(
 
     ``correction`` is an earlier answer and why it could not be used, such as
     a place that was not found, which the model is told so it can answer
-    again.
+    again ``fix``, such as ``NESTING_FIX``.
 
     Raises
     ------
@@ -540,7 +576,7 @@ def ask(
             {
                 "role": "user",
                 "content": f"That answer could not be used: {reason}. Answer again "
-                "with place names that fix this.",
+                f"{fix}.",
             },
         ]
     attempt = 0

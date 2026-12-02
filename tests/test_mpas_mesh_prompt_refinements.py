@@ -778,3 +778,35 @@ def test_resolutions_are_written_as_given_or_to_hundredths(looked_up, behavior):
     assert small["resolution"] == km(4 * made(0.9)) == "3.6km"
     assert config["resolution"] == km(4 * made(7))
     assert re.fullmatch(r"[0-9]+(\.[0-9]{1,2})?km", config["resolution"])
+
+
+# How checks' names of regions are said
+
+
+def test_refinement_labels_of_a_global_mesh():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "15km", "region_names": ["Big"]},
+            {"resolution": "4km", "region_names": ["Far"]},
+            {"resolution": "3km", "region_names": ["Small", "Hole"], "inside": 0},
+        ],
+    )
+    assert prompt.refinement_labels(answer) == {
+        "refinements[0]": "the refinement over Big",
+        "refinements[0].refinements[0]": "the refinement over Small, Hole",
+        "refinements[1]": "the refinement over Far",
+    }
+
+
+def test_refinement_labels_of_a_limited_area():
+    answer = MeshPromptResponse(
+        name="l",
+        region_names=["Big"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}],
+    )
+    assert prompt.refinement_labels(answer) == {
+        "refinements[0]": "the limited area over Big",
+        "refinements[0].refinements[0]": "the refinement over Small",
+    }
+    assert prompt.refinement_labels(MeshPromptResponse(name="u")) == {}

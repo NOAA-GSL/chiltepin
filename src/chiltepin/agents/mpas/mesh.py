@@ -2593,20 +2593,33 @@ class _MeshBehavior:
         model: str,
         buffer_km: float,
         reasoning_effort: Optional[str] = None,
+        correction: Optional[Tuple[Dict[str, Any], str]] = None,
     ) -> Dict[str, Any]:
         """Ask the model what mesh a prompt describes, and return its request.
 
         Runs on ``service``, whose environment holds the model's credentials.
         If the places of the model's answer cannot be looked up, the model is
-        told why, and asked once more. The request is returned as
-        ``{"mesh_config": ...}``, with ``"fallback"`` if the region is cut
-        because ``project_hexes`` cannot make it, as ``mesh_request()``
-        returns it, or why the prompt cannot be made into a mesh as
+        told why, and asked once more. ``correction`` is an earlier answer, as
+        this returned it, and why its refinements cannot be made together,
+        which the model is told first.
+
+        The request is returned as ``{"mesh_config": ...}``, with the model's
+        ``"answer"``, ``"labels"`` from ``refinement_labels()`` if it has
+        refinements, and ``"fallback"`` if the region is cut because
+        ``project_hexes`` cannot make it, as ``mesh_request()`` returns it. Or
+        why the prompt cannot be made into a mesh is returned as
         ``{"error": ...}``, which every executor returns as it is. Other
         failures raise a RuntimeError. Neither holds credentials.
         """
         from chiltepin.agents.mpas._geo_lookup import RegionNotFound
-        from chiltepin.agents.mpas._mesh_prompt import ask, mesh_request, redact
+        from chiltepin.agents.mpas._mesh_prompt import (
+            NESTING_FIX,
+            MeshPromptResponse,
+            ask,
+            mesh_request,
+            redact,
+            refinement_labels,
+        )
 
         def request_of(answer):
             config, fallback = mesh_request(
@@ -2617,13 +2630,28 @@ class _MeshBehavior:
                 cache_dir=self._nominatim_cache_dir,
                 prompt=prompt,
             )
-            request: Dict[str, Any] = {"mesh_config": config}
+            request: Dict[str, Any] = {
+                "mesh_config": config,
+                "answer": answer.model_dump(mode="json"),
+            }
+            if answer.refinements:
+                request["labels"] = refinement_labels(answer)
             if fallback is not None:
                 request["fallback"] = fallback
             return request
 
         try:
-            answer = ask(prompt, model, reasoning_effort=reasoning_effort)
+            if correction is None:
+                answer = ask(prompt, model, reasoning_effort=reasoning_effort)
+            else:
+                earlier, reason = correction
+                answer = ask(
+                    prompt,
+                    model,
+                    reasoning_effort=reasoning_effort,
+                    correction=(MeshPromptResponse(**earlier), reason),
+                    fix=NESTING_FIX,
+                )
             try:
                 return request_of(answer)
             except RegionNotFound as e:
@@ -3459,7 +3487,9 @@ class _MeshBehavior:
             cannot be made, such as a place that is not found.
         RuntimeError
             If prompting cannot be installed, the ``service`` resource is not
-            defined, or the model cannot be reached or gives no valid answer.
+            defined, or for a prompt with refinements, which are checked
+            there, ``compute``, or the model cannot be reached or gives no
+            valid answer.
         """
         mesh_config, _ = await self._request_from_prompt(
             prompt, model, buffer_km, reasoning_effort
@@ -3476,13 +3506,61 @@ class _MeshBehavior:
         """Return the request a prompt describes, and the fallback it took.
 
         As ``mesh_config_from_prompt()`` returns and raises, with the fallback
-        of ``_mesh_prompt.mesh_request()``, or None.
+        of ``_mesh_prompt.mesh_request()``, or None. A request with
+        refinements is checked on ``compute`` for regions that cannot be made
+        together, and if they cannot, the model is told why and asked once
+        more, since it may have put a place beside the one holding it.
         """
         margin = self._validate_prompt(prompt, model, buffer_km, reasoning_effort)
         await self.install_prompting()
         self._require_resources("Reading a prompt", "service")
+        result = await self._prompt_result(prompt, model, margin, reasoning_effort)
+        if "refinements" in result["mesh_config"]:
+            self._require_resources("Checking a prompt's refinements", "compute")
+            try:
+                await self._check_overlaps(result["mesh_config"])
+            except ValueError as e:
+                reason = self._named_regions(str(e), result.get("labels", {}))
+                result = await self._prompt_result(
+                    prompt,
+                    model,
+                    margin,
+                    reasoning_effort,
+                    correction=(result["answer"], reason),
+                )
+                if "refinements" in result["mesh_config"]:
+                    try:
+                        await self._check_overlaps(result["mesh_config"])
+                    except ValueError as e:
+                        reason = self._named_regions(str(e), result.get("labels", {}))
+                        raise ValueError(
+                            f"The prompt cannot be made into a mesh: {reason}"
+                        ) from None
+        return result["mesh_config"], result.get("fallback")
+
+    async def _prompt_result(
+        self,
+        prompt: str,
+        model: str,
+        buffer_km: float,
+        reasoning_effort: Optional[str],
+        correction: Optional[Tuple[Dict[str, Any], str]] = None,
+    ) -> Dict[str, Any]:
+        """Read a prompt on ``service``, and return its checked request.
+
+        The result is ``_read_prompt()``'s.
+
+        Raises
+        ------
+        ValueError
+            If the prompt cannot be made into a mesh, or its request is
+            invalid, naming refinements by their places.
+        RuntimeError
+            If the prompt cannot be read, or gives a request with a prompt.
+        """
+        options = {} if correction is None else {"correction": correction}
         future = self._read_prompt(
-            prompt, model, margin, reasoning_effort, executor=["service"]
+            prompt, model, buffer_km, reasoning_effort, executor=["service"], **options
         )
         try:
             result = await asyncio.wrap_future(future)
@@ -3499,8 +3577,24 @@ class _MeshBehavior:
                 "Reading the prompt failed: it gave a request with a prompt, not "
                 "a full request"
             )
-        self._validate_mesh_config(mesh_config)
-        return mesh_config, result.get("fallback")
+        try:
+            self._validate_mesh_config(mesh_config)
+        except ValueError as e:
+            message = self._named_regions(str(e), result.get("labels", {}))
+            raise ValueError(message) from None
+        return result
+
+    @staticmethod
+    def _named_regions(message: str, labels: Dict[str, str]) -> str:
+        """Return a message with a request's regions named by their places.
+
+        ``labels`` maps how checks name regions, as ``refinements[0]``, to
+        the places they cover, as ``_read_prompt()`` returns them.
+        """
+        # Longest first, so refinements[0].refinements[1] goes before refinements[0]
+        for label in sorted(labels, key=len, reverse=True):
+            message = message.replace(label, labels[label])
+        return message[:1].upper() + message[1:]
 
     @agent_action
     async def ensure_tools_installed(self, mesh_config: Dict[str, Any]) -> None:
