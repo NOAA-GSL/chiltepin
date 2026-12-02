@@ -1093,8 +1093,9 @@ mesh" or "a 60 km limited area ellipse over Europe without Russia", when its
    )
    result["mesh_config"]  # The request the prompt became
 
-The prompt gives the resolution, the region and the name, so ``resolution``
-and ``regional`` are refused with a prompt. A ``name`` replaces the name the
+The prompt gives the resolution, the region, any refinements and the name,
+so ``resolution``, ``regional``, ``refinements``, ``transition_profile`` and
+``transition_scale`` are refused with a prompt. A ``name`` replaces the name the
 model gives, ``init_ranks``, ``forecast_ranks`` and ``plot`` are as for any
 request, and ``buffer_km`` and ``reasoning_effort`` are as for
 ``mesh_config_from_prompt``. Any other key raises ``ValueError``. The result
@@ -1112,7 +1113,8 @@ A prompt is read with an LLM on the ``service`` resource:
 
 1. The model answers in fixed fields: the resolution, a name, the places the
    mesh covers and those it leaves out, and, if the prompt names them, a shape
-   and a method, and a channel's latitudes. The model never writes a mesh
+   and a method, a channel's latitudes, and refinements, as `Prompts with
+   refinements`_ describes. The model never writes a mesh
    request, so its answer can only name places and choices, which are checked.
    Answers written in different ways, such as ``"15 km"`` or ``"limited area"``,
    are normalized, and an answer that cannot be is sent back to the model with
@@ -1187,6 +1189,59 @@ answering: ``"none"`` turns reasoning off for Ollama's Qwen 3 and Gemma 4
 models, and ``"low"`` keeps it short for GPT-OSS. Without a GPU, reasoning can
 take minutes, while ``qwen3:8b`` with reasoning off answers in under a minute
 on 8 CPUs.
+
+Prompts with refinements
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A prompt can ask for finer cells over places, as `Refinement regions`_ and
+`Cuts of refined meshes`_ make them: "a global mesh with 15 km over the
+contiguous US and 3 km over Colorado", "3 km over Colorado and 3 km over
+Japan", or "a 15 km limited area mesh of the contiguous US with 3 km over
+Colorado". The model answers with a flat list of refinements, each with its
+resolution, its places and those it leaves out, a shape if the prompt names
+one, and ``inside``, the number of the refinement it is inside, or null. A
+flat list is easier for small models to write than nested ones. Each is
+turned into a refinement of the request:
+
+- A refinement's shape is a convex polygon around its places unless the
+  prompt names a circle, an ellipse or a rectangle for it. The polygon is
+  their convex hull with its margin, simplified outward to at most 24
+  vertices, so it covers little more than the places. A polygon must be
+  within a hemisphere, so places too wide for one, such as North America
+  with Greenland and the Aleutians, are an ellipse, or else a circle. A shape
+  the prompt names for a global mesh is its refinements'.
+- A refinement is fitted to its places and to each of its children grown by
+  the child's transition, so every child and its transition are inside the
+  parent's core.
+- A resolution the prompt leaves out is 4 times its coarsest child's, or 3
+  times if its region is under 100 of those cells across, and it is finer
+  than the resolution around it, if the prompt gives that. If neither works,
+  the prompt is refused, asking for the resolution. A global mesh's
+  background is 4 times its coarsest top-level refinement's. All are at the
+  icosahedral divisions, so "3 km over Colorado in a global mesh" has a 12 km
+  background. A mesh without refinements or a resolution is 60 km.
+- A limited area mesh with refinements is cut with ``create_region`` from a
+  refined global mesh. The limited area is a refinement too, at the prompt's
+  resolution, or one inferred as for the others, holding them, and is cut
+  along its shape, chosen as a refinement's is. Its core reaches 9 of its cells past the cut, so
+  the 8 rows of boundary layers ``create_region`` adds outside the cut have the
+  limited area's cells. The global mesh's resolution is the one the prompt
+  gives it, as in "cut from a 120 km mesh", or else 4 times the limited
+  area's.
+
+A prompt with refinements that cannot be made raises ``ValueError`` saying
+why: refinements with ``project_hexes``, which makes only uniform meshes; a
+refinement, or a limited area with refinements, that is a latitude band; a
+global mesh that leaves out places, or names a method; a refinement with
+neither a resolution nor refinements inside it; places that fit no shape; or
+refinements nested more than 5 levels, or 4 in a limited area, which is a
+level itself. A refinement too narrow for 100 of the cells the prompt gives
+it is refused by the check of every request, which
+``mesh_config_from_prompt`` runs too. Refinements whose transitions meet,
+such as "3 km over Texas and 3 km over Oklahoma", or a place the model did
+not put inside the one holding it, are refused only when ``generate_mesh``
+makes the mesh, since that check runs on ``compute``. Both name the regions
+as ``refinements[0].refinements[1]``.
 
 Credentials
 ~~~~~~~~~~~

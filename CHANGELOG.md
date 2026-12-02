@@ -63,7 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     fitted to a shape. `mesh_config_from_prompt` reads a prompt without making the mesh. The
     mesh is a `project_hexes` rectangle unless the prompt names `create_region` or a shape only
     it cuts, and a region `project_hexes` cannot make is cut instead, with `fallback` in the
-    result saying why, unless the prompt names `project_hexes`
+    result saying why, unless the prompt names `project_hexes`. A prompt can ask for
+    refinements, nested or side by side, in a global or limited area mesh, such as "3 km
+    over Colorado inside 15 km over the contiguous US". Each is a polygon around its places
+    unless the prompt names a shape, or too wide for one, a resolution it leaves out is 4
+    times its coarsest child's, or 3 for a small region, and a limited area is a refinement
+    holding the others, cut from the refined global mesh. What cannot be made, such as refinements with `project_hexes` or in a
+    latitude band, is refused with the reason
   - Builds each tool once in `work_dir`, at the versions `metis_version`,
     `mpas_tools_version` and `limited_area_version` choose, and checks each request before
     installing or downloading anything

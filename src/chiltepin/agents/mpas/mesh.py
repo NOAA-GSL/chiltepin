@@ -3430,9 +3430,10 @@ class _MeshBehavior:
 
         An LLM reads the prompt on the ``service`` resource, and answers with
         a resolution, a name, and the places the mesh covers, and optionally
-        a shape, a method and a channel's latitudes. The places are looked up,
-        and the region is fitted to the shape, so the request is in the form
-        ``generate_mesh()`` takes, without ``plot`` or rank counts.
+        a shape, a method, a channel's latitudes and refinements. The places
+        are looked up, and the region and refinements are fitted to their
+        shapes, so the request is in the form ``generate_mesh()`` takes,
+        without ``plot`` or rank counts.
 
         Parameters
         ----------
@@ -4320,8 +4321,9 @@ class _MeshBehavior:
             Or a ``prompt`` describing the mesh, such as ``"a 15 km mesh over
             Texas"``, with the ``model`` that reads it, as for
             ``mesh_config_from_prompt()``. The prompt gives the resolution,
-            the region and the name, so ``resolution`` and ``regional`` are
-            not allowed. A ``name`` replaces the prompt's, and ``init_ranks``,
+            the region, any refinements and the name, so ``resolution``,
+            ``regional``, ``refinements`` and the transition keys are not
+            allowed. A ``name`` replaces the prompt's, and ``init_ranks``,
             ``forecast_ranks`` and ``plot`` are as above. Optional
             ``buffer_km`` and ``reasoning_effort`` are as for
             ``mesh_config_from_prompt()``.
