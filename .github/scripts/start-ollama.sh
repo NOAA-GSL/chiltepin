@@ -5,16 +5,23 @@
 # cluster's frontend, where the compute nodes running the agent's tasks can
 # reach it. No credentials are needed.
 #
-# usage: start-ollama.sh DIR MODEL VERSION SHA256
+# usage: start-ollama.sh DIR MODEL VERSION SHA256 [PYTHON [REASONING]]
 #
-#   DIR      where Ollama, its models and its logs are kept, on the home
-#            volume every node shares
-#   MODEL    the Ollama model to test with, such as qwen3:8b
-#   VERSION  the Ollama release, such as 0.40.16
-#   SHA256   that release's checksum for ollama-linux-amd64.tar.zst
+#   DIR        where Ollama, its models and its logs are kept, on the home
+#              volume every node shares
+#   MODEL      the Ollama model to test with, such as qwen3:8b
+#   VERSION    the Ollama release, such as 0.40.16
+#   SHA256     that release's checksum for ollama-linux-amd64.tar.zst
+#   PYTHON     optionally, a Python with chiltepin[llm], which reads a first
+#              prompt as the agent does
+#   REASONING  the reasoning effort it reads it with, as the test does, by
+#              default none
 #
 # The model is copied as "chiltepin-test" at temperature 0, so its answers
 # repeat, and loaded before the test, which then needs no time to load it.
+# With PYTHON, a prompt is read as the agent reads one, so the agent's
+# instructions, which every prompt starts with, are already processed and kept
+# by Ollama, and the test's first prompt is not slower than its timeout.
 # DIR/ollama.env sets OLLAMA_API_BASE for the tasks that call it.
 set -euo pipefail
 
@@ -22,6 +29,8 @@ dir=$1
 model=$2
 version=$3
 sha256=$4
+python=${5:-}
+reasoning=${6:-none}
 api="localhost:11434"
 
 mkdir -p "$dir"
@@ -56,6 +65,21 @@ curl -sf "$api/api/generate" \
     -d '{"model": "chiltepin-test", "prompt": "Hi", "stream": false, "options": {"num_predict": 1}}' \
     > /dev/null
 echo "Loaded the model in $((SECONDS - start)) s"
+if [ -n "$python" ]; then
+    start=$SECONDS
+    # A failure here is not the test's, which reports its own
+    if OLLAMA_API_BASE="http://$api" "$python" -c '
+import sys
+from chiltepin.agents.mpas._mesh_prompt import ask
+reasoning = None if sys.argv[1] == "default" else sys.argv[1]
+print(ask("A global 120 km mesh", "ollama_chat/chiltepin-test", timeout=1800,
+          reasoning_effort=reasoning).model_dump_json())
+' "$reasoning"; then
+        echo "Read a first prompt in $((SECONDS - start)) s"
+    else
+        echo "Reading a first prompt failed after $((SECONDS - start)) s" >&2
+    fi
+fi
 
 echo "export OLLAMA_API_BASE=http://$(hostname):11434" > ollama.env
 echo "Wrote $dir/ollama.env"
