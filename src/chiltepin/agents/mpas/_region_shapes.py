@@ -22,7 +22,7 @@ shapely, which the ``chiltepin[mpas]`` extra installs.
 """
 
 import math
-from typing import Any, Dict, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 EARTH_RADIUS_KM = 6371.229
 
@@ -268,10 +268,19 @@ def lambert(points, center_lat: float, center_lon: float):
 
 
 def _points(region):
-    """Return the unit vectors of a region's outline."""
+    """Return the unit vectors of a region's outline.
+
+    A region may also be given as those unit vectors, an array of shape
+    ``(n, 3)``, as a refinement's places with its children are.
+    """
     import numpy as np
     from shapely import segmentize
     from shapely.geometry import MultiPolygon, Polygon
+
+    if isinstance(region, np.ndarray):
+        if region.ndim != 2 or region.shape[1:] != (3,) or not len(region):
+            raise ValueError("A region's points must be an array of unit vectors")
+        return region
 
     if isinstance(region, Polygon):
         polygons = [region]
@@ -298,9 +307,12 @@ def _hull(x, y):
     corners = np.asarray(
         hull.exterior.coords if hull.geom_type == "Polygon" else hull.coords
     )
-    # Map the corners back to the points they came from
-    nearest = [int(np.argmin(np.sum((xy - corner) ** 2, axis=1))) for corner in corners]
-    return np.unique(nearest)
+    # Map the corners back to the points they came from. The hull's corners
+    # are copies of points, so they match exactly.
+    index: Dict[Tuple[float, float], int] = {}
+    for number, point in enumerate(map(tuple, xy.tolist())):
+        index.setdefault(point, number)
+    return np.unique([index[tuple(corner)] for corner in corners.tolist()])
 
 
 def _circle_center(points):
@@ -355,6 +367,10 @@ def fit_circle(region, margin_km: float) -> Dict[str, Any]:
     return {"circle": {**written, "radius_km": _round_up(radius)}}
 
 
+# The ellipse's shape is found from at most this many of a region's corners
+ELLIPSE_FIT_POINTS = 400
+
+
 def _enclosing_ellipse(xy, tolerance: float = 1e-5, steps: int = 2000):
     """Return the center and matrix of the smallest ellipse holding points.
 
@@ -367,7 +383,8 @@ def _enclosing_ellipse(xy, tolerance: float = 1e-5, steps: int = 2000):
     lifted = np.column_stack((xy, np.ones(count))).T
     weights = np.full(count, 1.0 / count)
     for _ in range(steps):
-        moment = lifted @ np.diag(weights) @ lifted.T
+        # Weighting the columns, without an n by n diagonal matrix
+        moment = (lifted * weights) @ lifted.T
         reach = np.einsum("ij,ji->i", lifted.T @ np.linalg.inv(moment), lifted)
         far = int(np.argmax(reach))
         step = (reach[far] - 3) / (3 * (reach[far] - 1))
@@ -378,7 +395,7 @@ def _enclosing_ellipse(xy, tolerance: float = 1e-5, steps: int = 2000):
         if done:
             break
     center = xy.T @ weights
-    spread = xy.T @ np.diag(weights) @ xy - np.outer(center, center)
+    spread = (xy.T * weights) @ xy - np.outer(center, center)
     return center, np.linalg.inv(spread) / 2
 
 
@@ -399,7 +416,10 @@ def fit_ellipse(region, margin_km: float) -> Dict[str, Any]:
         x, y = aeqd(corners, center)
         corners = corners[_hull(x, y)]
         x, y = aeqd(corners, center)
-        middle, matrix = _enclosing_ellipse(np.column_stack((x, y)))
+        # The hull's corners are in order around it, so every few of them
+        # give its shape, and the ellipse is grown to hold them all below
+        every = max(1, math.ceil(len(x) / ELLIPSE_FIT_POINTS))
+        middle, matrix = _enclosing_ellipse(np.column_stack((x, y))[::every])
         if step < CENTER_STEPS:
             center = _destination(
                 center,
@@ -445,8 +465,18 @@ def _flat_center(points, what: str):
     return center
 
 
-def _polygon(points, center, margin_km: float, rectangle: bool) -> Dict[str, Any]:
-    """Return the polygon holding points and their margin, in the gnomonic frame."""
+def _polygon(
+    points,
+    center,
+    margin_km: float,
+    rectangle: bool,
+    max_vertices: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Return the polygon holding points and their margin, in the gnomonic frame.
+
+    With ``max_vertices``, the polygon is simplified to at most that many, as
+    ``_simplified()`` does, so it still holds them.
+    """
     import numpy as np
     from shapely import MultiPoint
     from shapely.geometry.polygon import orient
@@ -461,6 +491,8 @@ def _polygon(points, center, margin_km: float, rectangle: bool) -> Dict[str, Any
         hull = hull.minimum_rotated_rectangle
     # Counter-clockwise, seen from above, and without the repeated first vertex
     ring = np.asarray(orient(hull, sign=1.0).exterior.coords)[:-1]
+    if max_vertices is not None:
+        ring = _simplified(ring, max_vertices)
     vertices = gnomonic_inverse(ring[:, 0], ring[:, 1], center)
     lon, lat = _lonlat(center)
     return {
@@ -475,14 +507,61 @@ def _polygon(points, center, margin_km: float, rectangle: bool) -> Dict[str, Any
     }
 
 
-def fit_polygon(region, margin_km: float) -> Dict[str, Any]:
+def fit_polygon(
+    region, margin_km: float, max_vertices: Optional[int] = None
+) -> Dict[str, Any]:
     """Return the ``create_region`` polygon holding a region and its margin.
 
-    It is the region's convex hull, grown by the margin.
+    It is the region's convex hull, grown by the margin, and with
+    ``max_vertices``, simplified to at most that many vertices.
     """
     points = _points(region)
     center = _flat_center(points, "polygon")
-    return _polygon(points, center, margin_km, rectangle=False)
+    return _polygon(
+        points, center, margin_km, rectangle=False, max_vertices=max_vertices
+    )
+
+
+def _simplified(ring, max_vertices: int):
+    """Return a convex ring with at most ``max_vertices``, still holding it.
+
+    In the gnomonic frame, where great circles are straight, an edge is taken
+    out by extending its two neighbors to where they meet, which adds a
+    triangle outside it. The edge whose triangle is smallest goes first, so
+    the ring grows as little as it can. An edge whose neighbors do not meet
+    beyond it cannot go.
+    """
+    import numpy as np
+
+    ring = [np.asarray(point, dtype=float) for point in ring]
+    while len(ring) > max(3, max_vertices):
+        best = None
+        count = len(ring)
+        for i in range(count):
+            before, a = ring[i - 1], ring[i]
+            b, after = ring[(i + 1) % count], ring[(i + 2) % count]
+            # Where the line through before and a meets the one through after
+            # and b, beyond a and b
+            d1, d2 = a - before, b - after
+            cross = d1[0] * d2[1] - d1[1] * d2[0]
+            if abs(cross) < 1e-15:
+                continue
+            offset = after - before
+            t = (offset[0] * d2[1] - offset[1] * d2[0]) / cross
+            s = (offset[0] * d1[1] - offset[1] * d1[0]) / cross
+            if t <= 1 or s <= 1:
+                continue
+            meet = before + t * d1
+            ab, am = b - a, meet - a
+            area = abs(ab[0] * am[1] - ab[1] * am[0]) / 2
+            if best is None or area < best[0]:
+                best = (area, i, meet)
+        if best is None:
+            break
+        _, i, meet = best
+        ring[i] = meet
+        del ring[(i + 1) % count]
+    return np.array(ring)
 
 
 def fit_rectangle(region, margin_km: float) -> Dict[str, Any]:
@@ -637,6 +716,54 @@ def fit_project_hexes(
     return block
 
 
+# A refinement polygon has at most this many vertices, since the size grid
+# measures each of its points against every edge
+MAX_REFINEMENT_VERTICES = 24
+
+
+def margin_km(region, buffer_km: float) -> float:
+    """Return the margin a region is fitted with: the buffer, or a tenth of its size."""
+    return max(float(buffer_km), MARGIN_FRACTION * diameter_km(region))
+
+
+def refinement_shape(region, shape: str, margin: float) -> Dict[str, Any]:
+    """Return a refinement's shape block holding a region and its margin.
+
+    A refinement is a circle, an ellipse or a convex polygon, without the
+    inside point a ``create_region`` polygon has. A polygon is the region's
+    convex hull, simplified outward to at most ``MAX_REFINEMENT_VERTICES``, and
+    a rectangle is a polygon of four. ``margin`` is used as it is.
+
+    Raises
+    ------
+    RegionTooLarge
+        If the region does not fit the shape, or as a polygon, with its
+        margin, reaches past the hemisphere a refinement polygon must be in.
+    ValueError
+        If the shape is not one of ``SHAPES``.
+    """
+    from chiltepin.agents.mpas._refinement import polygon_convex
+
+    if shape not in SHAPES:
+        raise ValueError(f"Unknown shape {shape!r}. Allowed: {', '.join(SHAPES)}")
+    if shape == "circle":
+        return fit_circle(region, margin)
+    if shape == "ellipse":
+        return fit_ellipse(region, margin)
+    if shape == "polygon":
+        block = fit_polygon(region, margin, MAX_REFINEMENT_VERTICES)
+    else:
+        block = fit_rectangle(region, margin)
+    vertices = block["polygon"]["vertices"]
+    if not polygon_convex(vertices):
+        raise RegionTooLarge(
+            "With its margin, the region reaches past a hemisphere, and a "
+            "refinement polygon must be within one.",
+            [("create_region", "circle"), ("create_region", "ellipse")],
+        )
+    return {"polygon": {"vertices": vertices}}
+
+
 def regional_config(
     region, method: str, shape: str, resolution_km: float, buffer_km: float
 ) -> Dict[str, Any]:
@@ -671,7 +798,7 @@ def regional_config(
         raise ValueError(f"Unknown method {method!r}")
     if shape not in SHAPES:
         raise ValueError(f"Unknown shape {shape!r}. Allowed: {', '.join(SHAPES)}")
-    margin = max(float(buffer_km), MARGIN_FRACTION * diameter_km(region))
+    margin = margin_km(region, buffer_km)
     if method == "project_hexes":
         if shape != "rectangle":
             raise ValueError(f"project_hexes makes only rectangles, not a {shape}")

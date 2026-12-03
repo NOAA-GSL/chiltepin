@@ -54,6 +54,7 @@ import http.client
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -293,6 +294,29 @@ class _Boundaries:
         return set()
 
 
+# The boundaries each thread last loaded, since loading takes about a second,
+# and a request looks up each of its regions' places in turn. Each thread
+# has its own, as their readers cannot be shared.
+_LOADED = threading.local()
+
+
+def _boundaries_of(data_dir: Path) -> _Boundaries:
+    """Return a data directory's boundaries, loaded again if its layers change."""
+    try:
+        stamp = tuple(
+            os.stat(layer_path(data_dir, layer)).st_mtime_ns
+            for layer in BOUNDARY_LAYERS
+        )
+    except OSError:
+        # Missing layers fail to load, saying which
+        return _Boundaries(data_dir)
+    key = (str(data_dir), stamp)
+    loaded = getattr(_LOADED, "boundaries", None)
+    if loaded is None or loaded[0] != key:
+        _LOADED.boundaries = (key, _Boundaries(data_dir))
+    return _LOADED.boundaries[1]
+
+
 def _wait_for_nominatim(cache_dir: Path) -> "Any":
     """Take the lock shared by all processes using a cache directory, and wait.
 
@@ -530,8 +554,7 @@ def lookup_region(
             ]
         else:
             names.append(name)
-    boundaries = _Boundaries(Path(data_dir))
-
+    boundaries = _boundaries_of(Path(data_dir))
     # The countries the names surely point to settle names that could be
     # several places
     context = set().union(*(boundaries.codes_of(name) for name in names))

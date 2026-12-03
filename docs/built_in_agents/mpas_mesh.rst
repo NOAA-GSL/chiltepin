@@ -58,7 +58,8 @@ Requirements
 * For meshes from prompts, the ``mpas`` and ``llm`` extras on the ``service``
   resource, where prompts are read, network access there to the model's
   provider and to Natural Earth, and the model's credentials in its
-  environment, as described in `Meshes from Prompts`_:
+  environment, as described in `Meshes from Prompts`_. Reading a prompt also
+  needs the ``compute`` resource:
 
   .. code-block:: console
 
@@ -140,15 +141,15 @@ Pass these arguments to ``manager.launch(MeshAgent, ...)``:
 ``agent_workflow_config``
    Configuration dictionary defining the resources the agent will use to run
    its tasks. Must define a ``service`` resource having internet access, a
-   ``compute`` resource if meshes will be partitioned, regional or made with
-   JIGSAW, and an ``mpi`` resource if global meshes will be made, as described
-   below.
+   ``compute`` resource if meshes will be partitioned, regional, made with
+   JIGSAW or read from prompts, and an ``mpi`` resource if global meshes will
+   be made, as described below.
 
 ``agent_workflow_include``
    Optional resource-label list restricting which configured resources are
    loaded. If supplied, it must include ``"service"``, ``"compute"`` if
-   meshes will be partitioned, regional or made with JIGSAW, and ``"mpi"`` if
-   global meshes will be made.
+   meshes will be partitioned, regional, made with JIGSAW or read from
+   prompts, and ``"mpi"`` if global meshes will be made.
 
 ``agent_workflow_run_dir``
    Optional directory for the agent's workflow runtime files. Use a unique
@@ -1093,8 +1094,9 @@ mesh" or "a 60 km limited area ellipse over Europe without Russia", when its
    )
    result["mesh_config"]  # The request the prompt became
 
-The prompt gives the resolution, the region and the name, so ``resolution``
-and ``regional`` are refused with a prompt. A ``name`` replaces the name the
+The prompt gives the resolution, the region, any refinements and the name,
+so ``resolution``, ``regional``, ``refinements``, ``transition_profile`` and
+``transition_scale`` are refused with a prompt. A ``name`` replaces the name the
 model gives, ``init_ranks``, ``forecast_ranks`` and ``plot`` are as for any
 request, and ``buffer_km`` and ``reasoning_effort`` are as for
 ``mesh_config_from_prompt``. Any other key raises ``ValueError``. The result
@@ -1108,11 +1110,15 @@ the prompt became. The model reads the prompt again each time, so if it reads
 it a little differently, such as a circle a few kilometers larger, the request
 no longer matches the mesh it made before, and raises ``FileExistsError``.
 
-A prompt is read with an LLM on the ``service`` resource:
+A prompt is read with an LLM on the ``service`` resource. Reading one also
+needs the ``compute`` resource, where a request's refinements are checked and
+nearly every mesh a prompt asks for is made, so both are checked before the
+model is asked:
 
 1. The model answers in fixed fields: the resolution, a name, the places the
    mesh covers and those it leaves out, and, if the prompt names them, a shape
-   and a method, and a channel's latitudes. The model never writes a mesh
+   and a method, a channel's latitudes, and refinements, as `Prompts with
+   refinements`_ describes. The model never writes a mesh
    request, so its answer can only name places and choices, which are checked.
    Answers written in different ways, such as ``"15 km"`` or ``"limited area"``,
    are normalized, and an answer that cannot be is sent back to the model with
@@ -1187,6 +1193,84 @@ answering: ``"none"`` turns reasoning off for Ollama's Qwen 3 and Gemma 4
 models, and ``"low"`` keeps it short for GPT-OSS. Without a GPU, reasoning can
 take minutes, while ``qwen3:8b`` with reasoning off answers in under a minute
 on 8 CPUs.
+
+Prompts with refinements
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+A prompt can ask for finer cells over places, as `Refinement regions`_ and
+`Cuts of refined meshes`_ make them: "a global mesh with 15 km over the
+contiguous US and 3 km over Colorado", "3 km over Colorado and 3 km over
+Japan", or "a 15 km limited area mesh of the contiguous US with 3 km over
+Colorado". The model answers with a flat list of refinements, each with its
+resolution, its places and those it leaves out, a shape if the prompt names
+one, and ``inside``, the number of the refinement it is inside, or null. A
+flat list is easier for small models to write than nested ones. Each is
+turned into a refinement of the request:
+
+- A refinement's shape is a convex polygon around its places unless the
+  prompt names a circle, an ellipse or a rectangle for it. The polygon is
+  their convex hull with its margin, simplified outward to at most 24
+  vertices, so it covers little more than the places. A polygon must be
+  within a hemisphere, so places too wide for one, such as North America
+  with Greenland and the Aleutians, are an ellipse, or else a circle. A shape
+  the prompt names for a global mesh is its refinements'.
+- A refinement is fitted to its places and to each of its children grown by
+  the child's transition, so every child and its transition are inside the
+  parent's core.
+- A resolution the prompt leaves out is 4 times its coarsest child's, or 3
+  times if its region is under 100 of those cells across, and it is finer
+  than the resolution around it, if the prompt gives that. If neither works,
+  the prompt is refused, asking for the resolution. A global mesh's
+  background is 4 times its coarsest top-level refinement's. All are at the
+  icosahedral divisions, so "3 km over Colorado in a global mesh" has a 12 km
+  background. A mesh without refinements or a resolution is 60 km.
+- A limited area mesh with refinements is cut with ``create_region`` from a
+  refined global mesh. The limited area is a refinement too, at the prompt's
+  resolution, or one inferred as for the others, holding them, and is cut
+  along its shape, chosen as a refinement's is. Its core reaches 9 of its cells past the cut, so
+  the 8 rows of boundary layers ``create_region`` adds outside the cut have the
+  limited area's cells. The global mesh's resolution is the one the prompt
+  gives it, as in "cut from a 120 km mesh", or else 4 times the limited
+  area's.
+
+Small models sometimes put an answer's parts in the wrong fields, so these
+are read as meant:
+
+- A refinement ``inside`` itself is inside no other.
+- "Global", "the world" or "Earth" named as a place stands for the whole
+  globe, so it names no place.
+- A prompt that asks for a global mesh, with "global", "globe" or
+  "worldwide", and names no method or global mesh to cut from, is global even
+  if the answer names the mesh's places. Those places are its outermost
+  refinement, at the answer's resolution, holding the others, unless that
+  resolution is no coarser than theirs, when they are left out.
+- A global mesh's resolution no coarser than its top-level refinements' is
+  left out, so the background is inferred.
+
+A prompt with refinements that cannot be made raises ``ValueError`` saying
+why: refinements with ``project_hexes``, which makes only uniform meshes; a
+refinement, or a limited area with refinements, that is a latitude band; a
+global mesh that leaves out places, or names a method; a refinement with
+neither a resolution nor refinements inside it; a resolution coarser than the
+5120 km a global mesh can be made at; a refinement no finer than the one
+around it; places that fit no shape; a limited area that, with its
+refinements' transitions, reaches past a hemisphere, which is better made as
+a global mesh with those refinements; or refinements nested more than 5
+levels, or 4 in a limited area, which is a level itself. A refinement too
+narrow for 100 of the cells the prompt gives it is refused by the check of
+every request.
+
+The regions of a prompt's request must also be apart by their transitions,
+or inside the region holding them. This is checked on the ``compute``
+resource. If they are
+not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
+model did not put inside the one holding it, the model is told why and asked
+once more, since it can fix the second, and to keep its place names. If its
+answer still cannot be made, makes a global mesh of a limited area or the
+other way around, or no longer refines a place the first answer refined at
+that place's resolution or finer, the prompt is refused with the reason. The places are compared as they are looked up, so a place written
+another way, as "CONUS" for "Contiguous United States", is the same place. Messages name a prompt's regions by
+their places, as "the refinement over Colorado".
 
 Credentials
 ~~~~~~~~~~~

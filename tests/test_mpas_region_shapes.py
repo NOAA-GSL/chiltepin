@@ -594,3 +594,85 @@ def test_half_size():
     }
     half = shapes.half_size_km({"create_region": {"polygon": square}})
     assert half == pytest.approx(math.pi / 180 * R, rel=1e-3)
+
+
+# Refinement shapes
+
+
+def test_points_of_unit_vectors_are_kept():
+    points = np.array([shapes._unit(10.0, 20.0), shapes._unit(11.0, 21.0)])
+    assert shapes._points(points) is points
+
+
+@pytest.mark.parametrize(
+    "points", [np.zeros((0, 3)), np.zeros((4, 2)), np.zeros(3)], ids=str
+)
+def test_points_of_an_invalid_array(points):
+    with pytest.raises(ValueError, match="array of unit vectors"):
+        shapes._points(points)
+
+
+def test_simplified_takes_out_the_edge_adding_least():
+    # The top edge's neighbors meet above it, and the bottom's diverge below
+    trapezoid = [(0, 0), (4, 0), (3, 1), (1, 1)]
+    ring = shapes._simplified(trapezoid, 3)
+    assert sorted(map(tuple, ring.tolist())) == [(0, 0), (2, 2), (4, 0)]
+
+
+def test_simplified_keeps_a_ring_no_edge_can_leave():
+    # Each edge's neighbors are parallel
+    square = [(0, 0), (1, 0), (1, 1), (0, 1)]
+    assert shapes._simplified(square, 3).tolist() == [list(p) for p in square]
+
+
+def test_simplified_keeps_a_small_ring():
+    triangle = [(0, 0), (1, 0), (0, 1)]
+    assert shapes._simplified(triangle, 24).tolist() == [list(p) for p in triangle]
+
+
+def holds(shape, block, region, margin_km):
+    """Whether a refinement shape holds a region's points and their margin.
+
+    The margin is drawn as points in ``MARGIN_DIRECTIONS`` around each, so
+    between them it is a little less.
+    """
+    from chiltepin.agents.mpas import _refinement
+
+    least = margin_km * math.cos(math.pi / shapes.MARGIN_DIRECTIONS)
+    return all(
+        _refinement.signed_distance(shape, block, point) <= 1e-6 - least
+        for point in shapes._points(region)
+    )
+
+
+def test_a_simplified_polygon_still_holds_its_region():
+    region = cap(-100, 40, 800, count=200)
+    full = shapes.fit_polygon(region, 60)["polygon"]
+    block = shapes.fit_polygon(region, 60, max_vertices=12)["polygon"]
+    assert len(full["vertices"]) > 12 >= len(block["vertices"])
+    assert holds("polygon", {"vertices": block["vertices"]}, region, 60)
+
+
+@pytest.mark.parametrize("shape", ["circle", "ellipse", "polygon", "rectangle"])
+def test_refinement_shapes_hold_their_region(shape):
+    region = ellipse(10, 50, 900, 400, 30)
+    ((made, block),) = shapes.refinement_shape(region, shape, 80).items()
+    assert made == ("polygon" if shape == "rectangle" else shape)
+    assert holds(made, block, region, 80)
+    if made == "polygon":
+        # No inside point, which only create_region's polygons have
+        assert list(block) == ["vertices"]
+        count = 4 if shape == "rectangle" else shapes.MAX_REFINEMENT_VERTICES
+        assert 3 <= len(block["vertices"]) <= count
+
+
+def test_refinement_shape_of_an_unknown_shape():
+    with pytest.raises(ValueError, match="Unknown shape 'channel'"):
+        shapes.refinement_shape(cap(0, 0, 500), "channel", 50)
+
+
+def test_margin_is_the_buffer_or_a_tenth_of_the_region():
+    region = cap(0, 0, 1000)
+    tenth = shapes.MARGIN_FRACTION * shapes.diameter_km(region)
+    assert shapes.margin_km(region, 50) == pytest.approx(tenth)
+    assert shapes.margin_km(region, 500) == 500

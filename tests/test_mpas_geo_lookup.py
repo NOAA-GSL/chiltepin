@@ -761,3 +761,44 @@ def test_real_outlines_fit_every_shape(real_boundaries, name, method, shape):
             "polygon": inside_polygon,
         }[kind]
     assert inside(block, shapes._points(region)).all()
+
+
+# Loading boundaries once
+
+
+def test_boundaries_are_loaded_once_until_their_layers_change(monkeypatch, boundaries):
+    import os
+    import threading
+
+    loads = []
+    load = geo._Boundaries
+
+    def counted(data_dir):
+        loads.append(data_dir)
+        return load(data_dir)
+
+    monkeypatch.setattr(geo, "_Boundaries", counted)
+    monkeypatch.setattr(geo, "_LOADED", threading.local())
+    first = geo._boundaries_of(boundaries)
+    assert geo._boundaries_of(boundaries) is first
+    assert len(loads) == 1
+    # Downloaded again, the layers are loaded again
+    path = plot.layer_path(boundaries, geo.COUNTRIES)
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    assert geo._boundaries_of(boundaries) is not first
+    assert len(loads) == 2
+    # Each thread has its own
+    other = []
+    thread = threading.Thread(
+        target=lambda: other.append(geo._boundaries_of(boundaries))
+    )
+    thread.start()
+    thread.join()
+    assert other[0] is not geo._boundaries_of(boundaries)
+    assert len(loads) == 3
+
+
+def test_missing_boundaries_fail_to_load(tmp_path):
+    with pytest.raises(shapefile.ShapefileException):
+        geo._boundaries_of(tmp_path / "missing")

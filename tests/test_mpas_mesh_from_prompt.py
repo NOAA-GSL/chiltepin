@@ -102,6 +102,25 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
         assert conus["resolution"] == "3km"
         assert_covers_the_contiguous_states(conus)
 
+        # Nested refinements, only read, since the mesh is large to make. The
+        # prompt does not say Colorado is inside, so a model may answer with
+        # the two side by side, and is then asked again.
+        refined = await agent.mesh_config_from_prompt(
+            "A global mesh with 15 km over the contiguous United States, and 3 km "
+            "over Colorado",
+            MODEL,
+            **options,
+        )
+        assert "regional" not in refined
+        (states,) = refined["refinements"]
+        (colorado,) = states["refinements"]
+        assert (states["resolution"], colorado["resolution"]) == ("15km", "3km")
+        assert float(refined["resolution"][:-2]) > 15
+        # Colorado is 37N to 41N and 109W to 102W, and its polygon holds it
+        # and its margin
+        for lat, lon in colorado["polygon"]["vertices"]:
+            assert 31 < lat < 47 and -116 < lon < -95, (lat, lon)
+
         # A small mesh cut from the 480km global mesh, and drawn. A region
         # must reach at least two cells from its center, as this one does.
         result = await agent.generate_mesh(
