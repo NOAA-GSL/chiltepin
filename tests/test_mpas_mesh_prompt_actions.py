@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 from concurrent.futures import Future
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -741,10 +741,18 @@ def overlap_checks(monkeypatch, behavior, *errors):
     return checked
 
 
-def refined_result(name):
+ANSWER = {
+    "refinements": [
+        {"region_names": ["Big"]},
+        {"region_names": ["Small", "Hole"], "inside": 0},
+    ]
+}
+
+
+def refined_result(name, answer=ANSWER):
     return {
         "mesh_config": {**REFINED, "name": name},
-        "answer": {"name": name},
+        "answer": {"name": name, **answer},
         "labels": LABELS,
     }
 
@@ -773,7 +781,7 @@ async def test_the_model_is_asked_again_when_refinements_meet(monkeypatch, behav
     assert second.kwargs == {
         "executor": ["service"],
         "correction": (
-            {"name": "first"},
+            {"name": "first", **ANSWER},
             "The transitions of the refinement over Small and refinements[1] overlap",
         ),
     }
@@ -798,14 +806,45 @@ async def test_an_answer_again_without_refinements_is_refused(monkeypatch, behav
         await behavior.mesh_config_from_prompt("Big", MODEL)
     assert str(info.value) == (
         "The prompt cannot be made into a mesh: The transitions of the refinement "
-        "over Small and refinements[1] overlap"
+        "over Small and refinements[1] overlap. Asked again, the model left out "
+        "Big, Hole, Small"
     )
     assert len(checked) == 1
 
 
+async def test_an_answer_again_leaving_out_a_place_is_refused(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    fewer = {"refinements": [{"region_names": ["Big", "Small"]}]}
+    reads(
+        monkeypatch, behavior, refined_result("first"), refined_result("again", fewer)
+    )
+    checked = overlap_checks(monkeypatch, behavior, MEETING, None)
+    with pytest.raises(ValueError, match="Asked again, the model left out Hole$"):
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert len(checked) == 1
+
+
+async def test_an_answer_again_that_cannot_be_made_says_why_it_was_asked(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"), {"error": "No place X"})
+    overlap_checks(monkeypatch, behavior, MEETING)
+    with pytest.raises(ValueError) as info:
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert str(info.value) == (
+        "The prompt cannot be made into a mesh: No place X, when asked again "
+        "because: The transitions of the refinement over Small and refinements[1] "
+        "overlap"
+    )
+
+
 async def test_an_answer_again_with_one_region_is_not_checked(monkeypatch, behavior):
     mark_prompting_installed(behavior)
-    single = {"mesh_config": {**REFINED, "refinements": [REGION]}}
+    single = {
+        "mesh_config": {**REFINED, "refinements": [REGION]},
+        "answer": {"refinements": [{"region_names": ["Big", "Small", "Hole"]}]},
+    }
     reads(monkeypatch, behavior, refined_result("first"), single)
     checked = overlap_checks(monkeypatch, behavior, MEETING)
     assert await behavior.mesh_config_from_prompt("Big", MODEL) == single["mesh_config"]
@@ -839,12 +878,19 @@ async def test_a_model_failing_when_asked_again_says_why_it_was(monkeypatch, beh
     )
 
 
-async def test_reading_a_prompt_needs_compute(monkeypatch, behavior):
-    mark_prompting_installed(behavior)
-    define_resources(monkeypatch, "service")
+@pytest.mark.parametrize(
+    ("defined", "missing"), [(["service"], "'compute'"), ([], "'service'")]
+)
+async def test_reading_a_prompt_needs_compute_first(
+    monkeypatch, behavior, defined, missing
+):
+    define_resources(monkeypatch, *defined)
+    install = AsyncMock()
+    monkeypatch.setattr(behavior, "install_prompting", install)
     task = reads(monkeypatch, behavior, refined_result("first"))
-    with pytest.raises(RuntimeError, match="'compute'"):
+    with pytest.raises(RuntimeError, match=missing):
         await behavior.mesh_config_from_prompt("Big", MODEL)
+    install.assert_not_awaited()
     task.assert_not_called()
 
 

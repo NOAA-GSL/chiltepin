@@ -539,9 +539,9 @@ def nested(levels):
                     {"resolution": "3km", "region_names": ["Narrow"], "inside": 0},
                 ]
             },
-            "The refinement over Five needs a resolution the prompt gives: at 9.0+4 "
-            "km it is under 100 cells across. It must be coarser than its "
-            "refinements' 3 km.",
+            "The refinement over Five needs a resolution the prompt gives: at 9km it "
+            "is under 100 cells across. It must be coarser than its "
+            "refinements' 3km.",
         ),
         (
             "A limited area mesh of Five with 3 km over Hole",
@@ -561,8 +561,8 @@ def nested(levels):
                 ],
             },
             "The refinement over Huge needs a resolution the prompt gives: none can "
-            "be inferred. It must be coarser than its refinements' 20 km and finer "
-            "than 60 km.",
+            "be inferred. It must be coarser than its refinements' 20km and finer "
+            "than 60km.",
         ),
         (
             "A limited area mesh of Huge with 12 km over Big, cut from a 30 km mesh",
@@ -600,13 +600,14 @@ def nested(levels):
                 "resolution": "20000km",
                 "refinements": [{"resolution": "60km", "region_names": ["Big"]}],
             },
-            "A refined mesh cannot be made at 20000km. Its resolutions can be from "
-            "0.91 km to 3840 km",
+            "The background is 20000km, coarser than the 5120km a global mesh can "
+            "be made at",
         ),
         (
             "A global mesh with 0.001 km over Small",
             {"refinements": [{"resolution": "0.001km", "region_names": ["Small"]}]},
-            "A refined mesh cannot be made at 0.001km",
+            "The background needs a resolution the prompt gives: it must be coarser "
+            "than 0.001km, and at most 5120km",
         ),
         (
             "A global mesh with 15 km over Small inside 3 km over Big",
@@ -835,3 +836,105 @@ def test_refinement_labels_of_a_limited_area():
         "refinements[0].refinements[0]": "the refinement over Small",
     }
     assert prompt.refinement_labels(MeshPromptResponse(name="u")) == {}
+
+
+# Resolutions at the ends of what can be made
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (
+            {"refinements": [{"resolution": "5200km", "region_names": ["Big"]}]},
+            "The refinement over Big is 5200km, coarser than the 5120km",
+        ),
+        (
+            {
+                "region_names": ["Big"],
+                "resolution": "6000km",
+                "refinements": [{"resolution": "60km", "region_names": ["Big"]}],
+            },
+            "The limited area over Big is 6000km, coarser than the 5120km",
+        ),
+        (
+            {"refinements": [{"resolution": "2000km", "region_names": ["Huge"]}]},
+            "The background needs a resolution the prompt gives: it must be coarser "
+            "than 2000km, and at most 5120km",
+        ),
+    ],
+)
+def test_resolutions_too_coarse_for_a_mesh(looked_up, fields, message):
+    with pytest.raises(ValueError, match=message):
+        request("A mesh", **fields)
+
+
+def test_a_coarse_region_has_a_background_three_times_it(looked_up):
+    config = request(
+        "A global mesh with 1500 km over Huge",
+        refinements=[{"resolution": "1500km", "region_names": ["Huge"]}],
+    )
+    assert config["resolution"] == km(3 * made(1500))
+
+
+def test_refinements_finer_than_a_global_mesh_are_left_to_generate_mesh(looked_up):
+    # generate_mesh takes refinements finer than its finest global mesh
+    config = request(
+        "A global mesh with 0.4 km over Hole",
+        refinements=[{"resolution": "0.4km", "region_names": ["Hole"]}],
+    )
+    assert config["refinements"][0]["resolution"] == "0.4km"
+
+
+# Limited areas past a hemisphere
+
+
+@pytest.mark.parametrize(
+    ("fields", "reach"),
+    [
+        ({"resolution": "300km", "refinements": [{"resolution": "60km"}]}, 111),
+        # 4 and 3 times 30 km are both too coarse for these transitions
+        ({"refinements": [{"resolution": "30km"}], "transition_scale": 3}, 93),
+    ],
+)
+def test_a_limited_area_past_a_hemisphere_is_refused(looked_up, fields, reach):
+    fields["refinements"][0]["region_names"] = ["Big"]
+    with pytest.raises(ValueError) as info:
+        request("A limited area mesh of Big", region_names=["Big"], **fields)
+    assert str(info.value) == (
+        f"The limited area over Big, with its refinements' transitions, reaches "
+        f"{reach} degrees from its middle, past a hemisphere. Ask for a global mesh "
+        "with these refinements instead, or for finer cells in the limited area"
+    )
+
+
+def test_a_limited_area_past_a_hemisphere_at_four_times_is_three(looked_up):
+    # Big is too narrow for 40 km cells, which the agent's checks refuse
+    # later, so only the limited area's resolution counts here
+    config = request(
+        "A limited area mesh of Big",
+        region_names=["Big"],
+        transition_scale=2,
+        refinements=[{"resolution": "40km", "region_names": ["Big"]}],
+    )
+    assert config["refinements"][0]["resolution"] == "120km"
+
+
+def test_a_limited_area_whose_cut_fails_at_four_times_is_three(monkeypatch, looked_up):
+    from chiltepin.agents.mpas import _region_shapes
+
+    fit = _region_shapes.regional_config
+
+    def regional_config(points, method, shape, area, margin):
+        if area > 100:
+            raise _region_shapes.RegionTooLarge("Too large")
+        return fit(points, method, shape, area, margin)
+
+    monkeypatch.setattr(_region_shapes, "regional_config", regional_config)
+    # Wide enough at any resolution, so only the cut decides
+    monkeypatch.setattr(_refinement, "MIN_CELLS_ACROSS", 1)
+    config = request(
+        "A limited area mesh of Big",
+        region_names=["Big"],
+        refinements=[{"resolution": "30km", "region_names": ["Big"]}],
+    )
+    assert config["refinements"][0]["resolution"] == "90km"

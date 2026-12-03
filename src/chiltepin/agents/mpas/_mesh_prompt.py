@@ -627,6 +627,8 @@ MADE_AS = {"polygon": ("polygon", "rectangle")}
 # many of its cells past the cut, since create_region adds its boundary layers,
 # 8 rows of cells, outside the cut's edge, so they have the area's resolution
 CUT_BOUNDARY_ROWS = 9
+# A limited area with refinements reaches at most this far from its middle
+HEMISPHERE_DEGREES = 90.0
 # The shapes a refinement, or a limited area holding refinements, is tried as,
 # in order, when the prompt names none: the polygon wastes the least space
 DEFAULT_REFINEMENT_SHAPES = ("polygon", "ellipse", "circle")
@@ -977,37 +979,55 @@ def refined_request(
     # division when the request is made
     texts: Dict[float, str] = {}
 
+    # The coarsest resolution a global mesh can be made at, as generate_mesh
+    # checks it. A region coarser than that is coarser than its background.
+    coarsest_made = _global_mesh.DIVISION_FACTOR / (_global_mesh.MIN_DIVISION - 0.5)
+
     def snapped(km: float, text: str) -> float:
         """Return the resolution ``text`` is made at, which is ``km``."""
-        if not _global_mesh.division_valid(_global_mesh.division(km)):
-            finest = _global_mesh.nominal_spacing_km(_global_mesh.MAX_DIVISION)
-            coarsest = _global_mesh.nominal_spacing_km(_global_mesh.MIN_DIVISION)
-            raise ValueError(
-                f"A refined mesh cannot be made at {text}. Its resolutions can be "
-                f"from {finest:.2f} km to {coarsest:.0f} km"
-            )
         used = _refinement.snapped_km(km)[0]
         texts.setdefault(used, text)
         return used
 
-    def inferred(km: float) -> float:
-        """Return the resolution of one inferred as ``km``, written rounded."""
-        text = normalize_resolution(round(km, 2))
+    def given_km(text: str, what: str) -> float:
+        """Return the resolution a prompt gives, if a mesh can have it."""
+        km = _km(text)
+        if km > coarsest_made:
+            raise ValueError(
+                f"{what} is {text}, coarser than the {coarsest_made:.0f}km a "
+                "global mesh can be made at"
+            )
+        return snapped(km, text)
+
+    def inferred(km: float) -> Optional[float]:
+        """Return the resolution of one inferred as ``km``, written rounded.
+
+        None if a mesh cannot have it.
+        """
+        rounded = round(km, 2)
+        if not 0 < rounded <= coarsest_made:
+            return None
+        text = normalize_resolution(rounded)
         return snapped(_km(text), text)
 
     explicit = {
-        number: snapped(_km(entry.resolution), entry.resolution)
+        number: given_km(
+            entry.resolution, f"The refinement over {', '.join(entry.region_names)}"
+        )
         for number, entry in enumerate(entries)
         if entry.resolution is not None
     }
     given_area = None
     given = answer.background_resolution
     if regional and answer.resolution:
-        given_area = snapped(_km(answer.resolution), answer.resolution)
+        given_area = given_km(
+            answer.resolution,
+            f"The limited area over {', '.join(answer.region_names)}",
+        )
     elif not regional:
         # A global mesh's resolution is its background's
         given = answer.resolution or given
-    given_background = snapped(_km(given), given) if given else None
+    given_background = given_km(given, "The background") if given else None
     # What a region at the top must be finer than, if the prompt gives it
     top_bound = given_area if regional and given_area else given_background
 
@@ -1026,15 +1046,26 @@ def refined_request(
         return [
             km
             for km in dict.fromkeys(found)
-            if km > coarsest and (bound is None or km < bound)
+            if km is not None and km > coarsest and (bound is None or km < bound)
         ]
+
+    def background_of(coarsest: float) -> float:
+        """Return the background's resolution, if the prompt leaves it out."""
+        for ratio in REFINEMENT_RATIOS:
+            km = inferred(ratio * coarsest)
+            if km is not None:
+                return km
+        raise ValueError(
+            f"The background needs a resolution the prompt gives: it must be "
+            f"coarser than {texts[coarsest]}, and at most {coarsest_made:.0f}km"
+        )
 
     def needs(what: str, coarsest: float, bound: Optional[float], why: str):
         """Return the error for a region whose resolution cannot be inferred."""
-        within = f" and finer than {bound:.4g} km" if bound is not None else ""
+        within = f" and finer than {texts[bound]}" if bound is not None else ""
         return ValueError(
             f"{what} needs a resolution the prompt gives: {why}. It must be "
-            f"coarser than its refinements' {coarsest:.4g} km{within}."
+            f"coarser than its refinements' {texts[coarsest]}{within}."
         )
 
     def grown(shape: str, block: Dict[str, Any], width: float):
@@ -1122,7 +1153,8 @@ def refined_request(
                 what,
                 coarsest,
                 bound,
-                f"at {km:.4g} km it is under {_refinement.MIN_CELLS_ACROSS} cells across",
+                f"at {texts[km]} it is under {_refinement.MIN_CELLS_ACROSS} cells "
+                "across",
             )
         resolution[number], blocks[number] = km, block
 
@@ -1139,7 +1171,7 @@ def refined_request(
     coarsest_top = max(resolution[number] for number in tops)
     refinements = [tree(number) for number in tops]
     if not regional:
-        background = given_background or inferred(REFINEMENT_RATIOS[0] * coarsest_top)
+        background = given_background or background_of(coarsest_top)
         config: Dict[str, Any] = {
             "resolution": written(background),
             "name": answer.name,
@@ -1172,6 +1204,9 @@ def refined_request(
             core_points = np.concatenate((edge, points))
             return regional_block, fitted(core_points, [shape], what, 0.0)[1]
 
+        # The first resolution the area can be cut at, and why the last
+        # could not be
+        failure = ValueError()
         for area in choices:
             points = with_kids(places, tops, area)
             shapes = shapes_of(answer.shape)
@@ -1183,19 +1218,34 @@ def refined_request(
                 except ValueError as e:
                     reasons.append(str(e))
             else:
-                if len(shapes) == 1:
-                    raise ValueError(reasons[0])
-                raise ValueError(" ".join(reasons))
+                failure = ValueError(" ".join(reasons))
+                continue
+            # Past a hemisphere, the smallest shape around the cut's edge can
+            # be the one around the far side, so the core is not fitted there
+            ((cut_shape, cut_block),) = regional_block["create_region"].items()
+            reach = math.degrees(
+                _refinement.reach_km(cut_shape, cut_block) / _refinement.EARTH_RADIUS_KM
+            )
+            if reach > HEMISPHERE_DEGREES:
+                failure = ValueError(
+                    f"{what}, with its refinements' transitions, reaches "
+                    f"{reach:.0f} degrees from its middle, past a hemisphere. Ask "
+                    "for a global mesh with these refinements instead, or for "
+                    "finer cells in the limited area"
+                )
+                continue
             if given_area is not None or wide_enough(core, area):
                 break
-        else:
-            raise needs(
+            failure = needs(
                 what,
                 coarsest_top,
                 given_background,
-                f"at {area:.4g} km it is under {_refinement.MIN_CELLS_ACROSS} cells across",
+                f"at {texts[area]} it is under {_refinement.MIN_CELLS_ACROSS} "
+                "cells across",
             )
-        background = given_background or inferred(REFINEMENT_RATIOS[0] * area)
+        else:
+            raise failure
+        background = given_background or background_of(area)
         config = {
             "resolution": written(background),
             "name": answer.name,

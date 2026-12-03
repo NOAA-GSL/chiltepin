@@ -3511,33 +3511,36 @@ class _MeshBehavior:
         more, since it may have put a place beside the one holding it.
         """
         margin = self._validate_prompt(prompt, model, buffer_km, reasoning_effort)
-        await self.install_prompting()
         # Refinements are checked on compute, and nearly every mesh a prompt
-        # asks for is made there, so both are needed before the model is asked
+        # asks for is made there, so both are needed before anything is done
         self._require_resources("Reading a prompt", "service", "compute")
+        await self.install_prompting()
         result = await self._prompt_result(prompt, model, margin, reasoning_effort)
         if self._regions_may_meet(result["mesh_config"]):
             try:
                 await self._check_overlaps(result["mesh_config"])
             except ValueError as e:
                 reason = self._named_regions(str(e), result.get("labels", {}))
+                first = result
                 try:
                     result = await self._prompt_result(
                         prompt,
                         model,
                         margin,
                         reasoning_effort,
-                        correction=(result["answer"], reason),
+                        correction=(first["answer"], reason),
                     )
-                except RuntimeError as again:
-                    raise RuntimeError(
+                except (RuntimeError, ValueError) as again:
+                    raise type(again)(
                         f"{again}, when asked again because: {reason}"
                     ) from None
-                # An answer that drops the refinements no longer says what the
-                # prompt asks for
-                if "refinements" not in result["mesh_config"]:
+                # An answer that drops places no longer says what the prompt
+                # asks for
+                dropped = self._refined_places(first) - self._refined_places(result)
+                if dropped:
                     raise ValueError(
-                        f"The prompt cannot be made into a mesh: {reason}"
+                        f"The prompt cannot be made into a mesh: {reason}. Asked "
+                        f"again, the model left out {', '.join(sorted(dropped))}"
                     ) from None
                 if self._regions_may_meet(result["mesh_config"]):
                     try:
@@ -3548,6 +3551,16 @@ class _MeshBehavior:
                             f"The prompt cannot be made into a mesh: {reason}"
                         ) from None
         return result["mesh_config"], result.get("fallback")
+
+    @staticmethod
+    def _refined_places(result: Dict[str, Any]) -> set:
+        """Return the places of the refinements of a prompt's answer."""
+        answer = result.get("answer", {})
+        return {
+            name
+            for refinement in answer.get("refinements", ())
+            for name in refinement.get("region_names", ())
+        }
 
     @staticmethod
     def _regions_may_meet(mesh_config: Dict[str, Any]) -> bool:

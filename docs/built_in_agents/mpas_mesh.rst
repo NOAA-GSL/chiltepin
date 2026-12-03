@@ -58,7 +58,8 @@ Requirements
 * For meshes from prompts, the ``mpas`` and ``llm`` extras on the ``service``
   resource, where prompts are read, network access there to the model's
   provider and to Natural Earth, and the model's credentials in its
-  environment, as described in `Meshes from Prompts`_:
+  environment, as described in `Meshes from Prompts`_. Reading a prompt also
+  needs the ``compute`` resource:
 
   .. code-block:: console
 
@@ -140,15 +141,15 @@ Pass these arguments to ``manager.launch(MeshAgent, ...)``:
 ``agent_workflow_config``
    Configuration dictionary defining the resources the agent will use to run
    its tasks. Must define a ``service`` resource having internet access, a
-   ``compute`` resource if meshes will be partitioned, regional or made with
-   JIGSAW, and an ``mpi`` resource if global meshes will be made, as described
-   below.
+   ``compute`` resource if meshes will be partitioned, regional, made with
+   JIGSAW or read from prompts, and an ``mpi`` resource if global meshes will
+   be made, as described below.
 
 ``agent_workflow_include``
    Optional resource-label list restricting which configured resources are
    loaded. If supplied, it must include ``"service"``, ``"compute"`` if
-   meshes will be partitioned, regional or made with JIGSAW, and ``"mpi"`` if
-   global meshes will be made.
+   meshes will be partitioned, regional, made with JIGSAW or read from
+   prompts, and ``"mpi"`` if global meshes will be made.
 
 ``agent_workflow_run_dir``
    Optional directory for the agent's workflow runtime files. Use a unique
@@ -1236,10 +1237,14 @@ A prompt with refinements that cannot be made raises ``ValueError`` saying
 why: refinements with ``project_hexes``, which makes only uniform meshes; a
 refinement, or a limited area with refinements, that is a latitude band; a
 global mesh that leaves out places, or names a method; a refinement with
-neither a resolution nor refinements inside it; places that fit no shape; or
-refinements nested more than 5 levels, or 4 in a limited area, which is a
-level itself. A refinement too narrow for 100 of the cells the prompt gives
-it is refused by the check of every request.
+neither a resolution nor refinements inside it; a resolution coarser than the
+5120 km a global mesh can be made at; a refinement no finer than the one
+around it; places that fit no shape; a limited area that, with its
+refinements' transitions, reaches past a hemisphere, which is better made as
+a global mesh with those refinements; or refinements nested more than 5
+levels, or 4 in a limited area, which is a level itself. A refinement too
+narrow for 100 of the cells the prompt gives it is refused by the check of
+every request.
 
 The regions of a prompt's request must also be apart by their transitions,
 or inside the region holding them. This is checked on the ``compute``
@@ -1247,7 +1252,8 @@ resource. If they are
 not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
 model did not put inside the one holding it, the model is told why and asked
 once more, since it can fix the second. If its answer still cannot be made,
-the prompt is refused with the reason. Messages name a prompt's regions by
+or leaves out places the first answer's refinements covered, the prompt is
+refused with the reason. Messages name a prompt's regions by
 their places, as "the refinement over Colorado".
 
 Credentials
