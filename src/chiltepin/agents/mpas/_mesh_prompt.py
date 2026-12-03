@@ -527,6 +527,9 @@ def places_left_out(
         finest = math.inf if resolution is None else snapped_km(_km(resolution))[0]
         fine = [(shape, value) for shape, value, km in regions if km <= finest]
         points = _points(lookup(names, exclude))
+        # The agent's regions hold their places with a margin, so their hull
+        # corners stand for them. A polygon drawn through the corners alone, or
+        # two regions with a gap between them covering the corners, would pass.
         corners = points[_hull(*aeqd(points, _circle_center(points)))]
         inside = np.zeros(len(corners), dtype=bool)
         for shape, value in fine:
