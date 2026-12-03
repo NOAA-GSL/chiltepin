@@ -362,6 +362,12 @@ class MeshPromptResponse(BaseModel):
     def check_names(cls, value: Any) -> List[str]:
         return _names(value)
 
+    @field_validator("region_names")
+    @classmethod
+    def check_whole_globe(cls, value: List[str]) -> List[str]:
+        # Small models name the globe as a place, for a global mesh
+        return [name for name in value if _words(name) not in WHOLE_GLOBE]
+
     @field_validator("upper_lat", "lower_lat")
     @classmethod
     def check_latitude(cls, value: Optional[float]) -> Optional[float]:
@@ -372,6 +378,10 @@ class MeshPromptResponse(BaseModel):
     @model_validator(mode="after")
     def check_refinements(self) -> "MeshPromptResponse":
         for number, refinement in enumerate(self.refinements):
+            # A refinement inside itself, as small models write one inside the
+            # mesh, is inside no other
+            if refinement.inside == number:
+                refinement.inside = None
             # A band has no places, and is refused with the reason
             if not refinement.region_names and refinement.shape != "channel":
                 raise ValueError(
@@ -379,8 +389,10 @@ class MeshPromptResponse(BaseModel):
                 )
             if refinement.inside is not None and refinement.inside >= number:
                 raise ValueError(
-                    f"refinement {number} is inside refinement {refinement.inside}, "
-                    "which must come before it in the list"
+                    f"refinement {number} has inside {refinement.inside}, but "
+                    "inside must be the number of an earlier refinement in the "
+                    "list, counting from 0, that this one is within, or null if "
+                    "it is within none"
                 )
         return self
 
@@ -748,6 +760,110 @@ def _named(prompt: str, table, places: Sequence[str] = ()) -> set:
     }
 
 
+# Names of the whole globe, which a global mesh covers
+WHOLE_GLOBE = {
+    "global",
+    "globe",
+    "the globe",
+    "world",
+    "the world",
+    "whole world",
+    "the whole world",
+    "entire world",
+    "earth",
+    "the earth",
+    "worldwide",
+}
+# Words that ask for a global mesh
+GLOBAL_WORDS = {
+    "global": (
+        "global",
+        "globe",
+        "worldwide",
+        "world wide",
+        "whole world",
+        "entire world",
+        "whole earth",
+        "entire earth",
+    )
+}
+
+
+def as_meant(answer: MeshPromptResponse, prompt: Optional[str]) -> MeshPromptResponse:
+    """Return an answer as a prompt for a global mesh means it.
+
+    Small models answer "a global mesh with 15 km over the US and 3 km over
+    Colorado" with the US as the mesh's places, which would make a limited
+    area of it. When the prompt asks for a global mesh, names no method, and
+    gives no global mesh to cut from, the answer's places are its outermost
+    refinement instead, at its resolution and shape, holding its other
+    refinements, as a limited area's places hold them. If that resolution is
+    not coarser than theirs, it is theirs, as for "a global mesh with a 3 km
+    circle over Colorado" answered with 3 km over the US, and the places are
+    left out. A global mesh's resolution not coarser than its top-level
+    refinements', as small models give one of theirs for it, is left out, so
+    the background is inferred. Other answers are as they are.
+    """
+    if answer.is_global and answer.resolution and answer.background_resolution is None:
+        tops = [
+            _km(e.resolution)
+            for e in answer.refinements
+            if e.inside is None and e.resolution
+        ]
+        if tops and _km(answer.resolution) <= max(tops):
+            return answer.model_copy(update={"resolution": None})
+    if (
+        prompt is None
+        or answer.is_global
+        or not answer.refinements
+        or answer.background_resolution is not None
+    ):
+        return answer
+    places = [*answer.region_names, *answer.exclude_names] + [
+        name for e in answer.refinements for name in (*e.region_names, *e.exclude_names)
+    ]
+    if not _named(prompt, GLOBAL_WORDS, places) or methods_named(prompt, places):
+        return answer
+    held_km = [_km(e.resolution) for e in answer.refinements if e.resolution]
+    if answer.resolution and held_km and _km(answer.resolution) <= min(held_km):
+        # The mesh's places and resolution are its refinements'
+        return answer.model_copy(
+            update={
+                "resolution": None,
+                "region_names": [],
+                "exclude_names": [],
+                "shape": None,
+                "method": None,
+                "refinements": [
+                    entry.model_copy(update={"shape": entry.shape or answer.shape})
+                    for entry in answer.refinements
+                ],
+            }
+        )
+    outer = RefinementAnswer(
+        resolution=answer.resolution,
+        region_names=answer.region_names,
+        exclude_names=answer.exclude_names,
+        shape=answer.shape,
+    )
+    held = [
+        entry.model_copy(
+            update={"inside": 0 if entry.inside is None else entry.inside + 1}
+        )
+        for entry in answer.refinements
+    ]
+    return answer.model_copy(
+        update={
+            "resolution": None,
+            "region_names": [],
+            "exclude_names": [],
+            "shape": None,
+            "method": None,
+            "refinements": [outer, *held],
+        }
+    )
+
+
 def methods_named(prompt: str, places: Sequence[str] = ()) -> set:
     """Return the methods a prompt names, such as "limited area".
 
@@ -874,6 +990,7 @@ def mesh_request(
         regional_config,
     )
 
+    answer = as_meant(answer, prompt)
     if answer.refinements:
         return (
             refined_request(

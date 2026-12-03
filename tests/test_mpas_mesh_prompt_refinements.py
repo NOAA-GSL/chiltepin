@@ -61,7 +61,7 @@ def looked_up(monkeypatch):
         calls.append((names, exclude_names, data_dir, nominatim_contact, cache_dir))
         (name,) = names
         name = SAME.get(name, name)
-        if name == "World":
+        if name == "Ring":
             # Points around the equator, which no shape holds
             return _unit(np.linspace(0, 360, 72, endpoint=False), np.zeros(72))
         return box(*PLACES[name])
@@ -171,12 +171,9 @@ def test_invalid_transition_scales(scale):
     [
         ([{"resolution": "3km"}], "refinement 0 needs the names of the places"),
         (
-            [{"region_names": ["Small"], "inside": 0}],
-            "refinement 0 is inside refinement 0, which must come before it",
-        ),
-        (
             [{"region_names": ["Big"]}, {"region_names": ["Small"], "inside": 2}],
-            "refinement 1 is inside refinement 2",
+            "refinement 1 has inside 2, but inside must be the number of an "
+            "earlier refinement",
         ),
     ],
 )
@@ -517,23 +514,23 @@ def nested(levels):
             "the region reaches past a hemisphere.* Use a circle or an ellipse",
         ),
         (
-            "A global mesh with 60 km over World",
-            {"refinements": [{"resolution": "60km", "region_names": ["World"]}]},
-            "The refinement over World fits no shape. As a polygon: .* As an? "
+            "A global mesh with 60 km over Ring",
+            {"refinements": [{"resolution": "60km", "region_names": ["Ring"]}]},
+            "The refinement over Ring fits no shape. As a polygon: .* As an? "
             "ellipse: .* As a circle: ",
         ),
         (
-            "A 60 km limited area mesh of World with 15 km over Zero and Antipode",
+            "A 60 km limited area mesh of Ring with 15 km over Zero and Antipode",
             {
                 "resolution": "60km",
-                "region_names": ["World"],
+                "region_names": ["Ring"],
                 "refinements": [
                     {"resolution": "15km", "region_names": ["Zero"]},
                     {"resolution": "15km", "region_names": ["Antipode"]},
                 ],
             },
-            "The limited area over World does not fit a polygon.* The limited "
-            "area over World does not fit a circle. The region surrounds",
+            "The limited area over Ring does not fit a polygon.* The limited "
+            "area over Ring does not fit a circle. The region surrounds",
         ),
         (
             "A global mesh with 3 km over Narrow inside Five",
@@ -1144,8 +1141,8 @@ def test_places_left_out_of_a_fitted_ellipse_and_without_exclusions(looked_up):
 def test_multi_shape_messages_name_shapes_and_leave_out_advice(looked_up):
     with pytest.raises(ValueError) as info:
         request(
-            "A global mesh with 60 km over World",
-            refinements=[{"resolution": "60km", "region_names": ["World"]}],
+            "A global mesh with 60 km over Ring",
+            refinements=[{"resolution": "60km", "region_names": ["Ring"]}],
         )
     message = str(info.value)
     assert "As an ellipse: " in message and "As a polygon: " in message
@@ -1194,3 +1191,138 @@ def test_places_left_out_between_the_regions_of_an_answer(looked_up):
         return parts if names == ["Parts"] else outline(names, exclude)
 
     assert prompt.places_left_out(earlier, ends, lookup) == ["Parts at 10km or finer"]
+
+
+# Answers read as the prompt means them
+
+
+def test_a_refinement_inside_itself_is_inside_none():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"region_names": ["Big"], "inside": 0},
+            {"region_names": ["Small"], "inside": 0},
+        ],
+    )
+    assert [entry.inside for entry in answer.refinements] == [None, 0]
+
+
+def limited(**fields):
+    """Return the answer small models give for a global mesh with refinements."""
+    values = {
+        "name": "m",
+        "resolution": "15km",
+        "region_names": ["Big"],
+        "refinements": [
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "1km", "region_names": ["Hole"], "inside": 0},
+        ],
+    }
+    return MeshPromptResponse(**{**values, **fields})
+
+
+def test_a_global_prompt_answered_as_a_limited_area_is_global():
+    meant = prompt.as_meant(
+        limited(shape="circle"),
+        "A global mesh with 15 km over Big in a circle, 3 km over Small, 1 km "
+        "over Hole",
+    )
+    assert meant.is_global and meant.resolution is None and meant.shape is None
+    assert [
+        (entry.resolution, entry.region_names, entry.inside, entry.shape)
+        for entry in meant.refinements
+    ] == [
+        ("15km", ["Big"], None, "circle"),
+        ("3km", ["Small"], 0, None),
+        ("1km", ["Hole"], 1, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "fields"),
+    [
+        # Not global
+        ("A 15 km mesh of Big with 3 km over Small", {}),
+        # A limited area, cut from a global mesh
+        ("A 15 km limited area mesh of Big, cut from a global 60 km mesh", {}),
+        (
+            "A 15 km mesh of Big cut from a 60 km global mesh",
+            {"background_resolution": "60km"},
+        ),
+        # Global, without refinements to hold
+        ("A global mesh of Big", {"refinements": []}),
+        (None, {}),
+    ],
+)
+def test_other_answers_are_as_they_are(text, fields):
+    answer = limited(**fields)
+    assert prompt.as_meant(answer, text) is answer
+
+
+def test_global_is_not_read_in_a_place_s_name():
+    answer = limited(region_names=["Global City"])
+    assert (
+        prompt.as_meant(answer, "A mesh of Global City with 3 km over Small") is answer
+    )
+
+
+def test_a_global_prompt_answered_as_a_limited_area_makes_a_global_mesh(
+    looked_up, behavior
+):
+    answer = MeshPromptResponse(
+        name="m",
+        resolution="15km",
+        region_names=["Big"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"], "inside": 0}],
+    )
+    config, _ = prompt.mesh_request(
+        answer, "/data", 50, prompt="A global mesh with 15 km over Big, 3 km over Small"
+    )
+    assert "regional" not in config and config["resolution"] == "60km"
+    (big,) = config["refinements"]
+    (small,) = big["refinements"]
+    assert (big["resolution"], small["resolution"]) == ("15km", "3km")
+    checked(behavior, config)
+
+
+@pytest.mark.parametrize("name", ["Global", "the World", "Earth", "worldwide"])
+def test_the_globe_named_as_a_place_is_a_global_mesh(name):
+    answer = MeshPromptResponse(name="g", region_names=[name, "Japan"])
+    assert answer.region_names == ["Japan"]
+    assert MeshPromptResponse(name="g", region_names=[name]).is_global
+
+
+def test_a_global_prompt_answered_with_its_refinements_resolution_leaves_out_places():
+    answer = limited(
+        resolution="3km",
+        shape="circle",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Far"], "shape": "polygon"},
+        ],
+    )
+    meant = prompt.as_meant(
+        answer, "A global mesh with 3 km circles over Small and Far"
+    )
+    assert meant.is_global and meant.resolution is None
+    assert [(e.region_names, e.inside, e.shape) for e in meant.refinements] == [
+        (["Small"], None, "circle"),
+        (["Far"], None, "polygon"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("resolution", "kept"), [("15km", None), ("3km", None), ("60km", "60km")]
+)
+def test_a_global_resolution_no_coarser_than_its_refinements_is_left_out(
+    resolution, kept
+):
+    answer = MeshPromptResponse(
+        name="g",
+        resolution=resolution,
+        refinements=[
+            {"resolution": "15km", "region_names": ["Big"]},
+            {"resolution": "3km", "region_names": ["Small"], "inside": 0},
+        ],
+    )
+    assert prompt.as_meant(answer, None).resolution == kept

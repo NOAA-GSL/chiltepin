@@ -289,6 +289,8 @@ class Answer(str):
 
     refinements = ()
     is_global = True
+    resolution = None
+    background_resolution = None
 
     def model_dump(self, mode):
         assert mode == "json"

@@ -2617,6 +2617,7 @@ class _MeshBehavior:
         from chiltepin.agents.mpas._mesh_prompt import (
             NESTING_FIX,
             MeshPromptResponse,
+            as_meant,
             ask,
             mesh_request,
             places_left_out,
@@ -2625,6 +2626,9 @@ class _MeshBehavior:
         )
 
         def request_of(answer):
+            # As the prompt means it, so its labels and the answer given back
+            # are of the request it makes
+            answer = as_meant(answer, prompt)
             config, fallback = mesh_request(
                 answer,
                 self._boundaries_dir,

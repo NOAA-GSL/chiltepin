@@ -1233,6 +1233,20 @@ turned into a refinement of the request:
   gives it, as in "cut from a 120 km mesh", or else 4 times the limited
   area's.
 
+Small models sometimes put an answer's parts in the wrong fields, so these
+are read as meant:
+
+- A refinement ``inside`` itself is inside no other.
+- "Global", "the world" or "Earth" named as a place stands for the whole
+  globe, so it names no place.
+- A prompt that asks for a global mesh, with "global", "globe" or
+  "worldwide", and names no method or global mesh to cut from, is global even
+  if the answer names the mesh's places. Those places are its outermost
+  refinement, at the answer's resolution, holding the others, unless that
+  resolution is no coarser than theirs, when they are left out.
+- A global mesh's resolution no coarser than its top-level refinements' is
+  left out, so the background is inferred.
+
 A prompt with refinements that cannot be made raises ``ValueError`` saying
 why: refinements with ``project_hexes``, which makes only uniform meshes; a
 refinement, or a limited area with refinements, that is a latitude band; a
