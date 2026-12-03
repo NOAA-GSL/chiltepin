@@ -57,6 +57,7 @@ def looked_up(monkeypatch):
     def lookup(names, data_dir, exclude_names, nominatim_contact, cache_dir):
         calls.append((names, exclude_names, data_dir, nominatim_contact, cache_dir))
         (name,) = names
+        name = SAME.get(name, name)
         if name == "World":
             # Points around the equator, which no shape holds
             return _unit(np.linspace(0, 360, 72, endpoint=False), np.zeros(72))
@@ -607,7 +608,7 @@ def nested(levels):
             "A global mesh with 0.001 km over Small",
             {"refinements": [{"resolution": "0.001km", "region_names": ["Small"]}]},
             "The background needs a resolution the prompt gives: it must be coarser "
-            "than 0.001km, and at most 5120km",
+            "than 0.001km, and from 0.91km to 5120km",
         ),
         (
             "A global mesh with 15 km over Small inside 3 km over Big",
@@ -859,7 +860,7 @@ def test_refinement_labels_of_a_limited_area():
         (
             {"refinements": [{"resolution": "2000km", "region_names": ["Huge"]}]},
             "The background needs a resolution the prompt gives: it must be coarser "
-            "than 2000km, and at most 5120km",
+            "than 2000km, and from 0.91km to 5120km",
         ),
     ],
 )
@@ -889,22 +890,31 @@ def test_refinements_finer_than_a_global_mesh_are_left_to_generate_mesh(looked_u
 
 
 @pytest.mark.parametrize(
-    ("fields", "reach"),
+    ("fields", "message"),
     [
-        ({"resolution": "300km", "refinements": [{"resolution": "60km"}]}, 111),
+        (
+            {"resolution": "300km", "refinements": [{"resolution": "60km"}]},
+            "^The limited area over Big does not fit a polygon. The region reaches "
+            "92 degrees .* The limited area over Big does not fit an ellipse: with "
+            "its refinements' transitions, it reaches 111 degrees from its middle, "
+            "past a hemisphere. The limited area over Big does not fit a circle: "
+            ".* past a hemisphere. Ask for a global mesh with these refinements "
+            "instead, or for finer cells in the limited area.$",
+        ),
         # 4 and 3 times 30 km are both too coarse for these transitions
-        ({"refinements": [{"resolution": "30km"}], "transition_scale": 3}, 93),
+        (
+            {"refinements": [{"resolution": "30km"}], "transition_scale": 3},
+            "^At 120km: The limited area over Big does not fit a polygon.* At 90km: "
+            "The limited area over Big does not fit a polygon.* past a "
+            "hemisphere. Ask for a global mesh",
+        ),
     ],
 )
-def test_a_limited_area_past_a_hemisphere_is_refused(looked_up, fields, reach):
+def test_a_limited_area_past_a_hemisphere_is_refused(looked_up, fields, message):
     fields["refinements"][0]["region_names"] = ["Big"]
-    with pytest.raises(ValueError) as info:
-        request("A limited area mesh of Big", region_names=["Big"], **fields)
-    assert str(info.value) == (
-        f"The limited area over Big, with its refinements' transitions, reaches "
-        f"{reach} degrees from its middle, past a hemisphere. Ask for a global mesh "
-        "with these refinements instead, or for finer cells in the limited area"
-    )
+    text = "A polygon limited area mesh of Big"
+    with pytest.raises(ValueError, match=message):
+        request(text, region_names=["Big"], **fields)
 
 
 def test_a_limited_area_past_a_hemisphere_at_four_times_is_three(looked_up):
@@ -938,3 +948,143 @@ def test_a_limited_area_whose_cut_fails_at_four_times_is_three(monkeypatch, look
         refinements=[{"resolution": "30km", "region_names": ["Big"]}],
     )
     assert config["refinements"][0]["resolution"] == "90km"
+
+
+@pytest.mark.parametrize(
+    ("shape", "block", "degrees"),
+    [
+        ("circle", {"center_lat": 0, "center_lon": 0, "radius_km": 5000}, 44.96),
+        (
+            "ellipse",
+            {
+                "center_lat": 0,
+                "center_lon": 0,
+                "semi_major_axis_km": 11000,
+                "semi_minor_axis_km": 3000,
+                "orientation_degrees": 0,
+            },
+            98.92,
+        ),
+        # From the inside point, not the middle of the vertices
+        (
+            "polygon",
+            {
+                "vertices": [[0, 0], [0, 10], [10, 10], [10, 0]],
+                "inside_lat": 1,
+                "inside_lon": 1,
+            },
+            math.degrees(
+                _refinement._angle(_refinement.unit(1, 1), _refinement.unit(10, 10))
+            ),
+        ),
+    ],
+)
+def test_how_far_a_cut_reaches(shape, block, degrees):
+    assert prompt.cut_reach_degrees(shape, block) == pytest.approx(degrees, abs=0.01)
+
+
+def test_a_limited_area_has_a_background_three_times_it_if_need_be(looked_up):
+    config = request(
+        "A 1500 km limited area mesh of Huge with 400 km over Big",
+        resolution="1500km",
+        region_names=["Huge"],
+        shape="circle",
+        refinements=[{"resolution": "400km", "region_names": ["Big"]}],
+    )
+    assert config["resolution"] == km(3 * made(1500))
+
+
+def test_a_refinement_too_fine_for_a_background_to_be_inferred(looked_up):
+    with pytest.raises(ValueError) as info:
+        request(
+            "A global mesh with 0.2 km over Hole",
+            refinements=[{"resolution": "0.2km", "region_names": ["Hole"]}],
+        )
+    assert str(info.value) == (
+        "The background needs a resolution the prompt gives: it must be coarser "
+        "than 0.2km, and from 0.91km to 5120km"
+    )
+
+
+def test_messages_write_each_region_s_own_resolution(looked_up):
+    # 990 km and 1000 km are made at one spacing
+    assert made(990) == made(1000)
+    with pytest.raises(ValueError) as info:
+        request(
+            "A global mesh with 990 km over Small inside 1000 km over Big",
+            refinements=[
+                {"resolution": "1000km", "region_names": ["Big"]},
+                {"resolution": "990km", "region_names": ["Small"], "inside": 0},
+            ],
+        )
+    assert str(info.value).endswith(
+        "the one over Small is 990km, not finer than 1000km"
+    )
+
+
+# Whether an answer given again still refines the places of the first
+
+
+def answers(*refinements, **fields):
+    return MeshPromptResponse(name="m", refinements=list(refinements), **fields)
+
+
+SAME = {"BIG": "Big", "the small one": "Small"}
+
+
+def outline(names, exclude):
+    (name,) = names
+    return box(*PLACES[SAME.get(name, name)])
+
+
+@pytest.mark.parametrize(
+    ("again", "left_out"),
+    [
+        # Written another way, and put inside the region holding it
+        (
+            [
+                {"resolution": "15km", "region_names": ["BIG"]},
+                {"resolution": "3km", "region_names": ["the small one"], "inside": 0},
+            ],
+            [],
+        ),
+        # Covered by a larger region at its resolution
+        ([{"resolution": "3km", "region_names": ["Big"]}], []),
+        # Left out, though Small is in Big's coarser cells
+        ([{"resolution": "15km", "region_names": ["Big"]}], ["Small"]),
+        # At coarser cells than it was given
+        (
+            [
+                {"resolution": "15km", "region_names": ["Big"]},
+                {"resolution": "5km", "region_names": ["Small"], "inside": 0},
+            ],
+            ["Small"],
+        ),
+        ([{"resolution": "3km", "region_names": ["Small"]}], ["Big"]),
+    ],
+)
+def test_places_left_out(looked_up, again, left_out):
+    earlier = answers(
+        {"resolution": "15km", "region_names": ["Big"]},
+        {"resolution": "3km", "region_names": ["Small"]},
+    )
+    config = request("A global mesh", refinements=again)
+    assert prompt.places_left_out(earlier, config, outline) == left_out
+
+
+def test_places_left_out_of_a_limited_area(looked_up):
+    earlier = answers(
+        {"resolution": "3km", "region_names": ["Small"]}, region_names=["Big"]
+    )
+    inside = request(
+        "A limited area mesh of Big",
+        region_names=["BIG"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}],
+    )
+    assert prompt.places_left_out(earlier, inside, outline) == []
+    smaller = request(
+        "A limited area mesh of Middle",
+        region_names=["Middle"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}],
+    )
+    assert prompt.places_left_out(earlier, smaller, outline) == ["Big"]

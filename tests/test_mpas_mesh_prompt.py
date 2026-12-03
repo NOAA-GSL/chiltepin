@@ -337,7 +337,10 @@ def test_correction_tells_the_model_why(model):
 def test_the_nesting_fix_keeps_an_answer_nothing_nests_in():
     fix = prompt.NESTING_FIX
     assert "setting its inside to that refinement's number" in fix
-    assert fix.endswith("If none is, give the same answer, as the user asked for it")
+    assert "Use the same place names as before." in fix
+    assert fix.endswith(
+        "If no place is inside another, give the same answer, as the user asked for it"
+    )
 
 
 def test_invalid_answer_is_sent_back(model):

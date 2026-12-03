@@ -475,8 +475,63 @@ def system_prompt() -> str:
 NESTING_FIX = (
     "with each refinement over places inside another refinement's places "
     "inside that refinement, by setting its inside to that refinement's number. "
-    "If none is, give the same answer, as the user asked for it"
+    "Use the same place names as before. If no place is inside another, give "
+    "the same answer, as the user asked for it"
 )
+# A place is checked to be in a request's regions at at most this many of
+# its outline's points
+PLACE_CHECK_POINTS = 400
+
+
+def places_left_out(
+    earlier: MeshPromptResponse, mesh_config: Dict[str, Any], lookup
+) -> List[str]:
+    """Return the places of an earlier answer a request no longer refines.
+
+    The places are those of the earlier answer's refinements, and of its
+    limited area, looked up with ``lookup(names, exclude_names)`` as
+    ``refined_request()`` does, so a place written another way is the same
+    place. One is refined if each of its outline's points, up to
+    ``PLACE_CHECK_POINTS`` of them, is in one of the request's refinements,
+    at the resolution the earlier answer gave it or finer, if it gave one.
+    """
+    from chiltepin.agents.mpas._refinement import signed_distance, snapped_km
+    from chiltepin.agents.mpas._region_shapes import _points
+
+    regions: List[Tuple[str, Dict[str, Any], float]] = []
+
+    def collect(blocks) -> None:
+        for block in blocks:
+            ((shape, value),) = (
+                (key, value)
+                for key, value in block.items()
+                if key not in ("resolution", "refinements")
+            )
+            regions.append((shape, value, snapped_km(_km(block["resolution"]))[0]))
+            collect(block.get("refinements", ()))
+
+    collect(mesh_config.get("refinements", ()))
+    places = [
+        (entry.region_names, entry.exclude_names, entry.resolution)
+        for entry in earlier.refinements
+    ]
+    if not earlier.is_global:
+        places.append((earlier.region_names, earlier.exclude_names, None))
+    left_out = []
+    for names, exclude, resolution in places:
+        finest = math.inf if resolution is None else snapped_km(_km(resolution))[0]
+        fine = [(shape, value) for shape, value, km in regions if km <= finest]
+        points = _points(lookup(names, exclude))
+        every = max(1, math.ceil(len(points) / PLACE_CHECK_POINTS))
+        if not all(
+            any(
+                signed_distance(shape, value, tuple(point)) <= 0
+                for shape, value in fine
+            )
+            for point in points[::every]
+        ):
+            left_out.append(", ".join(names))
+    return left_out
 
 
 def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
@@ -974,64 +1029,56 @@ def refined_request(
                 f"and the one over {', '.join(entry.region_names)} is {depth}"
             )
 
-    # How each resolution the request uses is written: as the prompt gives
-    # it, or for one inferred, to 0.01 km, which is snapped to the same
-    # division when the request is made
-    texts: Dict[float, str] = {}
-
-    # The coarsest resolution a global mesh can be made at, as generate_mesh
-    # checks it. A region coarser than that is coarser than its background.
+    # A resolution is what it is made at, at its icosahedral division, and
+    # how the request writes it: as the prompt gives it, or for one inferred,
+    # to 0.01 km, which is snapped to the same division when it is made
+    Resolution = Tuple[float, str]
+    # What a global mesh can be made at, as generate_mesh checks it. A region
+    # coarser than that is coarser than its background.
     coarsest_made = _global_mesh.DIVISION_FACTOR / (_global_mesh.MIN_DIVISION - 0.5)
+    finest_made = _global_mesh.DIVISION_FACTOR / (_global_mesh.MAX_DIVISION + 0.5)
 
-    def snapped(km: float, text: str) -> float:
-        """Return the resolution ``text`` is made at, which is ``km``."""
-        used = _refinement.snapped_km(km)[0]
-        texts.setdefault(used, text)
-        return used
+    def made(text: str) -> Resolution:
+        return _refinement.snapped_km(_km(text))[0], text
 
-    def given_km(text: str, what: str) -> float:
-        """Return the resolution a prompt gives, if a mesh can have it."""
-        km = _km(text)
-        if km > coarsest_made:
+    def given_res(text: str, what: str) -> Resolution:
+        """Return a resolution the prompt gives, if a mesh can have it."""
+        if _km(text) > coarsest_made:
             raise ValueError(
                 f"{what} is {text}, coarser than the {coarsest_made:.0f}km a "
                 "global mesh can be made at"
             )
-        return snapped(km, text)
+        return made(text)
 
-    def inferred(km: float) -> Optional[float]:
-        """Return the resolution of one inferred as ``km``, written rounded.
-
-        None if a mesh cannot have it.
-        """
+    def inferred(km: float, finest: float = 0.0) -> Optional[Resolution]:
+        """Return the resolution inferred as ``km``, or None if it cannot be."""
         rounded = round(km, 2)
-        if not 0 < rounded <= coarsest_made:
+        if not (0 < rounded <= coarsest_made and rounded >= finest):
             return None
-        text = normalize_resolution(rounded)
-        return snapped(_km(text), text)
+        return made(normalize_resolution(rounded))
 
     explicit = {
-        number: given_km(
+        number: given_res(
             entry.resolution, f"The refinement over {', '.join(entry.region_names)}"
         )
         for number, entry in enumerate(entries)
         if entry.resolution is not None
     }
-    given_area = None
+    given_area: Optional[Resolution] = None
     given = answer.background_resolution
     if regional and answer.resolution:
-        given_area = given_km(
+        given_area = given_res(
             answer.resolution,
             f"The limited area over {', '.join(answer.region_names)}",
         )
     elif not regional:
         # A global mesh's resolution is its background's
         given = answer.resolution or given
-    given_background = given_km(given, "The background") if given else None
+    given_background = given_res(given, "The background") if given else None
     # What a region at the top must be finer than, if the prompt gives it
     top_bound = given_area if regional and given_area else given_background
 
-    def bound_of(number: int) -> Optional[float]:
+    def bound_of(number: int) -> Optional[Resolution]:
         """Return the resolution a refinement's must be finer than, if given."""
         inside = entries[number].inside
         while inside is not None:
@@ -1040,32 +1087,34 @@ def refined_request(
             inside = entries[inside].inside
         return top_bound
 
-    def options(coarsest: float, bound: Optional[float]) -> List[float]:
+    def options(coarsest: Resolution, bound: Optional[Resolution]) -> List[Resolution]:
         """Return the resolutions a region left without one may have."""
-        found = [inferred(ratio * coarsest) for ratio in REFINEMENT_RATIOS]
-        return [
-            km
-            for km in dict.fromkeys(found)
-            if km is not None and km > coarsest and (bound is None or km < bound)
-        ]
+        found: Dict[float, Resolution] = {}
+        for ratio in REFINEMENT_RATIOS:
+            option = inferred(ratio * coarsest[0])
+            if option is not None and option[0] > coarsest[0]:
+                if bound is None or option[0] < bound[0]:
+                    found.setdefault(option[0], option)
+        return list(found.values())
 
-    def background_of(coarsest: float) -> float:
+    def background_of(coarsest: Resolution) -> Resolution:
         """Return the background's resolution, if the prompt leaves it out."""
         for ratio in REFINEMENT_RATIOS:
-            km = inferred(ratio * coarsest)
-            if km is not None:
-                return km
+            option = inferred(ratio * coarsest[0], finest_made)
+            if option is not None:
+                return option
         raise ValueError(
             f"The background needs a resolution the prompt gives: it must be "
-            f"coarser than {texts[coarsest]}, and at most {coarsest_made:.0f}km"
+            f"coarser than {coarsest[1]}, and from {finest_made:.2f}km to "
+            f"{coarsest_made:.0f}km"
         )
 
-    def needs(what: str, coarsest: float, bound: Optional[float], why: str):
+    def needs(what: str, coarsest: Resolution, bound, why: str):
         """Return the error for a region whose resolution cannot be inferred."""
-        within = f" and finer than {texts[bound]}" if bound is not None else ""
+        within = f" and finer than {bound[1]}" if bound is not None else ""
         return ValueError(
             f"{what} needs a resolution the prompt gives: {why}. It must be "
-            f"coarser than its refinements' {texts[coarsest]}{within}."
+            f"coarser than its refinements' {coarsest[1]}{within}."
         )
 
     def grown(shape: str, block: Dict[str, Any], width: float):
@@ -1074,22 +1123,21 @@ def refined_request(
         edge = np.array(_refinement.boundary_points(shape, block, spacing))
         return _with_margin(edge, width / math.cos(math.pi / MARGIN_DIRECTIONS))
 
-    resolution: Dict[int, float] = {}
+    resolution: Dict[int, Resolution] = {}
     blocks: Dict[int, Dict[str, Any]] = {}
 
-    def with_kids(places, kids, parent_km: float):
+    def with_kids(places, kids, parent: Resolution):
         """Return a region's points, with its children grown by their transitions."""
         parts = [places]
         for child in kids:
-            if resolution[child] >= parent_km:
+            if resolution[child][0] >= parent[0]:
                 raise ValueError(
                     f"A refinement's resolution must be finer than the one around "
                     f"it, and the one over {', '.join(entries[child].region_names)} "
-                    f"is {texts[resolution[child]]}, not finer than "
-                    f"{texts[parent_km]}"
+                    f"is {resolution[child][1]}, not finer than {parent[1]}"
                 )
             width = _refinement.transition_width_km(
-                resolution[child], parent_km, scale, profile
+                resolution[child][0], parent[0], scale, profile
             )
             ((shape, block),) = blocks[child].items()
             parts.append(grown(shape, block, width))
@@ -1115,7 +1163,7 @@ def refined_request(
             except RegionTooLarge as e:
                 reasons.append(f"As a {shape}: {e}" if len(shapes) > 1 else str(e))
         if len(shapes) == 1:
-            raise ValueError(f"{what} does not fit a {shapes[0]}. {reasons[0]}")
+            raise ValueError(f"{what} does not fit {_a(shapes[0])}. {reasons[0]}")
         raise ValueError(f"{what} fits no shape. {' '.join(reasons)}")
 
     def wide_enough(block: Dict[str, Any], km: float) -> bool:
@@ -1143,26 +1191,22 @@ def refined_request(
         else:
             raise ValueError(f"{what} needs a resolution, such as '3 km over ...'")
         places = _points(lookup(entry.region_names, entry.exclude_names))
-        for km in choices:
-            points = with_kids(places, kids, km)
+        for res in choices:
+            points = with_kids(places, kids, res)
             _, block = fitted(points, shapes_of(asked[number]), what)
-            if number in explicit or wide_enough(block, km):
+            if number in explicit or wide_enough(block, res[0]):
                 break
         else:
             raise needs(
                 what,
                 coarsest,
                 bound,
-                f"at {texts[km]} it is under {_refinement.MIN_CELLS_ACROSS} cells "
-                "across",
+                f"at {res[1]} it is under {_refinement.MIN_CELLS_ACROSS} cells across",
             )
-        resolution[number], blocks[number] = km, block
-
-    def written(km: float) -> str:
-        return texts[km]
+        resolution[number], blocks[number] = res, block
 
     def tree(number: int) -> Dict[str, Any]:
-        node = {"resolution": written(resolution[number]), **blocks[number]}
+        node = {"resolution": resolution[number][1], **blocks[number]}
         if children[number]:
             node["refinements"] = [tree(child) for child in children[number]]
         return node
@@ -1172,10 +1216,7 @@ def refined_request(
     refinements = [tree(number) for number in tops]
     if not regional:
         background = given_background or background_of(coarsest_top)
-        config: Dict[str, Any] = {
-            "resolution": written(background),
-            "name": answer.name,
-        }
+        config: Dict[str, Any] = {"resolution": background[1], "name": answer.name}
     else:
         what = f"The limited area over {', '.join(answer.region_names)}"
         if given_area is not None:
@@ -1195,71 +1236,110 @@ def refined_request(
                     points, "create_region", shape, area, margin_km(points, buffer_km)
                 )
             except RegionTooLarge as e:
-                raise ValueError(f"{what} does not fit a {shape}. {e}") from None
-            # The core is fitted to the cut's edge grown by the layers
+                raise ValueError(f"{what} does not fit {_a(shape)}. {e}") from None
             ((cut_shape, block),) = regional_block["create_region"].items()
+            # Past a hemisphere, the smallest shape around the cut's edge can
+            # be the one around the far side, so the core is not fitted there
+            reach = cut_reach_degrees(cut_shape, block)
+            if reach > HEMISPHERE_DEGREES:
+                raise PastHemisphere(
+                    f"{what} does not fit {_a(shape)}: with its refinements' "
+                    f"transitions, it reaches {reach:.0f} degrees from its "
+                    "middle, past a hemisphere."
+                )
+            # The core is fitted to the cut's edge grown by the layers, and
+            # the area's own points
             edge = grown(cut_shape, block, CUT_BOUNDARY_ROWS * area)
-            # With the area's own points, so a cut past a hemisphere is held
-            # by a core around it, not one around the far side of the globe
             core_points = np.concatenate((edge, points))
             return regional_block, fitted(core_points, [shape], what, 0.0)[1]
 
-        # The first resolution the area can be cut at, and why the last
-        # could not be
-        failure = ValueError()
+        # The first resolution and shape the area can be cut at, and why the
+        # others could not be
+        failures: List[Tuple[Resolution, str]] = []
+        far = False
         for area in choices:
             points = with_kids(places, tops, area)
-            shapes = shapes_of(answer.shape)
             reasons = []
-            for shape in shapes:
+            for shape in shapes_of(answer.shape):
                 try:
-                    regional_block, core = cut_of(points, shape, area)
+                    regional_block, core = cut_of(points, shape, area[0])
                     break
+                except PastHemisphere as e:
+                    far = True
+                    reasons.append(str(e))
                 except ValueError as e:
                     reasons.append(str(e))
             else:
-                failure = ValueError(" ".join(reasons))
+                failures.append((area, " ".join(reasons)))
                 continue
-            # Past a hemisphere, the smallest shape around the cut's edge can
-            # be the one around the far side, so the core is not fitted there
-            ((cut_shape, cut_block),) = regional_block["create_region"].items()
-            reach = math.degrees(
-                _refinement.reach_km(cut_shape, cut_block) / _refinement.EARTH_RADIUS_KM
-            )
-            if reach > HEMISPHERE_DEGREES:
-                failure = ValueError(
-                    f"{what}, with its refinements' transitions, reaches "
-                    f"{reach:.0f} degrees from its middle, past a hemisphere. Ask "
-                    "for a global mesh with these refinements instead, or for "
-                    "finer cells in the limited area"
-                )
-                continue
-            if given_area is not None or wide_enough(core, area):
+            if given_area is not None or wide_enough(core, area[0]):
                 break
-            failure = needs(
-                what,
-                coarsest_top,
-                given_background,
-                f"at {texts[area]} it is under {_refinement.MIN_CELLS_ACROSS} "
-                "cells across",
+            failures.append(
+                (
+                    area,
+                    str(
+                        needs(
+                            what,
+                            coarsest_top,
+                            given_background,
+                            f"at {area[1]} it is under "
+                            f"{_refinement.MIN_CELLS_ACROSS} cells across",
+                        )
+                    ),
+                )
             )
         else:
-            raise failure
+            if len(failures) == 1:
+                message = failures[0][1]
+            else:
+                message = " ".join(f"At {res[1]}: {why}" for res, why in failures)
+            if far:
+                message += (
+                    " Ask for a global mesh with these refinements instead, or "
+                    "for finer cells in the limited area."
+                )
+            raise ValueError(message)
         background = given_background or background_of(area)
         config = {
-            "resolution": written(background),
+            "resolution": background[1],
             "name": answer.name,
             "regional": regional_block,
         }
-        refinements = [
-            {"resolution": written(area), **core, "refinements": refinements}
-        ]
+        refinements = [{"resolution": area[1], **core, "refinements": refinements}]
     config["refinements"] = refinements
     if answer.transition_profile is not None:
         config["transition_profile"] = answer.transition_profile
     if answer.transition_scale is not None:
         config["transition_scale"] = answer.transition_scale
     return config
+
+
+def _a(shape: str) -> str:
+    """Return a shape's name after "a" or "an", as "an ellipse"."""
+    return f"an {shape}" if shape[0] in "aeiou" else f"a {shape}"
+
+
+class PastHemisphere(ValueError):
+    """A limited area's cut reaches past a hemisphere."""
+
+
+def cut_reach_degrees(shape: str, block: Dict[str, Any]) -> float:
+    """Return how far a create_region cut reaches from its middle, in degrees.
+
+    A polygon's middle is its inside point, as create_region's, a circle's or
+    an ellipse's its center.
+    """
+    from chiltepin.agents.mpas import _refinement
+
+    if shape == "polygon":
+        middle = _refinement.unit(block["inside_lat"], block["inside_lon"])
+        angle = max(
+            _refinement._angle(middle, vertex)
+            for vertex in _refinement._vertices(block)
+        )
+        return math.degrees(angle)
+    reach = block["radius_km"] if shape == "circle" else block["semi_major_axis_km"]
+    return math.degrees(reach / _refinement.EARTH_RADIUS_KM)
 
 
 def _no_fit(errors, choices):

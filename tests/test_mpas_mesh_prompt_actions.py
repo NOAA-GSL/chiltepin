@@ -694,9 +694,30 @@ LABELS = {
 MEETING = "The transitions of refinements[0].refinements[0] and refinements[1] overlap"
 
 
+@pytest.fixture
+def left_out(monkeypatch):
+    """Replace the check of an answer given again, recording what it is asked."""
+    calls = {"left_out": []}
+
+    def places_left_out(earlier, mesh_config, lookup):
+        calls["args"] = (earlier, mesh_config, lookup)
+        return calls["left_out"]
+
+    monkeypatch.setattr(_mesh_prompt, "places_left_out", places_left_out)
+    return calls
+
+
 def test_read_prompt_tells_the_model_why_refinements_cannot_be_made(
-    behavior, stand_ins
+    monkeypatch, behavior, stand_ins, left_out
 ):
+    from chiltepin.agents.mpas import _geo_lookup
+
+    looked_up = []
+    monkeypatch.setattr(
+        _geo_lookup,
+        "lookup_region",
+        lambda *args, **kwargs: looked_up.append((args, kwargs)) or "outline",
+    )
     earlier = {"name": "two", "refinements": [{"region_names": ["Big"]}]}
     result = _MeshBehavior._read_prompt.func(
         behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
@@ -706,6 +727,39 @@ def test_read_prompt_tells_the_model_why_refinements_cannot_be_made(
     assert answer == _mesh_prompt.MeshPromptResponse(**earlier)
     assert reason == "They overlap"
     assert stand_ins["fix"] == _mesh_prompt.NESTING_FIX
+    # The new answer is checked against the earlier one's places, looked up
+    # as they are for a request
+    checked, config, lookup = left_out["args"]
+    assert checked == answer and config == CONFIG
+    assert lookup(["Big"], ["Hole"]) == "outline"
+    assert looked_up == [
+        (
+            (["Big"], behavior._boundaries_dir),
+            {
+                "exclude_names": ["Hole"],
+                "nominatim_contact": None,
+                "cache_dir": behavior._nominatim_cache_dir,
+            },
+        )
+    ]
+
+
+def test_read_prompt_refuses_a_new_answer_leaving_out_places(
+    behavior, stand_ins, left_out
+):
+    left_out["left_out"] = ["Small, Hole", "Far"]
+    earlier = {"name": "two", "refinements": [{"region_names": ["Big"]}]}
+    result = _MeshBehavior._read_prompt.func(
+        behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
+    )
+    assert result == {
+        "error": "The model's new answer no longer covers Small, Hole; Far"
+    }
+
+
+def test_read_prompt_checks_places_only_when_asked_again(behavior, stand_ins, left_out):
+    _MeshBehavior._read_prompt.func(behavior, "Big", MODEL, 50.0)
+    assert "args" not in left_out
 
 
 def test_read_prompt_names_the_refinements_of_its_answer(
@@ -796,32 +850,6 @@ async def test_refinements_that_meet_again_are_refused(monkeypatch, behavior):
     assert str(info.value) == (
         "The prompt cannot be made into a mesh: The refinement over Big meets it"
     )
-
-
-async def test_an_answer_again_without_refinements_is_refused(monkeypatch, behavior):
-    mark_prompting_installed(behavior)
-    reads(monkeypatch, behavior, refined_result("first"), {"mesh_config": CONFIG})
-    checked = overlap_checks(monkeypatch, behavior, MEETING)
-    with pytest.raises(ValueError) as info:
-        await behavior.mesh_config_from_prompt("Big", MODEL)
-    assert str(info.value) == (
-        "The prompt cannot be made into a mesh: The transitions of the refinement "
-        "over Small and refinements[1] overlap. Asked again, the model left out "
-        "Big, Hole, Small"
-    )
-    assert len(checked) == 1
-
-
-async def test_an_answer_again_leaving_out_a_place_is_refused(monkeypatch, behavior):
-    mark_prompting_installed(behavior)
-    fewer = {"refinements": [{"region_names": ["Big", "Small"]}]}
-    reads(
-        monkeypatch, behavior, refined_result("first"), refined_result("again", fewer)
-    )
-    checked = overlap_checks(monkeypatch, behavior, MEETING, None)
-    with pytest.raises(ValueError, match="Asked again, the model left out Hole$"):
-        await behavior.mesh_config_from_prompt("Big", MODEL)
-    assert len(checked) == 1
 
 
 async def test_an_answer_again_that_cannot_be_made_says_why_it_was_asked(

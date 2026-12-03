@@ -2601,7 +2601,8 @@ class _MeshBehavior:
         If the places of the model's answer cannot be looked up, the model is
         told why, and asked once more. ``correction`` is an earlier answer, as
         this returned it, and why its refinements cannot be made together,
-        which the model is told first.
+        which the model is told first. Its new answer must still cover the
+        places of the earlier one, as ``places_left_out()`` checks.
 
         The request is returned as ``{"mesh_config": ...}``, with the model's
         ``"answer"``, ``"labels"`` from ``refinement_labels()`` if it has
@@ -2611,12 +2612,13 @@ class _MeshBehavior:
         ``{"error": ...}``, which every executor returns as it is. Other
         failures raise a RuntimeError. Neither holds credentials.
         """
-        from chiltepin.agents.mpas._geo_lookup import RegionNotFound
+        from chiltepin.agents.mpas._geo_lookup import RegionNotFound, lookup_region
         from chiltepin.agents.mpas._mesh_prompt import (
             NESTING_FIX,
             MeshPromptResponse,
             ask,
             mesh_request,
+            places_left_out,
             redact,
             refinement_labels,
         )
@@ -2638,6 +2640,24 @@ class _MeshBehavior:
                 request["labels"] = refinement_labels(answer)
             if fallback is not None:
                 request["fallback"] = fallback
+            if correction is not None:
+                # Asked again, the answer must still cover the places of the
+                # first, however it writes them
+                left_out = places_left_out(
+                    MeshPromptResponse(**correction[0]),
+                    config,
+                    lambda names, exclude: lookup_region(
+                        names,
+                        self._boundaries_dir,
+                        exclude_names=exclude,
+                        nominatim_contact=self.nominatim_contact,
+                        cache_dir=self._nominatim_cache_dir,
+                    ),
+                )
+                if left_out:
+                    raise ValueError(
+                        f"The model's new answer no longer covers {'; '.join(left_out)}"
+                    )
             return request
 
         try:
@@ -3534,14 +3554,6 @@ class _MeshBehavior:
                     raise type(again)(
                         f"{again}, when asked again because: {reason}"
                     ) from None
-                # An answer that drops places no longer says what the prompt
-                # asks for
-                dropped = self._refined_places(first) - self._refined_places(result)
-                if dropped:
-                    raise ValueError(
-                        f"The prompt cannot be made into a mesh: {reason}. Asked "
-                        f"again, the model left out {', '.join(sorted(dropped))}"
-                    ) from None
                 if self._regions_may_meet(result["mesh_config"]):
                     try:
                         await self._check_overlaps(result["mesh_config"])
@@ -3551,16 +3563,6 @@ class _MeshBehavior:
                             f"The prompt cannot be made into a mesh: {reason}"
                         ) from None
         return result["mesh_config"], result.get("fallback")
-
-    @staticmethod
-    def _refined_places(result: Dict[str, Any]) -> set:
-        """Return the places of the refinements of a prompt's answer."""
-        answer = result.get("answer", {})
-        return {
-            name
-            for refinement in answer.get("refinements", ())
-            for name in refinement.get("region_names", ())
-        }
 
     @staticmethod
     def _regions_may_meet(mesh_config: Dict[str, Any]) -> bool:
