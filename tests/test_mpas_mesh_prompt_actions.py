@@ -288,6 +288,7 @@ class Answer(str):
     """A model's answer, as the stand-in for the model gives it."""
 
     refinements = ()
+    is_global = True
 
     def model_dump(self, mode):
         assert mode == "json"
@@ -753,8 +754,40 @@ def test_read_prompt_refuses_a_new_answer_leaving_out_places(
         behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
     )
     assert result == {
-        "error": "The model's new answer no longer covers Small, Hole; Far"
+        "error": "The model's new answer no longer refines Small, Hole; Far"
     }
+
+
+def test_read_prompt_refuses_a_new_answer_of_another_kind(
+    behavior, stand_ins, left_out
+):
+    earlier = {"name": "two", "region_names": ["Big"]}
+    result = _MeshBehavior._read_prompt.func(
+        behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
+    )
+    assert result == {
+        "error": "The model's new answer makes a global mesh, not a limited area "
+        "as before"
+    }
+    assert "args" not in left_out
+
+
+def test_read_prompt_does_not_ask_the_model_about_earlier_places(
+    monkeypatch, behavior, stand_ins
+):
+    def places_left_out(earlier, mesh_config, lookup):
+        raise RegionNotFound("No place is named 'Atlantis'")
+
+    monkeypatch.setattr(_mesh_prompt, "places_left_out", places_left_out)
+    earlier = {"name": "two", "refinements": [{"region_names": ["Atlantis"]}]}
+    result = _MeshBehavior._read_prompt.func(
+        behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
+    )
+    assert result == {
+        "error": "The earlier answer's places could not be looked up again: No "
+        "place is named 'Atlantis'"
+    }
+    assert len(stand_ins["ask"]) == 1
 
 
 def test_read_prompt_checks_places_only_when_asked_again(behavior, stand_ins, left_out):

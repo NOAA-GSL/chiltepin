@@ -478,9 +478,6 @@ NESTING_FIX = (
     "Use the same place names as before. If no place is inside another, give "
     "the same answer, as the user asked for it"
 )
-# A place is checked to be in a request's regions at at most this many of
-# its outline's points
-PLACE_CHECK_POINTS = 400
 
 
 def places_left_out(
@@ -491,12 +488,20 @@ def places_left_out(
     The places are those of the earlier answer's refinements, and of its
     limited area, looked up with ``lookup(names, exclude_names)`` as
     ``refined_request()`` does, so a place written another way is the same
-    place. One is refined if each of its outline's points, up to
-    ``PLACE_CHECK_POINTS`` of them, is in one of the request's refinements,
-    at the resolution the earlier answer gave it or finer, if it gave one.
+    place. One is still refined if the corners of its convex hull, which a
+    convex region holding them holds it with, are in one of the request's
+    refinements, at the resolution the earlier answer gave it or finer, if it
+    gave one. Each is its names, with the resolution if the answer gave it.
     """
-    from chiltepin.agents.mpas._refinement import signed_distance, snapped_km
-    from chiltepin.agents.mpas._region_shapes import _points
+    import numpy as np
+
+    from chiltepin.agents.mpas._refinement import _signed_distances, snapped_km
+    from chiltepin.agents.mpas._region_shapes import (
+        _circle_center,
+        _hull,
+        _points,
+        aeqd,
+    )
 
     regions: List[Tuple[str, Dict[str, Any], float]] = []
 
@@ -522,15 +527,16 @@ def places_left_out(
         finest = math.inf if resolution is None else snapped_km(_km(resolution))[0]
         fine = [(shape, value) for shape, value, km in regions if km <= finest]
         points = _points(lookup(names, exclude))
-        every = max(1, math.ceil(len(points) / PLACE_CHECK_POINTS))
-        if not all(
-            any(
-                signed_distance(shape, value, tuple(point)) <= 0
-                for shape, value in fine
+        corners = points[_hull(*aeqd(points, _circle_center(points)))]
+        inside = np.zeros(len(corners), dtype=bool)
+        for shape, value in fine:
+            region = {"shape": shape, "block": value}
+            inside |= _signed_distances(region, corners, exact=False) <= 0
+        if not inside.all():
+            place = ", ".join(names)
+            left_out.append(
+                place if resolution is None else f"{place} at {resolution} or finer"
             )
-            for point in points[::every]
-        ):
-            left_out.append(", ".join(names))
     return left_out
 
 
@@ -1161,7 +1167,10 @@ def refined_request(
                     margin = margin_km(points, buffer_km)
                 return shape, refinement_shape(points, shape, margin)
             except RegionTooLarge as e:
-                reasons.append(f"As a {shape}: {e}" if len(shapes) > 1 else str(e))
+                # With other shapes tried, advice to try them is left out
+                reasons.append(
+                    f"As {_a(shape)}: {e.reason}" if len(shapes) > 1 else str(e)
+                )
         if len(shapes) == 1:
             raise ValueError(f"{what} does not fit {_a(shapes[0])}. {reasons[0]}")
         raise ValueError(f"{what} fits no shape. {' '.join(reasons)}")
@@ -1229,6 +1238,8 @@ def refined_request(
                 )
         places = _points(lookup(answer.region_names, answer.exclude_names))
 
+        shapes = shapes_of(answer.shape)
+
         def cut_of(points, shape: str, area: float):
             """Return the cut of a shape, and the core holding its boundary layers."""
             try:
@@ -1236,7 +1247,9 @@ def refined_request(
                     points, "create_region", shape, area, margin_km(points, buffer_km)
                 )
             except RegionTooLarge as e:
-                raise ValueError(f"{what} does not fit {_a(shape)}. {e}") from None
+                # With other shapes tried, advice to try them is left out
+                why = str(e) if len(shapes) == 1 else e.reason
+                raise ValueError(f"{what} does not fit {_a(shape)}. {why}") from None
             ((cut_shape, block),) = regional_block["create_region"].items()
             # Past a hemisphere, the smallest shape around the cut's edge can
             # be the one around the far side, so the core is not fitted there
@@ -1260,7 +1273,7 @@ def refined_request(
         for area in choices:
             points = with_kids(places, tops, area)
             reasons = []
-            for shape in shapes_of(answer.shape):
+            for shape in shapes:
                 try:
                     regional_block, core = cut_of(points, shape, area[0])
                     break
@@ -1289,10 +1302,16 @@ def refined_request(
                 )
             )
         else:
-            if len(failures) == 1:
-                message = failures[0][1]
+            # Each reason once, with the resolutions it is the reason at
+            at: Dict[str, List[str]] = {}
+            for res, why in failures:
+                at.setdefault(why, []).append(res[1])
+            if len(at) == 1:
+                (message,) = at
             else:
-                message = " ".join(f"At {res[1]}: {why}" for res, why in failures)
+                message = " ".join(
+                    f"At {' and '.join(texts)}: {why}" for why, texts in at.items()
+                )
             if far:
                 message += (
                     " Ask for a global mesh with these refinements instead, or "

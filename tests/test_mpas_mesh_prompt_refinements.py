@@ -1051,16 +1051,16 @@ def outline(names, exclude):
         # Covered by a larger region at its resolution
         ([{"resolution": "3km", "region_names": ["Big"]}], []),
         # Left out, though Small is in Big's coarser cells
-        ([{"resolution": "15km", "region_names": ["Big"]}], ["Small"]),
+        ([{"resolution": "15km", "region_names": ["Big"]}], ["Small at 3km or finer"]),
         # At coarser cells than it was given
         (
             [
                 {"resolution": "15km", "region_names": ["Big"]},
                 {"resolution": "5km", "region_names": ["Small"], "inside": 0},
             ],
-            ["Small"],
+            ["Small at 3km or finer"],
         ),
-        ([{"resolution": "3km", "region_names": ["Small"]}], ["Big"]),
+        ([{"resolution": "3km", "region_names": ["Small"]}], ["Big at 15km or finer"]),
     ],
 )
 def test_places_left_out(looked_up, again, left_out):
@@ -1088,3 +1088,84 @@ def test_places_left_out_of_a_limited_area(looked_up):
         refinements=[{"resolution": "3km", "region_names": ["Small"]}],
     )
     assert prompt.places_left_out(earlier, smaller, outline) == ["Big"]
+
+
+def test_places_left_out_holds_every_part_of_a_place(looked_up):
+    from shapely.geometry import MultiPolygon
+
+    # Small, with an island beyond it
+    islands = MultiPolygon([box(*PLACES["Small"]), box(-95.5, 38, -95.2, 38.3)])
+    earlier = answers({"resolution": "3km", "region_names": ["Islands"]})
+    main = request(
+        "A global mesh", refinements=[{"resolution": "3km", "region_names": ["Small"]}]
+    )
+
+    def lookup(names, exclude):
+        return islands if names == ["Islands"] else outline(names, exclude)
+
+    assert prompt.places_left_out(earlier, main, lookup) == ["Islands at 3km or finer"]
+    both = request(
+        "A global mesh",
+        refinements=[{"resolution": "3km", "region_names": ["Middle"]}],
+    )
+    assert prompt.places_left_out(earlier, both, lookup) == []
+
+
+def test_places_left_out_of_a_fitted_ellipse_and_without_exclusions(looked_up):
+    earlier = answers(
+        {"resolution": "15km", "region_names": ["Big"], "exclude_names": ["Middle"]},
+        {"resolution": "15km", "region_names": ["Far"], "shape": "ellipse"},
+    )
+    config = request(
+        "A global mesh with an ellipse",
+        refinements=[
+            {
+                "resolution": "15km",
+                "region_names": ["Big"],
+                "exclude_names": ["Middle"],
+            },
+            {"resolution": "15km", "region_names": ["Far"], "shape": "ellipse"},
+        ],
+    )
+
+    def lookup(names, exclude):
+        # Big without Middle, as a lookup leaving it out gives it
+        place = outline(names, exclude)
+        for name in exclude:
+            place = place.difference(box(*PLACES[name]))
+        return place
+
+    assert prompt.places_left_out(earlier, config, lookup) == []
+
+
+def test_multi_shape_messages_name_shapes_and_leave_out_advice(looked_up):
+    with pytest.raises(ValueError) as info:
+        request(
+            "A global mesh with 60 km over World",
+            refinements=[{"resolution": "60km", "region_names": ["World"]}],
+        )
+    message = str(info.value)
+    assert "As an ellipse: " in message and "As a polygon: " in message
+    assert "Use a circle" not in message
+
+
+def test_a_limited_area_gives_each_reason_once(monkeypatch, looked_up):
+    from chiltepin.agents.mpas import _region_shapes
+
+    def regional_config(points, method, shape, area, margin):
+        raise _region_shapes.RegionTooLarge("Too large.", [("create_region", "circle")])
+
+    monkeypatch.setattr(_region_shapes, "regional_config", regional_config)
+    with pytest.raises(ValueError) as info:
+        request(
+            "A limited area mesh of Big",
+            region_names=["Big"],
+            refinements=[{"resolution": "30km", "region_names": ["Big"]}],
+        )
+    # One reason, though both 120 km and 90 km were tried, without advice to
+    # try what was tried
+    assert str(info.value) == (
+        "The limited area over Big does not fit a polygon. Too large. The limited "
+        "area over Big does not fit an ellipse. Too large. The limited area over "
+        "Big does not fit a circle. Too large."
+    )

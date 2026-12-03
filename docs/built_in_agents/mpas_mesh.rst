@@ -1252,9 +1252,9 @@ resource. If they are
 not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
 model did not put inside the one holding it, the model is told why and asked
 once more, since it can fix the second, and to keep its place names. If its
-answer still cannot be made, or no longer refines a place the first answer
-refined at that place's resolution or finer, the prompt is refused with the
-reason. The places are compared as they are looked up, so a place written
+answer still cannot be made, makes a global mesh of a limited area or the
+other way around, or no longer refines a place the first answer refined at
+that place's resolution or finer, the prompt is refused with the reason. The places are compared as they are looked up, so a place written
 another way, as "CONUS" for "Contiguous United States", is the same place. Messages name a prompt's regions by
 their places, as "the refinement over Colorado".
 

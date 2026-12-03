@@ -2601,8 +2601,9 @@ class _MeshBehavior:
         If the places of the model's answer cannot be looked up, the model is
         told why, and asked once more. ``correction`` is an earlier answer, as
         this returned it, and why its refinements cannot be made together,
-        which the model is told first. Its new answer must still cover the
-        places of the earlier one, as ``places_left_out()`` checks.
+        which the model is told first. Its new answer must still make a mesh
+        of the same kind, global or limited area, refining the places of the
+        earlier one, as ``places_left_out()`` checks.
 
         The request is returned as ``{"mesh_config": ...}``, with the model's
         ``"answer"``, ``"labels"`` from ``refinement_labels()`` if it has
@@ -2641,22 +2642,36 @@ class _MeshBehavior:
             if fallback is not None:
                 request["fallback"] = fallback
             if correction is not None:
-                # Asked again, the answer must still cover the places of the
-                # first, however it writes them
-                left_out = places_left_out(
-                    MeshPromptResponse(**correction[0]),
-                    config,
-                    lambda names, exclude: lookup_region(
-                        names,
-                        self._boundaries_dir,
-                        exclude_names=exclude,
-                        nominatim_contact=self.nominatim_contact,
-                        cache_dir=self._nominatim_cache_dir,
-                    ),
-                )
+                # Asked again, the answer must still make the mesh of the
+                # first, with its places however it writes them
+                earlier = MeshPromptResponse(**correction[0])
+                if earlier.is_global != answer.is_global:
+                    kinds = {True: "a global mesh", False: "a limited area"}
+                    raise ValueError(
+                        f"The model's new answer makes {kinds[answer.is_global]}, "
+                        f"not {kinds[earlier.is_global]} as before"
+                    )
+                try:
+                    left_out = places_left_out(
+                        earlier,
+                        config,
+                        lambda names, exclude: lookup_region(
+                            names,
+                            self._boundaries_dir,
+                            exclude_names=exclude,
+                            nominatim_contact=self.nominatim_contact,
+                            cache_dir=self._nominatim_cache_dir,
+                        ),
+                    )
+                except RegionNotFound as e:
+                    # Not the new answer's places, so not for the model to fix
+                    raise ValueError(
+                        f"The earlier answer's places could not be looked up again: {e}"
+                    ) from None
                 if left_out:
                     raise ValueError(
-                        f"The model's new answer no longer covers {'; '.join(left_out)}"
+                        "The model's new answer no longer refines "
+                        f"{'; '.join(left_out)}"
                     )
             return request
 
