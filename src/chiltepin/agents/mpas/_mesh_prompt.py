@@ -488,20 +488,15 @@ def places_left_out(
     The places are those of the earlier answer's refinements, and of its
     limited area, looked up with ``lookup(names, exclude_names)`` as
     ``refined_request()`` does, so a place written another way is the same
-    place. One is still refined if the corners of its convex hull, which a
-    convex region holding them holds it with, are in one of the request's
-    refinements, at the resolution the earlier answer gave it or finer, if it
-    gave one. Each is its names, with the resolution if the answer gave it.
+    place. One is still refined if every point of its outline is in one of
+    the request's refinements, at the resolution the earlier answer gave it or
+    finer, if it gave one. Each is its names, with the resolution if the
+    answer gave it.
     """
     import numpy as np
 
     from chiltepin.agents.mpas._refinement import _signed_distances, snapped_km
-    from chiltepin.agents.mpas._region_shapes import (
-        _circle_center,
-        _hull,
-        _points,
-        aeqd,
-    )
+    from chiltepin.agents.mpas._region_shapes import _points
 
     regions: List[Tuple[str, Dict[str, Any], float]] = []
 
@@ -526,15 +521,12 @@ def places_left_out(
     for names, exclude, resolution in places:
         finest = math.inf if resolution is None else snapped_km(_km(resolution))[0]
         fine = [(shape, value) for shape, value, km in regions if km <= finest]
+        # Every point, so a part between regions, or a small island, counts
         points = _points(lookup(names, exclude))
-        # The agent's regions hold their places with a margin, so their hull
-        # corners stand for them. A polygon drawn through the corners alone, or
-        # two regions with a gap between them covering the corners, would pass.
-        corners = points[_hull(*aeqd(points, _circle_center(points)))]
-        inside = np.zeros(len(corners), dtype=bool)
+        inside = np.zeros(len(points), dtype=bool)
         for shape, value in fine:
             region = {"shape": shape, "block": value}
-            inside |= _signed_distances(region, corners, exact=False) <= 0
+            inside |= _signed_distances(region, points, exact=False) <= 0
         if not inside.all():
             place = ", ".join(names)
             left_out.append(

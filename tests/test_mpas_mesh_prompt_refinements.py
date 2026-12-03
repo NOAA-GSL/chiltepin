@@ -37,6 +37,9 @@ PLACES = {
     # On opposite sides of the globe, on the equator
     "Zero": (-10, -10, 10, 10),
     "Antipode": (170, -10, 190, 10),
+    # Big's two ends, with a gap between them
+    "West": (-115, 28, -105, 48),
+    "East": (-90, 28, -80, 48),
     # About as narrow as a 3 km region can be
     "Narrow": (-100.2, 37.6, -97.8, 39.4),
     # Of sizes a 3 km Narrow's parent, or Hole's limited area, is wide enough
@@ -1169,3 +1172,25 @@ def test_a_limited_area_gives_each_reason_once(monkeypatch, looked_up):
         "area over Big does not fit an ellipse. Too large. The limited area over "
         "Big does not fit a circle. Too large."
     )
+
+
+def test_places_left_out_between_the_regions_of_an_answer(looked_up):
+    from shapely.geometry import MultiPolygon
+
+    # A place of two ends and a part between them, inside the ends' hull
+    parts = MultiPolygon(
+        [box(*PLACES["West"]), box(*PLACES["East"]), box(-98, 37, -97, 38)]
+    )
+    earlier = answers({"resolution": "10km", "region_names": ["Parts"]})
+    ends = request(
+        "A global mesh",
+        refinements=[
+            {"resolution": "10km", "region_names": ["West"]},
+            {"resolution": "10km", "region_names": ["East"]},
+        ],
+    )
+
+    def lookup(names, exclude):
+        return parts if names == ["Parts"] else outline(names, exclude)
+
+    assert prompt.places_left_out(earlier, ends, lookup) == ["Parts at 10km or finer"]
