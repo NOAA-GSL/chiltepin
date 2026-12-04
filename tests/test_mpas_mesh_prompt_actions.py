@@ -824,6 +824,9 @@ def overlap_checks(monkeypatch, behavior, *errors):
     async def check(mesh_config):
         checked.append(mesh_config)
         error = errors[len(checked) - 1]
+        if isinstance(error, list):
+            # Siblings that meet
+            raise mesh_module.SiblingsMeet(error[0]["reason"], error)
         if error is not None:
             raise ValueError(error)
 
@@ -972,3 +975,177 @@ async def test_invalid_refinements_from_a_prompt_are_named_by_place(
         ValueError, match=r"^The refinement over Big is 90.35 km, which is not finer"
     ):
         await behavior.mesh_config_from_prompt("Big", MODEL)
+
+
+# Siblings that meet, merged
+
+
+SIBLINGS = [{"paths": ["0", "1"], "reason": "refinements[0] meets refinements[1]"}]
+MERGED = [{"places": ["Big", "Small"], "resolution": "15km", "reason": "They meet"}]
+
+
+def merges(monkeypatch, behavior, *results, error=None):
+    """Replace the merge task with one returning each result in turn."""
+    futures = [done_future(result) for result in results]
+    if error is not None:
+        futures = [done_future(error=error)]
+    task = Mock(side_effect=futures)
+    monkeypatch.setattr(behavior, "_merge_siblings", task)
+    return task
+
+
+async def test_siblings_of_one_resolution_that_meet_are_merged(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"))
+    merged = {**refined_result("merged"), "merged": MERGED}
+    task = merges(monkeypatch, behavior, merged)
+    checked = overlap_checks(monkeypatch, behavior, SIBLINGS, None)
+    config = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
+    assert config["name"] == "merged" and len(checked) == 2
+    assert task.call_args.args == (
+        "Big",
+        75.0,
+        refined_result("first")["answer"],
+        refined_result("first")["mesh_config"],
+        SIBLINGS,
+    )
+    assert task.call_args.kwargs == {"executor": ["service"]}
+
+
+async def test_a_prompt_s_merges_are_in_its_result(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"))
+    merges(monkeypatch, behavior, {**refined_result("merged"), "merged": MERGED})
+    overlap_checks(monkeypatch, behavior, SIBLINGS, None)
+    fake_full_generate(monkeypatch, behavior)
+    result = await behavior.generate_mesh({"prompt": "Big", "model": MODEL}, "/m")
+    assert result["merged"] == MERGED
+
+
+async def test_siblings_that_cannot_be_merged_are_asked_about(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    task = reads(
+        monkeypatch, behavior, refined_result("first"), refined_result("second")
+    )
+    merges(monkeypatch, behavior, {"merged": []})
+    overlap_checks(monkeypatch, behavior, SIBLINGS, None)
+    config = await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert config["name"] == "second"
+    assert task.call_args.kwargs["correction"][1] == (
+        "The refinement over Big meets refinements[1]"
+    )
+
+
+async def test_a_merge_that_cannot_be_made_is_asked_about(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    task = reads(
+        monkeypatch, behavior, refined_result("first"), refined_result("second")
+    )
+    merges(monkeypatch, behavior, {"error": "It is too wide"})
+    overlap_checks(monkeypatch, behavior, SIBLINGS, None)
+    assert (await behavior.mesh_config_from_prompt("Big", MODEL))["name"] == "second"
+    assert task.call_args.kwargs["correction"][1] == (
+        "The prompt cannot be made into a mesh: merging refinements whose "
+        "transitions meet, It is too wide"
+    )
+
+
+async def test_a_merge_that_fails_to_run(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"))
+    merges(monkeypatch, behavior, error=OSError("lost"))
+    overlap_checks(monkeypatch, behavior, SIBLINGS)
+    with pytest.raises(RuntimeError, match="Merging refinements failed: lost"):
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+
+
+async def test_an_invalid_merged_request_is_named_by_place(monkeypatch, behavior):
+    invalid = refined_result("merged")
+    invalid["mesh_config"] = {
+        **REFINED,
+        "refinements": [{**REGION, "resolution": "90km"}],
+    }
+    merges(monkeypatch, behavior, {**invalid, "merged": MERGED})
+    overlap_checks(monkeypatch, behavior, SIBLINGS)
+    with pytest.raises(ValueError, match="^The refinement over Big is 90.35 km"):
+        await behavior._settled("Big", 50.0, refined_result("first"), [])
+
+
+async def test_merges_of_an_answer_given_again_replace_the_first_s(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"), refined_result("second"))
+    merges(
+        monkeypatch,
+        behavior,
+        {**refined_result("merged"), "merged": MERGED},
+        {**refined_result("again"), "merged": MERGED[:1]},
+    )
+    # Merged, then a child does not fit, then asked again, merged and made
+    overlap_checks(monkeypatch, behavior, SIBLINGS, "It does not fit", SIBLINGS, None)
+    config, _, merged = await behavior._request_from_prompt("Big", MODEL, 50, None)
+    assert config["name"] == "again" and merged == MERGED[:1]
+
+
+# The merge task
+
+
+@pytest.fixture
+def merge_stand_ins(monkeypatch):
+    calls = {"merges": MERGED, "error": None}
+
+    def merge_siblings(answer, mesh_config, meeting):
+        calls["merge"] = (answer, mesh_config, meeting)
+        if calls["error"] is not None:
+            raise calls["error"]
+        return answer, calls["merges"]
+
+    def mesh_request(answer, data_dir, buffer_km, **kwargs):
+        calls["mesh_request"] = (answer, data_dir, buffer_km, kwargs)
+        return dict(CONFIG), calls.get("fallback")
+
+    monkeypatch.setattr(_mesh_prompt, "merge_siblings", merge_siblings)
+    monkeypatch.setattr(_mesh_prompt, "mesh_request", mesh_request)
+    monkeypatch.setattr(_mesh_prompt, "refinement_labels", lambda answer: LABELS)
+    return calls
+
+
+def test_merge_task(behavior, merge_stand_ins):
+    answer = {"name": "two", "refinements": [{"region_names": ["Big"]}]}
+    merge_stand_ins["fallback"] = {"from": "a", "to": "b", "reason": "c"}
+    result = _MeshBehavior._merge_siblings.func(
+        behavior, "Big", 60.0, answer, REFINED, SIBLINGS
+    )
+    earlier = _mesh_prompt.MeshPromptResponse(**answer)
+    assert merge_stand_ins["merge"] == (earlier, REFINED, SIBLINGS)
+    assert merge_stand_ins["mesh_request"][1:3] == (behavior._boundaries_dir, 60.0)
+    assert merge_stand_ins["mesh_request"][3]["prompt"] == "Big"
+    assert result == {
+        "mesh_config": CONFIG,
+        "answer": earlier.model_dump(mode="json"),
+        "labels": LABELS,
+        "merged": MERGED,
+        "fallback": {"from": "a", "to": "b", "reason": "c"},
+    }
+
+
+def test_merge_task_without_siblings_to_merge(behavior, merge_stand_ins):
+    merge_stand_ins["merges"] = []
+    answer = {"name": "two"}
+    result = _MeshBehavior._merge_siblings.func(
+        behavior, "Big", 60.0, answer, REFINED, SIBLINGS
+    )
+    assert result == {"merged": []} and "mesh_request" not in merge_stand_ins
+
+
+def test_merge_task_errors(monkeypatch, behavior, merge_stand_ins):
+    monkeypatch.setenv("SOME_API_KEY", "key-123456789")
+    merge_stand_ins["error"] = ValueError("Too wide for key-123456789")
+    args = (behavior, "Big", 60.0, {"name": "two"}, REFINED, SIBLINGS)
+    assert _MeshBehavior._merge_siblings.func(*args) == {
+        "error": "Too wide for <redacted>"
+    }
+    merge_stand_ins["error"] = OSError("key-123456789 lost")
+    with pytest.raises(RuntimeError, match="OSError: <redacted> lost"):
+        _MeshBehavior._merge_siblings.func(*args)

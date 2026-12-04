@@ -620,6 +620,145 @@ def places_left_out(
     return left_out
 
 
+def refinement_paths(answer: MeshPromptResponse) -> Dict[str, int]:
+    """Return the paths of an answer's refinements in its request, by number.
+
+    A path is as checks give it, such as ``"0.1"``, in the order
+    ``refined_request()`` makes them: each refinement's children in the
+    answer's order, inside the limited area, ``"0"``, if the answer is one.
+    """
+    entries = answer.refinements
+    paths: Dict[str, int] = {}
+
+    def add(prefix: str, inside: Optional[int]) -> None:
+        held = [n for n, entry in enumerate(entries) if entry.inside == inside]
+        for place, number in enumerate(held):
+            path = f"{prefix}{place}"
+            paths[path] = number
+            add(f"{path}.", number)
+
+    add("0." if entries and not answer.is_global else "", None)
+    return paths
+
+
+def merge_siblings(
+    answer: MeshPromptResponse,
+    mesh_config: Dict[str, Any],
+    meeting: Sequence[Dict[str, Any]],
+) -> Tuple[MeshPromptResponse, List[Dict[str, Any]]]:
+    """Return an answer with its siblings that meet, at one resolution, merged.
+
+    ``meeting`` is the siblings whose transitions meet in the answer's
+    request, ``mesh_config``, as ``_refinement.meeting_siblings()`` gives
+    them. Those of one resolution, both bands or both not, become one
+    refinement: its places all of theirs, or a band from the lowest of their
+    latitudes to the highest, its shape theirs if they all have the same one,
+    and its refinements all of theirs. Each merge is given as ``{"places",
+    "resolution", "reason"}``, and none if no siblings can be merged.
+    """
+    from chiltepin.agents.mpas._refinement import snapped_km
+
+    entries = list(answer.refinements)
+    numbers = refinement_paths(answer)
+    resolutions: Dict[str, str] = {}
+
+    def walk(blocks, prefix: str) -> None:
+        for place, block in enumerate(blocks):
+            resolutions[f"{prefix}{place}"] = block["resolution"]
+            walk(block.get("refinements", ()), f"{prefix}{place}.")
+
+    walk(mesh_config.get("refinements", ()), "")
+    group = list(range(len(entries)))
+
+    def root(number: int) -> int:
+        while group[number] != number:
+            number = group[number]
+        return number
+
+    reasons: Dict[int, List[str]] = {}
+    for pair in meeting:
+        first, second = pair["paths"]
+        if first not in numbers or second not in numbers:
+            continue
+        a, b = numbers[first], numbers[second]
+        same = math.isclose(
+            snapped_km(_km(resolutions[first]))[0],
+            snapped_km(_km(resolutions[second]))[0],
+        )
+        bands = (entries[a].shape == "channel") == (entries[b].shape == "channel")
+        if not (same and bands):
+            continue
+        low, high = sorted((root(a), root(b)))
+        if low != high:
+            group[high] = low
+            reasons[low] = reasons.get(low, []) + reasons.pop(high, [])
+        reasons[low].append(pair["reason"])
+    members: Dict[int, List[int]] = {}
+    for number in range(len(entries)):
+        members.setdefault(root(number), []).append(number)
+    merged_groups = {key: value for key, value in members.items() if len(value) > 1}
+    if not merged_groups:
+        return answer, []
+    labels = refinement_labels(answer)
+
+    def named(text: str) -> str:
+        for label in sorted(labels, key=len, reverse=True):
+            text = text.replace(label, labels[label])
+        return text[:1].upper() + text[1:]
+
+    def places(part: RefinementAnswer) -> str:
+        if part.shape == "channel":
+            return described(part)
+        return ", ".join(part.region_names)
+
+    merges = []
+    kept: Dict[int, RefinementAnswer] = {}
+    for keeper, numbers_of in merged_groups.items():
+        parts = [entries[number] for number in numbers_of]
+        merges.append(
+            {
+                "places": [places(part) for part in parts],
+                "resolution": next(
+                    resolutions[path]
+                    for path, number in refinement_paths(answer).items()
+                    if number == keeper
+                ),
+                "reason": ". ".join(
+                    dict.fromkeys(named(reason) for reason in reasons[keeper])
+                ),
+            }
+        )
+        shapes = {part.shape for part in parts}
+        fields: Dict[str, Any] = {
+            "resolution": next((p.resolution for p in parts if p.resolution), None),
+            "inside": parts[0].inside,
+            "shape": shapes.pop() if len(shapes) == 1 else None,
+        }
+        if parts[0].shape == "channel":
+            given = [p for p in parts if p.upper_lat is not None]
+            fields["shape"] = "channel"
+            if given:
+                fields["upper_lat"] = max(p.upper_lat for p in given)
+                fields["lower_lat"] = min(p.lower_lat for p in given)
+        else:
+            fields["region_names"] = list(
+                dict.fromkeys(n for p in parts for n in p.region_names)
+            )
+            fields["exclude_names"] = list(
+                dict.fromkeys(n for p in parts for n in p.exclude_names)
+            )
+        kept[keeper] = RefinementAnswer(**fields)
+    # The entries left, renumbered, each merged one where its first was
+    order = [n for n in range(len(entries)) if root(n) == n]
+    new_number = {n: order.index(root(n)) for n in range(len(entries))}
+    refinements = []
+    for number in order:
+        entry = kept.get(number, entries[number])
+        inside = None if entry.inside is None else new_number[entry.inside]
+        refinements.append(entry.model_copy(update={"inside": inside}))
+    return answer.model_copy(update={"refinements": refinements}), merges
+
+
 def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
     """Return the refinements of an answer's request, by how checks name them.
 
@@ -627,15 +766,12 @@ def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
     these say which places each covers, as ``refined_request()`` orders them.
     """
     entries = answer.refinements
-    labels: Dict[str, str] = {}
-
-    def add(prefix: str, inside: Optional[int]) -> None:
-        held = [n for n, entry in enumerate(entries) if entry.inside == inside]
-        for place, number in enumerate(held):
-            label = f"{prefix}refinements[{place}]"
-            labels[label] = described(entries[number])
-            add(f"{label}.", number)
-
+    labels = {
+        ".".join(f"refinements[{n}]" for n in path.split(".")): described(
+            entries[number]
+        )
+        for path, number in refinement_paths(answer).items()
+    }
     if entries and not answer.is_global:
         labels["refinements[0]"] = (
             f"the band limited area from {_lat_text(answer.lower_lat)} to "
@@ -643,9 +779,6 @@ def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
             if answer.shape == "channel"
             else f"the limited area over {', '.join(answer.region_names)}"
         )
-        add("refinements[0].", None)
-    elif entries:
-        add("", None)
     return labels
 
 
