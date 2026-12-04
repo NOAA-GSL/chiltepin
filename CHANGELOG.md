@@ -53,7 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     A cut clearly apart from every region is refused before anything is made, and the
     result's `cut_regions` says how much of each region's core the cut holds. Its quality
     report counts the cut's boundary layers as a zone of their own. Its plot
-    outlines the regions on the flat map
+    outlines the regions on the flat map. A cut whose refined global mesh has no
+    `mesh_config` to copy has `cut_warning` in its result, since it can then show no regions
   - Installs the tools that make global meshes, JIGSAW, `mkgrid` and `sphtri_subdiv`, on
     demand, with `install_jigsaw`, `install_mkgrid`, `install_sphtri_subdiv` and
     `install_global_mesh_tools`, each recording the commit it was built from. JIGSAW comes

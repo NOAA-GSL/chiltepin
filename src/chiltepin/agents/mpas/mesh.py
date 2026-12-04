@@ -596,13 +596,15 @@ class _MeshBehavior:
         generated: Optional[Dict[str, Any]] = None,
         source: Optional[Dict[str, Any]] = None,
         cut_regions: Optional[Dict[str, Any]] = None,
+        cut_warning: Optional[str] = None,
     ) -> None:
         """Write a mesh's record, with the Metis version of each partition.
 
         A mesh made with JIGSAW also has ``generated``, how it was made, such as
         the commits of the tools, and a cut has ``source``, the global mesh it
         was cut from, and a cut of a refined one ``cut_regions``, how much of
-        each region's core it holds. It is written to a temporary file and renamed, so a
+        each region's core it holds, and ``cut_warning`` if its source has no
+        ``mesh_config``. It is written to a temporary file and renamed, so a
         record is never partly written.
         """
         record: Dict[str, Any] = {
@@ -615,6 +617,8 @@ class _MeshBehavior:
             record["source"] = source
         if cut_regions is not None:
             record["cut_regions"] = cut_regions
+        if cut_warning is not None:
+            record["cut_warning"] = cut_warning
         path = cls._mesh_record_path(mesh_dir, mesh_name)
         temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
         try:
@@ -2443,9 +2447,11 @@ class _MeshBehavior:
         Runs on ``compute``, since it reads every cell of the global mesh.
         create_region keeps only the sphere's attributes, and the plot and the
         quality check read the regions from ``mesh_config``. Returns
-        ``{"regions": {path: {"core_cells": n, "in_cut": n}}}``, counting the
-        global mesh's cells in each core and the cut's interior cells there, or
-        ``{"error": ...}`` if numpy or netCDF4 is missing.
+        ``{"regions": {path: {"core_cells": n, "in_cut": n}}, "configured":
+        bool}``, counting the global mesh's cells in each core and the cut's
+        interior cells there, with whether the global mesh has a
+        ``mesh_config`` to copy, or ``{"error": ...}`` if numpy or netCDF4 is
+        missing.
         """
         try:
             import numpy as np
@@ -2489,7 +2495,8 @@ class _MeshBehavior:
             "regions": {
                 path: {"core_cells": count, "in_cut": held[path]}
                 for path, count in whole.items()
-            }
+            },
+            "configured": config is not None,
         }
 
     @python_task
@@ -4413,7 +4420,8 @@ class _MeshBehavior:
             ``{"static": path, "graph": path, "source": global mesh}``, where
             ``source`` has the global mesh's ``static``, ``graph`` and
             ``cells``, and for a made one, as ``_made_global_mesh()`` returns.
-            A refined cut also has ``cut_regions``.
+            A refined cut also has ``cut_regions``, and ``cut_warning`` if its
+            global mesh has no ``mesh_config``.
 
         Raises
         ------
@@ -4456,17 +4464,21 @@ class _MeshBehavior:
         graph_file.replace(graph)
         result = {"static": str(static), "graph": str(graph), "source": source}
         if refinement is not None:
-            result["cut_regions"] = await self._measure_refined_cut(
+            regions, warning = await self._measure_refined_cut(
                 source["static"], static, refinement
             )
+            result["cut_regions"] = regions
+            if warning is not None:
+                result["cut_warning"] = warning
         return result
 
     async def _measure_refined_cut(
         self, source: str, cut: Path, refinement: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
         """Give a refined cut its source's ``mesh_config``, and measure it on ``compute``.
 
-        Returns, for each region's path, how many cells its core has in the
+        Returns the regions and a warning, which is None unless the source has
+        no ``mesh_config`` to give. The regions are, for each region's path, how many cells its core has in the
         global mesh, ``core_cells``, how many of them are interior cells of the
         cut, ``in_cut``, and whether the cut ``holds`` the core ``"whole"``, in
         ``"part"``, or ``"none"`` of it. Cells in the cut's boundary layers are
@@ -4501,7 +4513,15 @@ class _MeshBehavior:
                 "Cut a region that holds part of one, or leave out refinements. "
                 f"The refined global mesh is kept in {Path(source).parent}"
             )
-        return regions
+        warning = None
+        if not measured["configured"]:
+            warning = (
+                f"The refined global mesh {source} has no mesh_config, so the cut "
+                "has none either: its plot draws no refinement regions and its "
+                "quality report has no refinement zones. cut_regions still "
+                "counts how much of each region's core it holds"
+            )
+        return regions, warning
 
     # -------------------------------------------------------------------------
     # Public agent actions — Mesh operations
@@ -4695,6 +4715,9 @@ class _MeshBehavior:
             - cut_regions: for a ``create_region`` cut of a refined mesh, for
               each region's path, ``core_cells``, ``in_cut`` and whether it
               ``holds`` the core ``"whole"``, in ``"part"`` or ``"none"``
+            - cut_warning: for such a cut whose refined global mesh has no
+              ``mesh_config``, which the plot and quality check read the
+              regions from, that the cut has none either, present only then
             - mesh_config: for a request with a prompt, the request it was
               made into, which makes the same mesh again without the prompt
             - fallback: for a request with a prompt whose region was to be a
@@ -4947,6 +4970,7 @@ class _MeshBehavior:
                 generated,
                 self._recorded_source(result.get("source")),
                 result.get("cut_regions"),
+                result.get("cut_warning"),
             )
             complete = True
         finally:
@@ -5006,7 +5030,7 @@ class _MeshBehavior:
                 rank: moved(path) for rank, path in made["partitions"].items()
             }
         # A made global mesh, and its report, are shared, so they stay
-        for key in ("generated", "quality", "source", "cut_regions"):
+        for key in ("generated", "quality", "source", "cut_regions", "cut_warning"):
             if key in made:
                 result[key] = made[key]
         return result
@@ -5092,6 +5116,7 @@ class _MeshBehavior:
                     record.get("generated"),
                     record.get("source"),
                     record.get("cut_regions"),
+                    record.get("cut_warning"),
                 )
                 self._write_mesh_record(
                     mesh_dir, mesh_name, record["mesh"], kept, *kept_fields
@@ -5120,6 +5145,8 @@ class _MeshBehavior:
                     result["source"]["quality"] = report
         if isinstance(record.get("cut_regions"), dict):
             result["cut_regions"] = record["cut_regions"]
+        if isinstance(record.get("cut_warning"), str):
+            result["cut_warning"] = record["cut_warning"]
         result["reused"] = True
         return result
 

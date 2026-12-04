@@ -1084,8 +1084,11 @@ copies the refined mesh's ``mesh_config`` attribute into the cut, and
 a flat map by boundary layer, as for any regional mesh, with each region
 outlined in its color, the core's edge solid and the transition's dashed, the
 cells that are not hexagons colored by shape, a legend below, and cell edges
-that fade out with each cell's own size, as on a sphere. A reused cut has its
-``cut_regions`` from its record.
+that fade out with each cell's own size, as on a sphere. If the refined global
+mesh has no ``mesh_config``, the cut has none either, so its plot draws no
+regions and its quality report has no zones. The result then has
+``"cut_warning"``, which says so, and still has ``cut_regions``. A reused cut
+has its ``cut_regions``, and any ``cut_warning``, from its record.
 
 Whether the transitions' share of non-hexagons, a little higher than when JIGSAW
 makes the whole mesh, affects MPAS forecasts has not been measured. It is
