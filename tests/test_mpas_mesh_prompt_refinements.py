@@ -1868,3 +1868,21 @@ def test_a_band_fitted_around_refinements_merged_with_a_given_one_holds_them(
     # From below its refinement's transition to the given band's top
     assert band["channel"]["upper_lat"] == 60 and band["channel"]["lower_lat"] < -20
     checked(behavior, config)
+
+
+def test_a_chain_across_an_exclusion_merges_only_what_it_can():
+    # A leaves out B's place, B meets C, and C meets A: B and C merge, and A,
+    # which would leave out part of the merged region, does not
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Big"], "exclude_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("1", "2"), ("0", "2"))
+    )
+    assert [e.region_names for e in merged.refinements] == [["Big"], ["Small", "Far"]]
+    assert [m["places"] for m in merges] == [["Small", "Far"]]
