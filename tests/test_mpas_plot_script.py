@@ -1294,3 +1294,17 @@ def test_draw_a_mesh_with_bands(tmp_path, banded_mesh, map_data, capsys):
 def test_a_view_given_of_a_band_is_centered_on_its_middle():
     (view,) = plot.sphere_views(view_args(zoom=2), BANDED)
     assert view["center"] == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("km", "text"),
+    [
+        (49.87012, "49.87"),
+        (3.75, "3.75"),
+        (240.0, "240"),
+        (0.9078, "0.91"),
+        (12.5, "12.5"),
+    ],
+)
+def test_legend_resolutions_are_to_hundredths(km, text):
+    assert plot.km_text(km) == text

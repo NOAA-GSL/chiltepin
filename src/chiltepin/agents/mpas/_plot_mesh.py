@@ -985,6 +985,11 @@ def shape_counts(sides) -> dict:
     return {int(v): int(c) for v, c in zip(values, counts) if v != 6}
 
 
+def km_text(km: float) -> str:
+    """Return a resolution for a legend, to hundredths of a km, as "49.87"."""
+    return f"{km:.2f}".rstrip("0").rstrip(".")
+
+
 def legend_height(regions, shapes: dict) -> float:
     """Return the inches a legend of regions and cell shapes takes, in two columns."""
     return 0.3 + 0.27 * math.ceil((len(regions) + len(shapes)) / 2)
@@ -1002,9 +1007,9 @@ def add_legend(fig, regions, shapes: dict) -> None:
                 facecolor=_tint(color, CORE_TINT),
                 edgecolor=color,
                 linewidth=2.2,
-                label=f"{region['path']}: {region['resolution_km']:g} km "
+                label=f"{region['path']}: {km_text(region['resolution_km'])} km "
                 f"{region['shape']}, its transition (dashed) {region['transition_km']:.0f}"
-                f" km to {region['target_km']:g} km",
+                f" km to {km_text(region['target_km'])} km",
             )
         )
     for sides, count in sorted(shapes.items()):
