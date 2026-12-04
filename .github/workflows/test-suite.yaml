@@ -141,7 +141,9 @@ jobs:
         run: |
           # On the frontend, where the compute nodes running the agent's tasks
           # reach it. It needs no credentials.
-          docker exec chiltepin-frontend bash -c "/home/admin/chiltepin/.github/scripts/start-ollama.sh /home/admin/ollama ${{ env.OLLAMA_MODEL }} ${{ env.OLLAMA_VERSION }} ${{ env.OLLAMA_SHA256 }}"
+          # A first prompt is read too, with the test's Python and reasoning,
+          # so the agent's instructions are processed before the test
+          docker exec chiltepin-frontend bash -c "/home/admin/chiltepin/.github/scripts/start-ollama.sh /home/admin/ollama ${{ env.OLLAMA_MODEL }} ${{ env.OLLAMA_VERSION }} ${{ env.OLLAMA_SHA256 }} /home/admin/work/.venv-py${{ matrix.python-version }}/bin/python none"
       -
         name: Run test suite with coverage
         id: pytest
