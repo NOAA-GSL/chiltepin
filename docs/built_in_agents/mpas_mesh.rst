@@ -1258,7 +1258,7 @@ are read as meant:
 - A refinement ``inside`` itself is inside no other.
 - "Global", "the world" or "Earth" named as a place stands for the whole
   globe, so it names no place.
-- A prompt that asks for a global mesh, with "global", "whole globe" or
+- A prompt that asks for a global mesh, with "global", "globe" or
   "worldwide", and names no method or global mesh to cut from, is global even
   if the answer names the mesh's places. Those places are its outermost
   refinement, at the answer's resolution, holding the others, unless that

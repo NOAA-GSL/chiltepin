@@ -1195,3 +1195,35 @@ def test_bands_in_the_fork_s_configuration():
         "lower_latitude": -23.0,
         "upper_latitude": 23.0,
     }
+
+
+def test_a_band_reaching_a_pole_has_no_edge_there():
+    cap = band(20.0, 90.0)
+    region = {"shape": "channel", "block": cap}
+    near_pole = R.unit(85.0, 10.0)
+    expected = EARTH * math.radians(-65.0)
+    assert R.signed_distance("channel", cap, near_pole) == pytest.approx(expected)
+    (many,) = R._signed_distances(region, np.array([near_pole]))
+    assert many == pytest.approx(expected)
+    south = band(-90.0, -20.0)
+    assert R.signed_distance("channel", south, R.unit(-85.0, 0.0)) == pytest.approx(
+        EARTH * math.radians(-65.0)
+    )
+
+
+def test_a_band_fits_in_a_polar_band_up_to_the_pole():
+    child = band_region(band(50.0, 80.0), 30.0)
+    refinement = refined(band_region(band(20.0, 90.0), 60.0, [child]), background=240.0)
+    R.check_regions(refinement)
+    R.check_overlaps(refinement)
+
+
+def test_the_far_pole_of_a_band_s_cap_is_measured():
+    refinement = refined(band_region(band(-30.0, 90.0), 15.0), background=240.0)
+    (region,) = refinement["regions"]
+    # The cap around the north pole reaches past the south pole
+    poles = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+    size = R.size_km(refinement, poles)
+    distance = EARTH * math.radians(60.0)
+    expected = 15.0 + (240.0 - 15.0) * min(1.0, distance / region["transition_km"])
+    assert size == pytest.approx([15.0, expected])

@@ -257,7 +257,10 @@ def signed_distance(shape: str, block: Dict[str, Any], point: Sequence[float]) -
     if shape == "channel":
         lower, upper = _band(block)
         lat = math.asin(max(-1.0, min(1.0, point[2])))
-        return EARTH_RADIUS_KM * max(lat - upper, lower - lat)
+        # A band reaching a pole has no edge there
+        north = -math.inf if upper >= math.pi / 2 else lat - upper
+        south = -math.inf if lower <= -math.pi / 2 else lower - lat
+        return EARTH_RADIUS_KM * max(north, south)
     if shape == "polygon":
         vertices = _vertices(block)
         middle = _polygon_center(block)
@@ -788,7 +791,10 @@ def _signed_distances(region: Dict[str, Any], points: Any, exact: bool = True) -
     if shape == "channel":
         lower, upper = _band(block)
         lat = np.arcsin(np.clip(np.asarray(points)[:, 2], -1.0, 1.0))
-        return EARTH_RADIUS_KM * np.maximum(lat - upper, lower - lat)
+        # A band reaching a pole has no edge there
+        north = np.full_like(lat, -np.inf) if upper >= math.pi / 2 else lat - upper
+        south = np.full_like(lat, -np.inf) if lower <= -math.pi / 2 else lower - lat
+        return EARTH_RADIUS_KM * np.maximum(north, south)
     if shape == "polygon":
         return _polygon_distances(block, points)
     return _ellipse_distances(block, points, exact)
@@ -980,8 +986,12 @@ def size_km(refinement: Dict[str, Any], points: Any) -> Any:
         coarse = region["target_km"]
         middle = np.array(center(region["shape"], region["block"]))
         reach = (reach_km(region["shape"], region["block"]) + width) / EARTH_RADIUS_KM
-        near = np.flatnonzero(
-            points @ middle > math.cos(min(reach * 1.01 + 1e-3, math.pi))
+        bound = reach * 1.01 + 1e-3
+        # A bound of the whole sphere holds every point, the far pole too
+        near = (
+            np.arange(len(points))
+            if bound >= math.pi
+            else np.flatnonzero(points @ middle > math.cos(bound))
         )
         if near.size == 0:
             continue

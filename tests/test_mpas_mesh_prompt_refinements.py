@@ -1573,3 +1573,54 @@ def test_a_channel_around_the_globe_is_a_cut():
         name="c", resolution="30km", shape="channel", upper_lat=10, lower_lat=-10
     )
     assert prompt.as_meant(answer, "A 30 km channel around the globe") is answer
+
+
+def test_a_channel_cut_from_a_global_mesh_is_a_cut():
+    answer = MeshPromptResponse(
+        name="c",
+        resolution="30km",
+        background_resolution="60km",
+        shape="channel",
+        upper_lat=10,
+        lower_lat=-10,
+    )
+    text = "A 30 km channel mesh from 10S to 10N, cut from a global 60 km mesh"
+    assert "create_region" in prompt.methods_named(text)
+    assert prompt.as_meant(answer, text) is answer
+
+
+def test_the_globe_still_asks_for_a_global_mesh_of_places():
+    meant = prompt.as_meant(limited(), "A mesh of the globe with 3 km over Small")
+    assert meant.is_global
+
+
+def test_a_band_s_own_edges_are_in_it(looked_up):
+    edges = {"upper_lat": 73.67, "lower_lat": -46.41}
+    earlier = MeshPromptResponse(name="m", refinements=[tropics(**edges)])
+    config = request("A global mesh", refinements=[tropics(**edges)])
+    assert prompt.places_left_out(earlier, config, outline) == []
+
+
+def test_given_band_edges_are_kept_as_given(looked_up):
+    config = request(
+        "A global mesh with 30 km over the tropics in 60 km from 41.13S to 41.13N",
+        refinements=[
+            tropics(resolution="60km", upper_lat=41.13, lower_lat=-41.13),
+            tropics(upper_lat=15, lower_lat=-15, inside=0),
+        ],
+    )
+    (outer,) = config["refinements"]
+    assert outer["channel"] == {"upper_lat": 41.13, "lower_lat": -41.13}
+
+
+def test_a_band_fitted_around_a_polar_band(looked_up, behavior):
+    config = request(
+        "A global mesh with 30 km north of 60N in a coarser band",
+        refinements=[
+            {"shape": "channel", "resolution": "60km"},
+            tropics(upper_lat=90, lower_lat=60, inside=0),
+        ],
+    )
+    (outer,) = config["refinements"]
+    assert outer["channel"]["upper_lat"] == 90.0
+    checked(behavior, config)

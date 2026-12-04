@@ -49,6 +49,7 @@ METHODS = {
         "lam",
         "limited area model",
         "regional extraction",
+        "cut from",
         "cutout",
         "cut out",
     ),
@@ -553,6 +554,7 @@ def places_left_out(
     """
     import numpy as np
 
+    from chiltepin.agents.mpas import _refinement
     from chiltepin.agents.mpas._refinement import _signed_distances, snapped_km
     from chiltepin.agents.mpas._region_shapes import _points
 
@@ -608,7 +610,9 @@ def places_left_out(
         inside = np.zeros(len(points), dtype=bool)
         for shape, value in fine:
             region = {"shape": shape, "block": value}
-            inside |= _signed_distances(region, points, exact=False) <= 0
+            # Points on an edge are in, however it rounds
+            distance = _signed_distances(region, points, exact=False)
+            inside |= distance <= _refinement.FIT_TOLERANCE_KM
         if not inside.all():
             left_out.append(
                 place if resolution is None else f"{place} at {resolution} or finer"
@@ -845,13 +849,11 @@ WHOLE_GLOBE = {
     "the earth",
     "worldwide",
 }
-# Words that ask for a global mesh. "Around the globe" does not, as a channel
-# cut goes around the globe.
+# Words that ask for a global mesh
 GLOBAL_WORDS = {
     "global": (
         "global",
-        "whole globe",
-        "entire globe",
+        "globe",
         "worldwide",
         "world wide",
         "whole world",
@@ -859,6 +861,12 @@ GLOBAL_WORDS = {
         "whole earth",
         "entire earth",
     )
+}
+# Words that ask for a global mesh of a band. A channel cut goes "around the
+# globe", so the globe alone does not.
+BAND_GLOBAL_WORDS = {
+    "global": tuple(word for word in GLOBAL_WORDS["global"] if word != "globe")
+    + ("whole globe", "entire globe")
 }
 
 
@@ -886,7 +894,9 @@ def as_meant(answer: MeshPromptResponse, prompt: Optional[str]) -> MeshPromptRes
             for e in answer.refinements
             for name in (*e.region_names, *e.exclude_names)
         ]
-        if _named(prompt, GLOBAL_WORDS, places) and not methods_named(prompt, places):
+        if _named(prompt, BAND_GLOBAL_WORDS, places) and not methods_named(
+            prompt, places
+        ):
             fine, coarse = answer.resolution, answer.background_resolution
             if fine and coarse and _km(fine) > _km(coarse):
                 fine, coarse = coarse, fine
@@ -1383,6 +1393,13 @@ def refined_request(
             )
             ((shape, block),) = blocks[child].items()
             parts.append(grown(shape, block, width))
+            # Its boundary leaves out a pole inside it, which a band around it
+            # must reach
+            parts += [
+                np.array([pole])
+                for pole in ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0))
+                if _refinement.signed_distance(shape, block, pole) <= 0
+            ]
         return np.concatenate(parts)
 
     def shapes_of(asked: Optional[str]) -> List[str]:
@@ -1395,20 +1412,18 @@ def refined_request(
         """Return the band of the latitudes given, holding points and a margin.
 
         The points are those of the refinements inside it, grown by their
-        transitions. Its edges are rounded outward to hundredths of a degree.
+        transitions. An edge they move is rounded outward to hundredths of a
+        degree, and one they do not is as given.
         """
         if len(points):
             lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1.0, 1.0)))
             pad = math.degrees(margin / _refinement.EARTH_RADIUS_KM)
             low, high = float(lat.min()) - pad, float(lat.max()) + pad
-            lower = low if lower is None else min(lower, low)
-            upper = high if upper is None else max(upper, high)
-        return {
-            "channel": {
-                "upper_lat": min(90.0, math.ceil(upper * 100) / 100),
-                "lower_lat": max(-90.0, math.floor(lower * 100) / 100),
-            }
-        }
+            if lower is None or low < lower:
+                lower = max(-90.0, math.floor(low * 100) / 100)
+            if upper is None or high > upper:
+                upper = min(90.0, math.ceil(high * 100) / 100)
+        return {"channel": {"upper_lat": upper, "lower_lat": lower}}
 
     def fitted(points, shapes: Sequence[str], what: str, margin=None):
         """Return the first shape a region fits, or say why it fits none.

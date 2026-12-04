@@ -544,8 +544,10 @@ def draw_flat(
         )
         mean_area_km2 = float(np.mean(area_km2))
     if lat_range is not None:
-        # The cells near the latitudes, around the globe
-        near = (lat_cell >= lat_range[0] - 1.0) & (lat_cell <= lat_range[1] + 1.0)
+        # The cells near the latitudes, around the globe, with those whose
+        # centers are outside but whose corners may be inside
+        reach = max(1.0, 2 * math.degrees(math.sqrt(area_km2.max()) / SPHERE_RADIUS_KM))
+        near = (lat_cell >= lat_range[0] - reach) & (lat_cell <= lat_range[1] + reach)
         lat_cell, lon_cell = lat_cell[near], lon_cell[near]
         n_edges, on_cell = n_edges[near], on_cell[near]
         layer, area_km2 = layer[near], area_km2[near]
@@ -827,7 +829,12 @@ def sphere_views(args: argparse.Namespace, refinement) -> List[dict]:
             center = view_center(args.center_lat, args.center_lon)
         else:
             first = refinement["regions"][0]
-            center = _lat_lon(_refinement.center(first["shape"], first["block"]))
+            if first["shape"] == "channel":
+                # A band's middle latitude, not the pole its center is
+                block = first["block"]
+                center = ((block["upper_lat"] + block["lower_lat"]) / 2, 0.0)
+            else:
+                center = _lat_lon(_refinement.center(first["shape"], first["block"]))
         zoom = args.zoom if args.zoom is not None else DEFAULT_ZOOM
         return [{"output": args.output, "center": center, "zoom": zoom, "title": title}]
     views = []

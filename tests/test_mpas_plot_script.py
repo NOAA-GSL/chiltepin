@@ -1289,3 +1289,8 @@ def test_draw_a_mesh_with_bands(tmp_path, banded_mesh, map_data, capsys):
     assert globe_count(globe, plot.region_color(2)) > 100
     # No scale of boundary layers, which a global mesh has none of
     assert not has_color(flat, plot.LAYER_COLORS[1], tolerance=4)
+
+
+def test_a_view_given_of_a_band_is_centered_on_its_middle():
+    (view,) = plot.sphere_views(view_args(zoom=2), BANDED)
+    assert view["center"] == (0.0, 0.0)
