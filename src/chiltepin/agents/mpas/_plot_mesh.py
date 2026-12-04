@@ -401,15 +401,26 @@ def main(argv: Sequence[str]) -> int:
         refinement = recorded_refinement(args.mesh)
         missing = []
         for view in sphere_views(args, refinement):
-            for path in draw_sphere(
-                args.mesh,
-                view["output"],
-                view["title"],
-                args.map_data,
-                view["zoom"],
-                view["center"],
-                refinement,
-            ):
+            if view.get("flat"):
+                drawn = draw_flat(
+                    args.mesh,
+                    view["output"],
+                    view["title"],
+                    args.map_data,
+                    refinement,
+                    lat_range=view["lat_range"],
+                )
+            else:
+                drawn = draw_sphere(
+                    args.mesh,
+                    view["output"],
+                    view["title"],
+                    args.map_data,
+                    view["zoom"],
+                    view["center"],
+                    refinement,
+                )
+            for path in drawn:
                 if path not in missing:
                     missing.append(path)
             print(f"Wrote {view['output']}")
@@ -480,9 +491,18 @@ def map_layer(
 
 
 def draw_flat(
-    mesh: Path, output: Path, title: str, map_data: Path, refinement=None
+    mesh: Path,
+    output: Path,
+    title: str,
+    map_data: Path,
+    refinement=None,
+    lat_range: Optional[Tuple[float, float]] = None,
 ) -> List[Path]:
     """Draw a regional mesh on a flat map, and return the missing map layers.
+
+    With ``lat_range``, a global mesh's cells between those latitudes are
+    drawn, all the way around the globe, as for a band refinement, without the
+    boundary layers' scale, which a global mesh has none of.
 
     The whole region is read and drawn at once, which takes about 2.5 GB of
     memory for each million cells. A cut of a refined mesh has its regions
@@ -510,8 +530,10 @@ def draw_flat(
         lon_cell = np.degrees(ds.variables["lonCell"][:])
         n_edges = ds.variables["nEdgesOnCell"][:]
         on_cell = ds.variables["verticesOnCell"][:] - 1
-        # A region without boundary layers is all interior
-        if "bdyMaskCell" in ds.variables:
+        # A region without boundary layers is all interior, and a global mesh
+        # drawn on a flat map, which UCAR's may record as all interior, has none
+        layered = "bdyMaskCell" in ds.variables and lat_range is None
+        if layered:
             layer = np.asarray(ds.variables["bdyMaskCell"][:], dtype=float)
         else:
             layer = np.zeros(len(lat_cell))
@@ -521,13 +543,20 @@ def draw_flat(
             * (SPHERE_RADIUS_KM / sphere_radius(ds)) ** 2
         )
         mean_area_km2 = float(np.mean(area_km2))
-
-    # Longitudes relative to the region's center, so a region across the
-    # antimeridian is drawn in one piece
-    angles = np.radians(lon_cell)
-    center_lon = float(
-        np.degrees(np.arctan2(np.sin(angles).mean(), np.cos(angles).mean()))
-    )
+    if lat_range is not None:
+        # The cells near the latitudes, around the globe
+        near = (lat_cell >= lat_range[0] - 1.0) & (lat_cell <= lat_range[1] + 1.0)
+        lat_cell, lon_cell = lat_cell[near], lon_cell[near]
+        n_edges, on_cell = n_edges[near], on_cell[near]
+        layer, area_km2 = layer[near], area_km2[near]
+        center_lon = 0.0
+    else:
+        # Longitudes relative to the region's center, so a region across the
+        # antimeridian is drawn in one piece
+        angles = np.radians(lon_cell)
+        center_lon = float(
+            np.degrees(np.arctan2(np.sin(angles).mean(), np.cos(angles).mean()))
+        )
     x_cell = wrap_longitude(lon_cell, center_lon)
     # Cells with fewer corners than the most repeat their last corner
     corners = np.arange(on_cell.shape[1])
@@ -562,6 +591,9 @@ def draw_flat(
     y_pad = max(float(np.ptp(lat_cell)) * 0.05, 0.1)
     x_min, x_max = max(x_cell.min() - x_pad, -180), min(x_cell.max() + x_pad, 180)
     y_min, y_max = max(lat_cell.min() - y_pad, -90), min(lat_cell.max() + y_pad, 90)
+    if lat_range is not None:
+        x_min, x_max = -180.0, 180.0
+        y_min, y_max = lat_range
     lon_span, lat_span = x_max - x_min, y_max - y_min
     map_width, map_height = flat_map_inches(lon_span, lat_span)
     regions = [] if refinement is None else refinement["regions"]
@@ -632,15 +664,18 @@ def draw_flat(
                 )
             )
 
-    bar = fig.add_axes(
-        [
-            (margin + map_width + 0.35) / fig_width,
-            bottom,
-            0.22 / fig_width,
-            map_height / fig_height,
-        ]
-    )
-    fig.colorbar(cells, cax=bar, ticks=range(len(LAYER_COLORS)), label="Boundary layer")
+    if layered:
+        bar = fig.add_axes(
+            [
+                (margin + map_width + 0.35) / fig_width,
+                bottom,
+                0.22 / fig_width,
+                map_height / fig_height,
+            ]
+        )
+        fig.colorbar(
+            cells, cax=bar, ticks=range(len(LAYER_COLORS)), label="Boundary layer"
+        )
     if refinement is not None:
         add_legend(fig, regions, shapes)
     fig.text(
@@ -712,24 +747,24 @@ def draw_flat_refinement(
     for index, region in enumerate(regions):
         color = region_color(index)
         for offset, style in ((region["transition_km"], "--"), (0.0, "-")):
-            points = region_edge(region, offset)
-            points = np.vstack([points, points[:1]])
-            lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1, 1)))
-            x = wrap_longitude(
-                np.degrees(np.arctan2(points[:, 1], points[:, 0])), center_lon
-            )
-            # Broken where it crosses the seam opposite the center
-            breaks = np.flatnonzero(np.abs(np.diff(x)) > 180) + 1
-            for xs, ys in zip(np.split(x, breaks), np.split(lat, breaks)):
-                ax.plot(
-                    xs,
-                    ys,
-                    color=color,
-                    linewidth=2.0,
-                    linestyle=style,
-                    transform=projection,
-                    zorder=20,
+            for points in region_edges(region, offset):
+                points = np.vstack([points, points[:1]])
+                lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1, 1)))
+                x = wrap_longitude(
+                    np.degrees(np.arctan2(points[:, 1], points[:, 0])), center_lon
                 )
+                # Broken where it crosses the seam opposite the center
+                breaks = np.flatnonzero(np.abs(np.diff(x)) > 180) + 1
+                for xs, ys in zip(np.split(x, breaks), np.split(lat, breaks)):
+                    ax.plot(
+                        xs,
+                        ys,
+                        color=color,
+                        linewidth=2.0,
+                        linestyle=style,
+                        transform=projection,
+                        zorder=20,
+                    )
 
 
 def edge_fade(pixels):
@@ -798,11 +833,6 @@ def sphere_views(args: argparse.Namespace, refinement) -> List[dict]:
     views = []
     tops = [r for r in refinement["regions"] if r["parent"] is None]
     for number, region in enumerate(tops):
-        middle = _refinement.center(region["shape"], region["block"])
-        reach = (
-            _refinement.reach_km(region["shape"], region["block"])
-            + region["transition_km"]
-        ) / SPHERE_RADIUS_KM
         output = args.output
         if number:
             output = args.output.with_name(f"{args.output.stem}.{region['path']}.png")
@@ -811,6 +841,27 @@ def sphere_views(args: argparse.Namespace, refinement) -> List[dict]:
             if args.title is not None or len(tops) == 1
             else (f"{title}, region {region['path']}")
         )
+        if region["shape"] == "channel":
+            # A band goes around the globe, so it is drawn on a flat map of
+            # its latitudes and transition
+            spread = math.degrees(region["transition_km"] / SPHERE_RADIUS_KM)
+            lower = region["block"]["lower_lat"] - spread
+            upper = region["block"]["upper_lat"] + spread
+            pad = max(2.0, 0.05 * (upper - lower))
+            views.append(
+                {
+                    "output": output,
+                    "flat": True,
+                    "lat_range": (max(-90.0, lower - pad), min(90.0, upper + pad)),
+                    "title": name,
+                }
+            )
+            continue
+        middle = _refinement.center(region["shape"], region["block"])
+        reach = (
+            _refinement.reach_km(region["shape"], region["block"])
+            + region["transition_km"]
+        ) / SPHERE_RADIUS_KM
         views.append(
             {
                 "output": output,
@@ -843,6 +894,36 @@ def region_edge(region, offset_km: float, count: int = 720):
         inside = _refinement._signed_distances(region, points) <= offset_km
         low, high = np.where(inside, half, low), np.where(inside, high, half)
     return np.cos(low)[:, None] * middle + np.sin(low)[:, None] * direction
+
+
+def region_edges(region, offset_km: float, count: int = 720):
+    """Return the closed lines where a region's signed distance is ``offset_km``.
+
+    A band's are its two latitude circles, moved out by the offset, but none
+    at a pole. Any other region's is one line around it, ``region_edge()``.
+    """
+    import numpy as np
+
+    if region["shape"] != "channel":
+        return [region_edge(region, offset_km, count)]
+    shift = math.degrees(offset_km / SPHERE_RADIUS_KM)
+    block = region["block"]
+    lon = np.radians(np.linspace(-180.0, 180.0, count, endpoint=False))
+    lines = []
+    for lat in (block["upper_lat"] + shift, block["lower_lat"] - shift):
+        if abs(lat) >= 90.0:
+            continue
+        phi = math.radians(lat)
+        lines.append(
+            np.column_stack(
+                (
+                    math.cos(phi) * np.cos(lon),
+                    math.cos(phi) * np.sin(lon),
+                    np.full(count, math.sin(phi)),
+                )
+            )
+        )
+    return lines
 
 
 def _on_near_side(points, view):
@@ -1060,6 +1141,9 @@ def draw_sphere(
     # then its core, parents before their children
     for index, region in enumerate(regions):
         color = region_color(index)
+        # A band's zones are rings, which its outlines show instead
+        if region["shape"] == "channel":
+            continue
         for offset, strength in (
             (region["transition_km"], TRANSITION_TINT),
             (0.0, CORE_TINT),
@@ -1148,12 +1232,12 @@ def draw_sphere(
     for index, region in enumerate(regions):
         color = region_color(index)
         for offset, style in ((region["transition_km"], "--"), (0.0, "-")):
-            line = region_edge(region, offset)
-            line = np.vstack([line, line[:1]]) * 1.002
-            for piece in front_pieces(line):
-                ax.plot3D(
-                    *piece.T, color=color, linewidth=2.2, linestyle=style, zorder=20
-                )
+            for line in region_edges(region, offset):
+                line = np.vstack([line, line[:1]]) * 1.002
+                for piece in front_pieces(line):
+                    ax.plot3D(
+                        *piece.T, color=color, linewidth=2.2, linestyle=style, zorder=20
+                    )
     if refinement is not None:
         add_legend(fig, regions, shapes)
     # SPHERE_PIXELS_PER_UNIT was measured with these limits
