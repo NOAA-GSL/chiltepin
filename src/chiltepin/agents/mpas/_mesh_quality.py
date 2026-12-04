@@ -772,7 +772,9 @@ def _refinement_zones(dataset, report, sides, refinement) -> None:
 
     The zones are each region's core and transition, named by the region's
     path, and the background, as the size function the mesh was made with
-    places them.
+    places them. A cut's boundary layers, which the model does not run on,
+    are in none of them, and are a zone of their own, ``"boundary layers"``,
+    so the zones still hold every cell.
     """
     import numpy as np
 
@@ -785,15 +787,25 @@ def _refinement_zones(dataset, report, sides, refinement) -> None:
         ]
     )
     centers /= np.linalg.norm(centers, axis=1, keepdims=True)
-    zones = {}
-    for name, cells in _refinement.zones(refinement, centers):
+    boundary = np.zeros(len(centers), dtype=bool)
+    if "bdyMaskCell" in dataset.variables:
+        boundary = _read(dataset, "bdyMaskCell").astype(np.int64) > 0
+
+    def counted(cells):
         count = int(cells.sum())
         odd = int((cells & (sides != 6)).sum())
-        zones[name] = {
+        return {
             "cells": count,
             "non_hexagons": odd,
             "percent": 100.0 * odd / count if count else 0.0,
         }
+
+    zones = {
+        name: counted(cells & ~boundary)
+        for name, cells in _refinement.zones(refinement, centers)
+    }
+    if boundary.any():
+        zones["boundary layers"] = counted(boundary)
     report.measurements["refinement_zones"] = zones
     hfun = refinement.get("hfun")
     if hfun is not None:

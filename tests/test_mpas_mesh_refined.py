@@ -1102,3 +1102,23 @@ def test_requested_resolutions_are_by_region():
     assert _MeshBehavior._requested_resolutions(
         {"refinements": [{"resolution": "30km", "circle": CIRCLE}]}
     ) == {"background": "120km", "0": "30km"}
+
+
+def test_a_cut_s_boundary_layers_are_a_zone_of_their_own(tmp_path, arrays):
+    outer = {"resolution_km": 1000.0, "circle": {**CIRCLE, "radius_km": 6000.0}}
+    refinement = R.refinement_of(2000.0, [outer], "linear", 0.01)
+    path = refined_mesh(tmp_path / "m.nc", arrays, config_of(refinement))
+    whole = check_mesh(str(path))["measurements"]["refinement_zones"]
+    with Dataset(path, "a") as ds:
+        cells = ds.dimensions["nCells"].size
+        mask = np.zeros(cells, dtype=np.int32)
+        # Every fourth cell, wherever it is, as a boundary layer
+        mask[::4] = 1
+        ds.createVariable("bdyMaskCell", "i4", ("nCells",))[:] = mask
+    report = check_mesh(str(path))
+    zones = report["measurements"]["refinement_zones"]
+    assert list(zones)[-1] == "boundary layers"
+    assert zones["boundary layers"]["cells"] == int((mask > 0).sum())
+    assert sum(z["cells"] for z in zones.values()) == cells
+    # The others lose those cells
+    assert zones["core 0"]["cells"] < whole["core 0"]["cells"]
