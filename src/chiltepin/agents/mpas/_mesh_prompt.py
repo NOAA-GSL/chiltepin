@@ -231,11 +231,45 @@ class RefinementAnswer(BaseModel):
         description="The number of the refinement it is inside, counting from 0 "
         "in this list, or null if it is inside no other refinement",
     )
+    upper_lat: Optional[float] = Field(
+        default=None,
+        description="For a channel only: its northern latitude in degrees",
+    )
+    lower_lat: Optional[float] = Field(
+        default=None,
+        description="For a channel only: its southern latitude in degrees",
+    )
 
     @field_validator("resolution", mode="before")
     @classmethod
     def check_resolution(cls, value: Any) -> Optional[str]:
         return normalize_optional_resolution(value)
+
+    @field_validator("upper_lat", "lower_lat")
+    @classmethod
+    def check_latitude(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and not -90 <= value <= 90:
+            raise ValueError(f"A latitude must be from -90 to 90, got {value}")
+        return value
+
+    @model_validator(mode="after")
+    def check_band(self) -> "RefinementAnswer":
+        if self.shape != "channel":
+            # Latitudes only describe a band
+            self.upper_lat = self.lower_lat = None
+            return self
+        # A band goes around the globe, so it covers no named places
+        self.region_names, self.exclude_names = [], []
+        if (self.upper_lat is None) != (self.lower_lat is None):
+            raise ValueError("A channel refinement needs both upper_lat and lower_lat")
+        if self.upper_lat is not None:
+            if self.upper_lat == self.lower_lat:
+                raise ValueError(
+                    "A channel refinement's upper_lat and lower_lat must differ"
+                )
+            if self.upper_lat < self.lower_lat:
+                self.upper_lat, self.lower_lat = self.lower_lat, self.upper_lat
+        return self
 
     @field_validator("region_names", "exclude_names", mode="before")
     @classmethod
@@ -382,8 +416,17 @@ class MeshPromptResponse(BaseModel):
             # mesh, is inside no other
             if refinement.inside == number:
                 refinement.inside = None
-            # A band has no places, and is refused with the reason
-            if not refinement.region_names and refinement.shape != "channel":
+            # A band covers latitudes, not places, and one without them is
+            # fitted around the refinements inside it
+            if refinement.shape == "channel":
+                if refinement.upper_lat is None and not any(
+                    other.inside == number for other in self.refinements
+                ):
+                    raise ValueError(
+                        f"refinement {number} is a channel, which needs upper_lat "
+                        "and lower_lat, or refinements inside it"
+                    )
+            elif not refinement.region_names:
                 raise ValueError(
                     f"refinement {number} needs the names of the places it covers"
                 )
@@ -464,9 +507,11 @@ def system_prompt() -> str:
         "globe'. Otherwise empty. One entry for each region of finer cells, in "
         "the order outer regions first, each with its resolution (null if the "
         "user gives none), its region_names (and exclude_names) as above, its "
-        "shape only if the user names one, or 'channel' with no region_names "
-        "for a band of latitude such as the tropics, and inside: the number of "
-        "the refinement it is inside, counting from 0, or null. For the example: "
+        "shape only if the user names one, or 'channel' for a band of latitude "
+        "such as the tropics, with its upper_lat and lower_lat in degrees and no "
+        "region_names, and inside: the number of the refinement it is inside, "
+        "counting from 0, or null. A band can hold other refinements, and can be "
+        "inside only another band. For the example: "
         "[{resolution: '15km', region_names: ['Contiguous United States'], "
         "inside: null}, {resolution: '3km', region_names: ['Colorado'], inside: "
         "0}], with resolution '60km' and empty region_names, since the mesh is "
@@ -502,8 +547,9 @@ def places_left_out(
     ``refined_request()`` does, so a place written another way is the same
     place. One is still refined if every point of its outline is in one of
     the request's refinements, at the resolution the earlier answer gave it or
-    finer, if it gave one. Each is its names, with the resolution if the
-    answer gave it.
+    finer, if it gave one. A band's points are a grid over it, and a band
+    without latitudes is held by what is inside it. Each is its names, or a
+    band's latitudes, with the resolution if the answer gave it.
     """
     import numpy as np
 
@@ -523,24 +569,47 @@ def places_left_out(
             collect(block.get("refinements", ()))
 
     collect(mesh_config.get("refinements", ()))
-    places = [
-        (entry.region_names, entry.exclude_names, entry.resolution)
-        for entry in earlier.refinements
-    ]
-    if not earlier.is_global:
-        places.append((earlier.region_names, earlier.exclude_names, None))
+
+    def band_points(lower: float, upper: float):
+        """Return points over a band, half a degree apart in latitude."""
+        lat = np.linspace(lower, upper, max(2, math.ceil((upper - lower) * 2) + 1))
+        lon = np.arange(-180.0, 180.0, 2.0)
+        lat, lon = np.radians(np.meshgrid(lat, lon, indexing="ij"))
+        return np.stack(
+            (np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)),
+            axis=-1,
+        ).reshape(-1, 3)
+
+    # Each place's name, the points to check, and its resolution, if given
+    places = []
+    for entry in earlier.refinements:
+        if entry.shape != "channel":
+            outline = (entry.region_names, entry.exclude_names)
+            places.append((", ".join(entry.region_names), outline, entry.resolution))
+        elif entry.upper_lat is not None:
+            band = (entry.lower_lat, entry.upper_lat)
+            places.append((described(entry), band, entry.resolution))
+    if earlier.shape == "channel":
+        band = (earlier.lower_lat, earlier.upper_lat)
+        name = f"the band from {_lat_text(band[0])} to {_lat_text(band[1])}"
+        places.append((name, band, None))
+    elif not earlier.is_global:
+        outline = (earlier.region_names, earlier.exclude_names)
+        places.append((", ".join(earlier.region_names), outline, None))
     left_out = []
-    for names, exclude, resolution in places:
+    for place, where, resolution in places:
         finest = math.inf if resolution is None else snapped_km(_km(resolution))[0]
         fine = [(shape, value) for shape, value, km in regions if km <= finest]
         # Every point, so a part between regions, or a small island, counts
-        points = _points(lookup(names, exclude))
+        if isinstance(where[0], list):
+            points = _points(lookup(*where))
+        else:
+            points = band_points(*where)
         inside = np.zeros(len(points), dtype=bool)
         for shape, value in fine:
             region = {"shape": shape, "block": value}
             inside |= _signed_distances(region, points, exact=False) <= 0
         if not inside.all():
-            place = ", ".join(names)
             left_out.append(
                 place if resolution is None else f"{place} at {resolution} or finer"
             )
@@ -560,13 +629,15 @@ def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
         held = [n for n, entry in enumerate(entries) if entry.inside == inside]
         for place, number in enumerate(held):
             label = f"{prefix}refinements[{place}]"
-            names = ", ".join(entries[number].region_names)
-            labels[label] = f"the refinement over {names}"
+            labels[label] = described(entries[number])
             add(f"{label}.", number)
 
     if entries and not answer.is_global:
         labels["refinements[0]"] = (
-            f"the limited area over {', '.join(answer.region_names)}"
+            f"the band limited area from {_lat_text(answer.lower_lat)} to "
+            f"{_lat_text(answer.upper_lat)}"
+            if answer.shape == "channel"
+            else f"the limited area over {', '.join(answer.region_names)}"
         )
         add("refinements[0].", None)
     elif entries:
@@ -774,11 +845,13 @@ WHOLE_GLOBE = {
     "the earth",
     "worldwide",
 }
-# Words that ask for a global mesh
+# Words that ask for a global mesh. "Around the globe" does not, as a channel
+# cut goes around the globe.
 GLOBAL_WORDS = {
     "global": (
         "global",
-        "globe",
+        "whole globe",
+        "entire globe",
         "worldwide",
         "world wide",
         "whole world",
@@ -802,8 +875,47 @@ def as_meant(answer: MeshPromptResponse, prompt: Optional[str]) -> MeshPromptRes
     circle over Colorado" answered with 3 km over the US, and the places are
     left out. A global mesh's resolution not coarser than its top-level
     refinements', as small models give one of theirs for it, is left out, so
-    the background is inferred. Other answers are as they are.
+    the background is inferred. A band the answer makes the mesh, for "a
+    global 240 km mesh with 30 km over the tropics", is a band refinement of a
+    global mesh, at the answer's background resolution, or the finer of the
+    two if it gives them the wrong way around. Other answers are as they are.
     """
+    if prompt is not None and answer.shape == "channel":
+        places = [
+            name
+            for e in answer.refinements
+            for name in (*e.region_names, *e.exclude_names)
+        ]
+        if _named(prompt, GLOBAL_WORDS, places) and not methods_named(prompt, places):
+            fine, coarse = answer.resolution, answer.background_resolution
+            if fine and coarse and _km(fine) > _km(coarse):
+                fine, coarse = coarse, fine
+            band = RefinementAnswer(
+                resolution=fine,
+                shape="channel",
+                upper_lat=answer.upper_lat,
+                lower_lat=answer.lower_lat,
+            )
+            held = [
+                entry.model_copy(
+                    update={"inside": 0 if entry.inside is None else entry.inside + 1}
+                )
+                for entry in answer.refinements
+            ]
+            return as_meant(
+                answer.model_copy(
+                    update={
+                        "resolution": coarse,
+                        "background_resolution": None,
+                        "shape": None,
+                        "upper_lat": None,
+                        "lower_lat": None,
+                        "method": None,
+                        "refinements": [band, *held],
+                    }
+                ),
+                None,
+            )
     if answer.is_global and answer.resolution and answer.background_resolution is None:
         tops = [
             _km(e.resolution)
@@ -1102,11 +1214,23 @@ def refined_request(
             f"{', '.join(answer.exclude_names)}. Name the places a refinement "
             "covers instead."
         )
-    if answer.shape == "channel" or any(e.shape == "channel" for e in entries):
-        raise ValueError(
-            "Refinements cannot be latitude bands yet, and a limited area with "
-            "refinements cannot be one. Name the places a refinement covers instead."
-        )
+    # A band can be inside only another band, which a limited area is if it
+    # is a channel
+    for entry in entries:
+        holder = None if entry.inside is None else entries[entry.inside]
+        if entry.shape == "channel" and (
+            (holder is not None and holder.shape != "channel")
+            or (holder is None and regional and answer.shape != "channel")
+        ):
+            around = (
+                described(holder)
+                if holder is not None
+                else f"the limited area over {', '.join(answer.region_names)}"
+            )
+            raise ValueError(
+                f"{_first_up(described(entry))} is inside {around}, and a band can be inside "
+                "only another band. Ask for a band around it too."
+            )
     method = answer.method
     if prompt is not None and method not in methods_named(prompt, places):
         method = None
@@ -1251,8 +1375,8 @@ def refined_request(
             if resolution[child][0] >= parent[0]:
                 raise ValueError(
                     f"A refinement's resolution must be finer than the one around "
-                    f"it, and the one over {', '.join(entries[child].region_names)} "
-                    f"is {resolution[child][1]}, not finer than {parent[1]}"
+                    f"it, and {described(entries[child])} is "
+                    f"{resolution[child][1]}, not finer than {parent[1]}"
                 )
             width = _refinement.transition_width_km(
                 resolution[child][0], parent[0], scale, profile
@@ -1266,6 +1390,25 @@ def refined_request(
         if asked is not None and (named is None or asked in named):
             return [asked]
         return list(DEFAULT_REFINEMENT_SHAPES)
+
+    def band_of(lower, upper, points, margin: float) -> Dict[str, Any]:
+        """Return the band of the latitudes given, holding points and a margin.
+
+        The points are those of the refinements inside it, grown by their
+        transitions. Its edges are rounded outward to hundredths of a degree.
+        """
+        if len(points):
+            lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1.0, 1.0)))
+            pad = math.degrees(margin / _refinement.EARTH_RADIUS_KM)
+            low, high = float(lat.min()) - pad, float(lat.max()) + pad
+            lower = low if lower is None else min(lower, low)
+            upper = high if upper is None else max(upper, high)
+        return {
+            "channel": {
+                "upper_lat": min(90.0, math.ceil(upper * 100) / 100),
+                "lower_lat": max(-90.0, math.floor(lower * 100) / 100),
+            }
+        }
 
     def fitted(points, shapes: Sequence[str], what: str, margin=None):
         """Return the first shape a region fits, or say why it fits none.
@@ -1299,7 +1442,7 @@ def refined_request(
     # region is wide enough for.
     for number in reversed(range(len(entries))):
         entry = entries[number]
-        what = f"The refinement over {', '.join(entry.region_names)}"
+        what = _first_up(described(entry))
         kids = children[number]
         if number in explicit:
             choices = [explicit[number]]
@@ -1311,10 +1454,17 @@ def refined_request(
                 raise needs(what, coarsest, bound, "none can be inferred")
         else:
             raise ValueError(f"{what} needs a resolution, such as '3 km over ...'")
-        places = _points(lookup(entry.region_names, entry.exclude_names))
+        band = entry.shape == "channel"
+        if band:
+            places = np.zeros((0, 3))
+        else:
+            places = _points(lookup(entry.region_names, entry.exclude_names))
         for res in choices:
             points = with_kids(places, kids, res)
-            _, block = fitted(points, shapes_of(asked[number]), what)
+            if band:
+                block = band_of(entry.lower_lat, entry.upper_lat, points, buffer_km)
+            else:
+                _, block = fitted(points, shapes_of(asked[number]), what)
             if number in explicit or wide_enough(block, res[0]):
                 break
         else:
@@ -1348,12 +1498,38 @@ def refined_request(
                 raise needs(
                     what, coarsest_top, given_background, "none can be inferred"
                 )
-        places = _points(lookup(answer.region_names, answer.exclude_names))
-
-        shapes = shapes_of(answer.shape)
+        band = answer.shape == "channel"
+        if band:
+            what = _first_up(
+                f"the band limited area from {_lat_text(answer.lower_lat)} to "
+                f"{_lat_text(answer.upper_lat)}"
+            )
+            places = np.zeros((0, 3))
+            shapes = ["channel"]
+        else:
+            places = _points(lookup(answer.region_names, answer.exclude_names))
+            shapes = shapes_of(answer.shape)
 
         def cut_of(points, shape: str, area: float):
             """Return the cut of a shape, and the core holding its boundary layers."""
+            if shape == "channel":
+                # The band, widened to hold its refinements, and its core,
+                # widened by the boundary layers
+                cut = band_of(answer.lower_lat, answer.upper_lat, points, buffer_km)
+                rows = CUT_BOUNDARY_ROWS * area
+                edges = cut["channel"]
+                core = band_of(
+                    edges["lower_lat"],
+                    edges["upper_lat"],
+                    np.array(
+                        [
+                            _refinement.unit(edges["upper_lat"], 0.0),
+                            _refinement.unit(edges["lower_lat"], 0.0),
+                        ]
+                    ),
+                    rows,
+                )
+                return {"create_region": cut}, core
             try:
                 regional_block = regional_config(
                     points, "create_region", shape, area, margin_km(points, buffer_km)
@@ -1443,6 +1619,27 @@ def refined_request(
     if answer.transition_scale is not None:
         config["transition_scale"] = answer.transition_scale
     return config
+
+
+def _lat_text(lat: float) -> str:
+    """Return a latitude in words, as "23.44S"."""
+    return f"{abs(lat):g}{'S' if lat < 0 else 'N'}"
+
+
+def described(entry: "RefinementAnswer") -> str:
+    """Return how messages name a refinement of an answer."""
+    if entry.shape == "channel":
+        if entry.upper_lat is None:
+            return "the band around its refinements"
+        return (
+            f"the band from {_lat_text(entry.lower_lat)} to "
+            f"{_lat_text(entry.upper_lat)}"
+        )
+    return f"the refinement over {', '.join(entry.region_names)}"
+
+
+def _first_up(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _a(shape: str) -> str:

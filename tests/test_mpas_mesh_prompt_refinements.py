@@ -184,9 +184,20 @@ def test_invalid_refinement_lists(refinements, message):
 
 def test_a_band_refinement_needs_no_places():
     answer = MeshPromptResponse(
-        name="g", refinements=[{"resolution": "30km", "shape": "channel"}]
+        name="g",
+        refinements=[
+            {
+                "resolution": "30km",
+                "shape": "channel",
+                "region_names": ["Tropics"],
+                "upper_lat": -23.44,
+                "lower_lat": 23.44,
+            }
+        ],
     )
-    assert answer.refinements[0].region_names == []
+    (band,) = answer.refinements
+    assert band.region_names == []
+    assert (band.lower_lat, band.upper_lat) == (-23.44, 23.44)
 
 
 def test_a_resolution_and_background_can_be_left_out():
@@ -481,12 +492,8 @@ def nested(levels):
                     {"resolution": "15km", "region_names": ["Big"], "shape": "channel"}
                 ]
             },
-            "Refinements cannot be latitude bands yet",
-        ),
-        (
-            "A 15 km channel from 0 to 30 with 3 km over Small",
-            {"shape": "channel", "upper_lat": 30, "lower_lat": 0},
-            "Refinements cannot be latitude bands yet",
+            "refinement 0 is a channel, which needs upper_lat and lower_lat, or "
+            "refinements inside it",
         ),
         (
             "A global mesh without Hole, with 3 km over Small",
@@ -501,7 +508,7 @@ def nested(levels):
         (
             "A global mesh with 30 km over the tropics",
             {"refinements": [{"resolution": "30km", "shape": "channel"}]},
-            "Refinements cannot be latitude bands yet",
+            "refinement 0 is a channel, which needs upper_lat",
         ),
         (
             "A global mesh with 60 km in a polygon over Huge",
@@ -619,7 +626,7 @@ def nested(levels):
                 ]
             },
             "A refinement's resolution must be finer than the one around it, and the "
-            "one over Small is 15km, not finer than 3km",
+            "refinement over Small is 15km, not finer than 3km",
         ),
         (
             "A global mesh with finer cells over Small",
@@ -1018,7 +1025,7 @@ def test_messages_write_each_region_s_own_resolution(looked_up):
             ],
         )
     assert str(info.value).endswith(
-        "the one over Small is 990km, not finer than 1000km"
+        "the refinement over Small is 990km, not finer than 1000km"
     )
 
 
@@ -1326,3 +1333,243 @@ def test_a_global_resolution_no_coarser_than_its_refinements_is_left_out(
         ],
     )
     assert prompt.as_meant(answer, None).resolution == kept
+
+
+# Bands of latitude
+
+
+def tropics(**fields):
+    return {
+        "resolution": "30km",
+        "shape": "channel",
+        "upper_lat": 23.44,
+        "lower_lat": -23.44,
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"upper_lat": 30}, "needs both upper_lat and lower_lat"),
+        ({"upper_lat": 30, "lower_lat": 30}, "upper_lat and lower_lat must differ"),
+        ({"upper_lat": 95, "lower_lat": 0}, "A latitude must be from -90 to 90"),
+    ],
+)
+def test_invalid_band_answers(fields, message):
+    with pytest.raises(ValidationError, match=message):
+        RefinementAnswer(shape="channel", **fields)
+
+
+def test_latitudes_of_other_shapes_are_dropped():
+    answer = RefinementAnswer(region_names=["Big"], upper_lat=10, lower_lat=0)
+    assert answer.upper_lat is None and answer.lower_lat is None
+
+
+def test_a_band_without_latitudes_needs_refinements_inside_it():
+    answer = MeshPromptResponse(
+        name="g", refinements=[{"shape": "channel"}, tropics(inside=0)]
+    )
+    assert answer.refinements[0].upper_lat is None
+
+
+def band_request(text, **fields):
+    config = request(text, **fields)
+    return config, [shape_of(block) for block in config["refinements"]]
+
+
+def test_a_band_refinement(looked_up, behavior):
+    config, ((shape, block),) = band_request(
+        "A global 240 km mesh with 30 km over the tropics",
+        resolution="240km",
+        refinements=[tropics()],
+    )
+    assert shape == "channel" and block == {"upper_lat": 23.44, "lower_lat": -23.44}
+    checked(behavior, config)
+
+
+def test_a_band_without_latitudes_is_fitted_around_its_refinements(looked_up, behavior):
+    config, ((shape, block),) = band_request(
+        "A global mesh with 30 km over the tropics in a coarser band",
+        refinements=[{"shape": "channel"}, tropics(inside=0)],
+    )
+    # The tropics, their transition, drawn in MARGIN_DIRECTIONS, and the margin
+    from chiltepin.agents.mpas._region_shapes import MARGIN_DIRECTIONS
+
+    width = _refinement.transition_width_km(30, made(90), 1.0, "linear")
+    width /= math.cos(math.pi / MARGIN_DIRECTIONS)
+    reach = 23.44 + math.degrees((width + 50) / _refinement.EARTH_RADIUS_KM)
+    assert block["upper_lat"] == pytest.approx(reach, abs=0.02)
+    assert block["lower_lat"] == -block["upper_lat"]
+    checked(behavior, config)
+
+
+def test_a_place_in_a_band(looked_up, behavior):
+    config, ((shape, block),) = band_request(
+        "A global mesh with 15 km over Big inside a 60 km band",
+        refinements=[
+            {"resolution": "60km", "shape": "channel"},
+            {"resolution": "15km", "region_names": ["Big"], "inside": 0},
+        ],
+    )
+    assert shape == "channel" and block["lower_lat"] < 28 < 48 < block["upper_lat"]
+    checked(behavior, config)
+
+
+def test_a_band_limited_area(looked_up, behavior):
+    config = request(
+        "A 60 km limited area channel mesh from 50S to 50N with 30 km over the tropics",
+        resolution="60km",
+        shape="channel",
+        upper_lat=50,
+        lower_lat=-50,
+        refinements=[tropics(upper_lat=15, lower_lat=-15)],
+    )
+    assert config["regional"] == {
+        "create_region": {"channel": {"upper_lat": 50.0, "lower_lat": -50.0}}
+    }
+    (area,) = config["refinements"]
+    shape, core = shape_of(area)
+    rows = math.degrees(prompt.CUT_BOUNDARY_ROWS * 60 / _refinement.EARTH_RADIUS_KM)
+    assert shape == "channel"
+    assert core["upper_lat"] == pytest.approx(50 + rows, abs=0.02)
+    checked(behavior, config)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (
+            {
+                "refinements": [
+                    {"resolution": "60km", "region_names": ["Big"]},
+                    tropics(upper_lat=40, lower_lat=30, inside=0),
+                ]
+            },
+            "The band from 30N to 40N is inside the refinement over Big, and a band "
+            "can be inside only another band",
+        ),
+        (
+            {
+                "resolution": "60km",
+                "region_names": ["Big"],
+                "refinements": [tropics(upper_lat=40, lower_lat=30)],
+            },
+            "The band from 30N to 40N is inside the limited area over Big",
+        ),
+    ],
+)
+def test_a_band_inside_another_shape_is_refused(looked_up, fields, message):
+    with pytest.raises(ValueError, match=message):
+        request("A mesh", **fields)
+
+
+def test_a_band_named_as_the_mesh_of_a_global_prompt_is_a_refinement():
+    answer = MeshPromptResponse(
+        name="g",
+        resolution="30km",
+        background_resolution="240km",
+        shape="channel",
+        upper_lat=23.44,
+        lower_lat=-23.44,
+    )
+    meant = prompt.as_meant(answer, "A global 240 km mesh with 30 km over the tropics")
+    assert meant.is_global and meant.resolution == "240km"
+    ((band),) = meant.refinements
+    assert (band.shape, band.resolution, band.upper_lat) == ("channel", "30km", 23.44)
+    # Not when the prompt asks for a limited area
+    assert prompt.as_meant(answer, "A 30 km limited area of the tropics") is answer
+
+
+def test_band_labels():
+    answer = MeshPromptResponse(
+        name="g", refinements=[{"shape": "channel"}, tropics(inside=0)]
+    )
+    assert prompt.refinement_labels(answer) == {
+        "refinements[0]": "the band around its refinements",
+        "refinements[0].refinements[0]": "the band from 23.44S to 23.44N",
+    }
+    area = MeshPromptResponse(
+        name="l",
+        shape="channel",
+        upper_lat=50,
+        lower_lat=-50,
+        refinements=[tropics()],
+    )
+    assert prompt.refinement_labels(area)["refinements[0]"] == (
+        "the band limited area from 50S to 50N"
+    )
+
+
+@pytest.mark.parametrize(
+    ("again", "left_out"),
+    [
+        ([tropics()], []),
+        ([tropics(upper_lat=30, lower_lat=-30)], []),
+        (
+            [tropics(upper_lat=20, lower_lat=-23.44)],
+            ["the band from 23.44S to 23.44N at 30km or finer"],
+        ),
+        (
+            [tropics(resolution="60km")],
+            ["the band from 23.44S to 23.44N at 30km or finer"],
+        ),
+    ],
+)
+def test_bands_left_out(looked_up, again, left_out):
+    earlier = MeshPromptResponse(
+        name="m", refinements=[{"shape": "channel"}, tropics(inside=0)]
+    )
+    config = request("A global mesh", refinements=again)
+    assert prompt.places_left_out(earlier, config, outline) == left_out
+
+
+def test_a_band_limited_area_left_out(looked_up):
+    earlier = MeshPromptResponse(
+        name="l", shape="channel", upper_lat=50, lower_lat=-50, refinements=[tropics()]
+    )
+    narrower = request(
+        "A limited area channel mesh",
+        resolution="60km",
+        shape="channel",
+        upper_lat=30,
+        lower_lat=-30,
+        refinements=[tropics()],
+    )
+    assert prompt.places_left_out(earlier, narrower, outline) == [
+        "the band from 50S to 50N"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("resolution", "background", "band_km", "global_km"),
+    [
+        ("30km", None, "30km", None),
+        # Given the wrong way around
+        ("240km", "60km", "60km", "240km"),
+    ],
+)
+def test_a_band_as_the_mesh_of_a_global_prompt_without_refinements(
+    resolution, background, band_km, global_km
+):
+    answer = MeshPromptResponse(
+        name="g",
+        resolution=resolution,
+        background_resolution=background,
+        shape="channel",
+        method="project_hexes",
+        upper_lat=60,
+        lower_lat=20,
+    )
+    meant = prompt.as_meant(answer, "A global mesh with a band from 20N to 60N")
+    assert meant.is_global and meant.method is None
+    assert meant.resolution == global_km
+    ((band),) = meant.refinements
+    assert (band.resolution, band.lower_lat) == (band_km, 20)
+
+
+def test_a_channel_around_the_globe_is_a_cut():
+    answer = MeshPromptResponse(
+        name="c", resolution="30km", shape="channel", upper_lat=10, lower_lat=-10
+    )
+    assert prompt.as_meant(answer, "A 30 km channel around the globe") is answer

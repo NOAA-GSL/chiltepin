@@ -121,6 +121,16 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
         for lat, lon in colorado["polygon"]["vertices"]:
             assert 31 < lat < 47 and -116 < lon < -95, (lat, lon)
 
+        # A band of latitude, only read
+        banded = await agent.mesh_config_from_prompt(
+            "A global 240 km mesh with 30 km over the tropics", MODEL, **options
+        )
+        assert "regional" not in banded and banded["resolution"] == "240km"
+        (tropics,) = banded["refinements"]
+        assert tropics["resolution"] == "30km"
+        assert tropics["channel"]["upper_lat"] == pytest.approx(23.44, abs=1)
+        assert tropics["channel"]["lower_lat"] == pytest.approx(-23.44, abs=1)
+
         # A small mesh cut from the 480km global mesh, and drawn. A region
         # must reach at least two cells from its center, as this one does.
         result = await agent.generate_mesh(

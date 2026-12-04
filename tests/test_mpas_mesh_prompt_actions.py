@@ -291,6 +291,7 @@ class Answer(str):
     is_global = True
     resolution = None
     background_resolution = None
+    shape = None
 
     def model_dump(self, mode):
         assert mode == "json"
