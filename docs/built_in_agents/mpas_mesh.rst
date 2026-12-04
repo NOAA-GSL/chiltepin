@@ -1021,7 +1021,9 @@ the number of ``start_points``. Its ``"quality"`` report has
 its transition, named by its path, such as ``core 0.0`` and ``transition
 0.0`` for the first region inside the first, and of the ``background``, which
 are reported and not graded. A region's core is its shape less its children
-and their transitions. The zones divide the mesh's cells. A size
+and their transitions. A cut's boundary layers, which the model does not run
+on, are in none of these, and are counted as a zone of their own, ``boundary
+layers``. The zones divide the mesh's cells. A size
 gradient above ``0.03 / transition_scale``, plus 2%, warns, as does a size grid
 whose error is above 1%. The mesh's ``mesh_config`` attribute holds the
 refinement in the fork's YAML, and ``check_mesh_quality`` reads it from there,
