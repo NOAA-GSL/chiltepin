@@ -1308,3 +1308,37 @@ def test_a_view_given_of_a_band_is_centered_on_its_middle():
 )
 def test_legend_resolutions_are_to_hundredths(km, text):
     assert plot.km_text(km) == text
+
+
+def test_requested_resolutions_are_read_as_json():
+    args = view_args()
+    assert args.resolutions is None
+    args = plot.parse_args(
+        ["/m/a.nc", "/m/a.png", "--map-data", "/d", '--resolutions={"0": "50km"}']
+    )
+    assert args.resolutions == {"0": "50km"}
+    for bad in ('["50km"]', '{"0": 50}'):
+        with pytest.raises(SystemExit):
+            plot.parse_args(
+                ["/m/a.nc", "/m/a.png", "--map-data", "/d", f"--resolutions={bad}"]
+            )
+
+
+def test_legends_write_resolutions_as_the_request_does():
+    given = {"background": "480km", "0": "240km", "0.0": "120.0km"}
+    regions = plot.with_requested(REFINEMENT, given)["regions"]
+    assert [
+        (plot.region_km(r, "resolution"), plot.region_km(r, "target")) for r in regions
+    ] == [("240", "480"), ("120.0", "240"), ("240", "480")]
+    # Those not given are the mesh's spacings, and nothing given changes nothing
+    regions = plot.with_requested(REFINEMENT, {"1": "250km"})["regions"]
+    assert plot.region_km(regions[0], "resolution") == "240"
+    assert plot.region_km(regions[2], "resolution") == "250"
+    assert plot.with_requested(REFINEMENT, None) is REFINEMENT
+    assert plot.with_requested(None, given) is None
+
+
+def test_draw_with_requested_resolutions(tmp_path, banded_mesh, refined_cut, map_data):
+    option = '--resolutions={"background": "480km", "0": "240km"}'
+    assert run_main(banded_mesh, tmp_path / "banded.png", map_data, option) == 0
+    assert run_main(refined_cut[1], tmp_path / "cut.png", map_data, option) == 0

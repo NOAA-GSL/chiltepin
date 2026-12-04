@@ -504,7 +504,7 @@ async def test_a_refined_mesh_has_a_plot_per_top_level_region(
     mesh_dir = tmp_path / "meshes" / "refined"
     images = [mesh_dir / "refined.png", mesh_dir / "refined.1.png"]
 
-    async def plot(static):
+    async def plot(static, **options):
         for image in images:
             image.write_bytes(b"png")
         return [str(image) for image in images], None
@@ -514,6 +514,10 @@ async def test_a_refined_mesh_has_a_plot_per_top_level_region(
     monkeypatch.setattr(behavior, "install_plotting", AsyncMock())
     result = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
     assert result["plots"] == [str(image) for image in images]
+    # The legend has the resolutions as the request writes them
+    assert draw.call_args.kwargs == {
+        "resolutions": {"background": "120km", "0": "30km", "1": "30km"}
+    }
     # A reused mesh keeps its images while all are there
     again = await behavior.generate_mesh(request, str(tmp_path / "meshes"))
     assert again["reused"] is True and again["plots"] == result["plots"]
@@ -991,7 +995,7 @@ async def test_a_refined_cut_has_one_plot(
 ):
     image = tmp_path / "meshes" / "cut" / "cut.png"
 
-    async def plot(static):
+    async def plot(static, **options):
         image.write_bytes(b"png")
         return [str(image)], None
 
@@ -1073,3 +1077,28 @@ async def test_a_refined_cut_and_a_plain_cut_of_one_name_differ(
         "it is a create_region circle, not a create_region circle of a "
         in (differences[0])
     )
+
+
+def test_requested_resolutions_are_by_region():
+    request = {
+        "resolution": "240km",
+        "refinements": [
+            {
+                "resolution": "60km",
+                "circle": CIRCLE,
+                "refinements": [{"resolution": "7.5km", "circle": CIRCLE}],
+            },
+            {"resolution": "49.87km", "circle": CIRCLE},
+        ],
+    }
+    assert _MeshBehavior._requested_resolutions(request) == {
+        "background": "240km",
+        "0": "60km",
+        "0.0": "7.5km",
+        "1": "49.87km",
+    }
+    assert _MeshBehavior._requested_resolutions({"resolution": "15km"}) == {}
+    # The background a request leaves out is 120 km
+    assert _MeshBehavior._requested_resolutions(
+        {"refinements": [{"resolution": "30km", "circle": CIRCLE}]}
+    ) == {"background": "120km", "0": "30km"}
