@@ -18,6 +18,7 @@ import yaml
 from netCDF4 import Dataset
 
 from chiltepin.agents.mpas import _refinement as R
+from chiltepin.agents.mpas import mesh as mesh_module
 from chiltepin.agents.mpas._mesh_quality import check_mesh
 from chiltepin.agents.mpas.mesh import _MeshBehavior
 from tests.test_mpas_mesh_global_generation import (
@@ -1122,3 +1123,26 @@ def test_a_cut_s_boundary_layers_are_a_zone_of_their_own(tmp_path, arrays):
     assert sum(z["cells"] for z in zones.values()) == cells
     # The others lose those cells
     assert zones["core 0"]["cells"] < whole["core 0"]["cells"]
+
+
+async def test_siblings_that_meet_are_given_by_their_paths(behavior):
+    near = {**CIRCLE, "center_lon": CIRCLE["center_lon"] + 20.0}
+    request = {
+        "resolution": "120km",
+        "refinements": [
+            {"resolution": "30km", "circle": CIRCLE},
+            {"resolution": "30km", "circle": near},
+        ],
+    }
+    result = _MeshBehavior._check_refinement_overlaps.func(
+        behavior, behavior._refinement(request)
+    )
+    ((meeting),) = result["meeting"]
+    assert meeting["paths"] == ["0", "1"]
+    assert result["error"] == meeting["reason"]
+    assert meeting["reason"].startswith(
+        "The transitions of refinements[0] and refinements[1] overlap"
+    )
+    with pytest.raises(mesh_module.SiblingsMeet) as info:
+        await behavior._check_overlaps(request)
+    assert info.value.meeting == result["meeting"]

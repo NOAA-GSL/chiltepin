@@ -75,7 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     times its coarsest child's, or 3 for a small region, and a limited area is a refinement
     holding the others, cut from the refined global mesh. Refinements that cannot be made
     together are checked on `compute` while the prompt is read, and the model is asked
-    once more, as for a place it did not put inside the one holding it. Answers small models
+    once more, as for a place it did not put inside the one holding it. Siblings of one
+    resolution that are too close are merged into one, as for 3 km over Texas and Oklahoma,
+    and the result's `merged` says so. Answers small models
     give in the wrong fields, such as a global mesh's refinement as the mesh's own places,
     are read as the prompt means them What cannot be made, such as refinements with `project_hexes` or in a
     latitude band, is refused with the reason

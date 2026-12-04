@@ -1286,15 +1286,27 @@ every request.
 
 The regions of a prompt's request must also be apart by their transitions,
 or inside the region holding them. This is checked on the ``compute``
-resource. If they are
-not, as for "3 km over Texas and 3 km over Oklahoma", or for a place the
-model did not put inside the one holding it, the model is told why and asked
-once more, since it can fix the second, and to keep its place names. If its
+resource. Sibling refinements of one resolution that are too close, as for
+"3 km over Texas and 3 km over Oklahoma", are merged into one refinement over
+all their places, or for bands, one band from the lowest of their latitudes to
+the highest, holding all their refinements, and the request is made again
+from that, until no siblings are too close. The merged region's shape is the
+one they share, if the prompt names it for each, or else chosen as for any
+refinement. ``generate_mesh``'s result then has ``"merged"``, a list of
+``{"places": [...], "resolution": ..., "reason": ...}``, one per merge. A
+band and a refinement over places are not merged, nor are refinements of a
+request written without a prompt, which names its shapes.
+
+Regions that still cannot be made together, as siblings of different
+resolutions, or a place the model did not put inside the one holding it, are
+told to the model, which is asked once more, since it can fix the second, and
+to keep its place names. Its answer's siblings are merged again. If its
 answer still cannot be made, makes a global mesh of a limited area or the
 other way around, or no longer refines a place the first answer refined at
-that place's resolution or finer, the prompt is refused with the reason. The places are compared as they are looked up, so a place written
-another way, as "CONUS" for "Contiguous United States", is the same place. Messages name a prompt's regions by
-their places, as "the refinement over Colorado".
+that place's resolution or finer, the prompt is refused with the reason. The
+places are compared as they are looked up, so a place written another way, as
+"CONUS" for "Contiguous United States", is the same place. Messages name a
+prompt's regions by their places, as "the refinement over Colorado".
 
 Credentials
 ~~~~~~~~~~~

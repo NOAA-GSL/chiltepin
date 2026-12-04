@@ -37,6 +37,8 @@ PLACES = {
     # On opposite sides of the globe, on the equator
     "Zero": (-10, -10, 10, 10),
     "Antipode": (170, -10, 190, 10),
+    # Beside Small, too close for 3 km cells apart
+    "Beside": (-96.5, 37, -92.5, 40),
     # Big's two ends, with a gap between them
     "West": (-115, 28, -105, 48),
     "East": (-90, 28, -80, 48),
@@ -59,6 +61,11 @@ def looked_up(monkeypatch):
 
     def lookup(names, data_dir, exclude_names, nominatim_contact, cache_dir):
         calls.append((names, exclude_names, data_dir, nominatim_contact, cache_dir))
+        if len(names) > 1:
+            # Several places, as a merged refinement has
+            from shapely.ops import unary_union
+
+            return unary_union([box(*PLACES[name]) for name in names])
         (name,) = names
         name = SAME.get(name, name)
         if name == "Ring":
@@ -1624,3 +1631,258 @@ def test_a_band_fitted_around_a_polar_band(looked_up, behavior):
     (outer,) = config["refinements"]
     assert outer["channel"]["upper_lat"] == 90.0
     checked(behavior, config)
+
+
+# Merging siblings that are too close
+
+
+def test_refinement_paths():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "15km", "region_names": ["Big"]},
+            {"resolution": "4km", "region_names": ["Far"]},
+            {"resolution": "3km", "region_names": ["Small"], "inside": 0},
+        ],
+    )
+    assert prompt.refinement_paths(answer) == {"0": 0, "0.0": 2, "1": 1}
+    area = MeshPromptResponse(
+        name="l",
+        region_names=["Big"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}],
+    )
+    assert prompt.refinement_paths(area) == {"0.0": 0}
+
+
+def meet(*pairs):
+    label = _refinement.label
+    return [
+        {"paths": list(pair), "reason": f"{label(pair[0])} meets {label(pair[1])}"}
+        for pair in pairs
+    ]
+
+
+def config_of_answer(answer):
+    """Return a request with the answer's resolutions, as merge_siblings reads it."""
+    blocks = {}
+    for path, number in sorted(prompt.refinement_paths(answer).items()):
+        entry = answer.refinements[number]
+        block = {"resolution": entry.resolution or "1km", "circle": {}}
+        *parent, _ = path.split(".")
+        holder = blocks[".".join(parent)] if parent else None
+        if holder is None:
+            blocks.setdefault("", []).append(block)
+        else:
+            holder.setdefault("refinements", []).append(block)
+        blocks[path] = block
+    return {"refinements": blocks.get("", [])}
+
+
+def test_siblings_of_one_resolution_are_merged():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "15km", "region_names": ["Big"]},
+            {"resolution": "3km", "region_names": ["Small"], "inside": 0},
+            {
+                "resolution": "3km",
+                "region_names": ["Hole"],
+                "inside": 0,
+                "shape": "circle",
+            },
+            {
+                "resolution": "3km",
+                "region_names": ["Narrow"],
+                "inside": 0,
+                "shape": "circle",
+            },
+            {"resolution": "1km", "region_names": ["Six"], "inside": 2},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0.0", "0.1"), ("0.1", "0.2"))
+    )
+    assert [(e.region_names, e.inside, e.shape) for e in merged.refinements] == [
+        (["Big"], None, None),
+        (["Small", "Hole", "Narrow"], 0, None),
+        (["Six"], 1, None),
+    ]
+    assert merges == [
+        {
+            "places": ["Small", "Hole", "Narrow"],
+            "resolution": "3km",
+            "reason": "The refinement over Small meets the refinement over Hole. "
+            "The refinement over Hole meets the refinement over Narrow",
+        }
+    ]
+
+
+def test_merged_siblings_keep_a_shape_they_share():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Small"], "shape": "circle"},
+            {"resolution": "3km", "region_names": ["Hole"], "shape": "circle"},
+        ],
+    )
+    merged, _ = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"))
+    )
+    ((entry),) = merged.refinements
+    assert entry.shape == "circle"
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"resolution": "5km", "region_names": ["Hole"]},
+        tropics(resolution="3km"),
+    ],
+    ids=["another resolution", "a band beside a place"],
+)
+def test_siblings_that_cannot_be_merged(second):
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}, second],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"))
+    )
+    assert merged is answer and merges == []
+
+
+def test_bands_merge_from_the_lowest_latitude_to_the_highest():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            tropics(upper_lat=20, lower_lat=-20),
+            tropics(upper_lat=55, lower_lat=25),
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"))
+    )
+    ((band),) = merged.refinements
+    assert (band.lower_lat, band.upper_lat) == (-20, 55)
+    assert merges[0]["places"] == [
+        "the band from 20S to 20N",
+        "the band from 25N to 55N",
+    ]
+
+
+def test_a_band_without_latitudes_merges_around_the_others():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"shape": "channel", "resolution": "60km"},
+            tropics(resolution="60km", upper_lat=-50, lower_lat=-60),
+            tropics(inside=0),
+        ],
+    )
+    merged, _ = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"))
+    )
+    assert (merged.refinements[0].lower_lat, merged.refinements[0].upper_lat) == (
+        -60,
+        -50,
+    )
+
+
+def test_a_limited_area_is_not_merged():
+    answer = MeshPromptResponse(
+        name="l",
+        region_names=["Big"],
+        refinements=[{"resolution": "3km", "region_names": ["Small"]}],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, {"refinements": []}, meet(("0", "1"))
+    )
+    assert merged is answer and merges == []
+
+
+def test_merged_siblings_make_one_region(looked_up, behavior):
+    answer = MeshPromptResponse(
+        name="m",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Beside"]},
+        ],
+    )
+    config, _ = prompt.mesh_request(answer, "/data", 50, prompt="Two places")
+    meeting = _refinement.meeting_siblings(behavior._refinement(config))
+    assert [m["paths"] for m in meeting] == [["0", "1"]]
+    merged, merges = prompt.merge_siblings(answer, config, meeting)
+    config, _ = prompt.mesh_request(merged, "/data", 50, prompt="Two places")
+    (region,) = config["refinements"]
+    assert merges[0]["places"] == ["Small", "Beside"]
+    checked(behavior, config)
+
+
+def test_a_place_another_sibling_leaves_out_is_not_merged():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Big"], "exclude_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"), ("1", "2"))
+    )
+    # Small and Far merge, Big, which leaves Small out, does not
+    assert [e.region_names for e in merged.refinements] == [["Big"], ["Small", "Far"]]
+    assert merges[0]["places"] == ["Small", "Far"]
+
+
+def test_mergeable_and_unmergeable_pairs():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "5km", "region_names": ["Hole"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"), ("0", "2"))
+    )
+    assert [e.region_names for e in merged.refinements] == [["Small", "Far"], ["Hole"]]
+
+
+def test_a_band_fitted_around_refinements_merged_with_a_given_one_holds_them(
+    looked_up, behavior
+):
+    answer = MeshPromptResponse(
+        name="m",
+        refinements=[
+            {"shape": "channel", "resolution": "60km"},
+            tropics(resolution="60km", upper_lat=60, lower_lat=45),
+            tropics(upper_lat=15, lower_lat=-15, inside=0),
+        ],
+    )
+    config, _ = prompt.mesh_request(answer, "/data", 50, prompt="Bands")
+    merged, _ = prompt.merge_siblings(answer, config, meet(("0", "1")))
+    config, _ = prompt.mesh_request(merged, "/data", 50, prompt="Bands")
+    ((band),) = config["refinements"]
+    # From below its refinement's transition to the given band's top
+    assert band["channel"]["upper_lat"] == 60 and band["channel"]["lower_lat"] < -20
+    checked(behavior, config)
+
+
+def test_a_chain_across_an_exclusion_merges_only_what_it_can():
+    # A leaves out B's place, B meets C, and C meets A: B and C merge, and A,
+    # which would leave out part of the merged region, does not
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Big"], "exclude_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("1", "2"), ("0", "2"))
+    )
+    assert [e.region_names for e in merged.refinements] == [["Big"], ["Small", "Far"]]
+    assert [m["places"] for m in merges] == [["Small", "Far"]]

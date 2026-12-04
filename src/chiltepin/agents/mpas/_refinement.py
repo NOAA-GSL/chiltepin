@@ -581,23 +581,23 @@ def check_overlaps(refinement: Dict[str, Any]) -> None:
         If two siblings are closer than their transitions' widths together, or
         a child or its transition reaches past its parent's core.
     """
+    meeting = meeting_siblings(refinement)
+    if meeting:
+        raise ValueError(meeting[0]["reason"])
+    check_fits(refinement)
+
+
+def check_fits(refinement: Dict[str, Any]) -> None:
+    """Check that each child, with its transition, is inside its parent's core.
+
+    Needs numpy.
+
+    Raises
+    ------
+    ValueError
+        If a child or its transition reaches past its parent's core.
+    """
     regions = refinement["regions"]
-    for i, first in enumerate(regions):
-        for j in range(i + 1, len(regions)):
-            second = regions[j]
-            if first["parent"] != second["parent"]:
-                continue
-            needed = first["transition_km"] + second["transition_km"]
-            apart = separation_km(first, second, needed)
-            if apart < needed:
-                raise ValueError(
-                    f"The transitions of {label(first['path'])} and "
-                    f"{label(second['path'])} overlap: their shapes are "
-                    f"{max(apart, 0.0):.0f} km apart, and their transitions are "
-                    f"{first['transition_km']:.0f} and "
-                    f"{second['transition_km']:.0f} km wide, so they need "
-                    f"{needed:.0f} km"
-                )
     for child in regions:
         if child["parent"] is None:
             continue
@@ -611,6 +611,39 @@ def check_overlaps(refinement: Dict[str, Any]) -> None:
                 f"{label(regions[child['parent']]['path'])}. A region and its "
                 "transition must be inside its parent's core"
             )
+
+
+def meeting_siblings(refinement: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return the siblings whose transitions meet, in the order of their paths.
+
+    Each is ``{"paths": [first, second], "reason": ...}``, the reason saying
+    how far apart their shapes are and how far apart they need to be. Needs
+    numpy.
+    """
+    regions = refinement["regions"]
+    meeting = []
+    for i, first in enumerate(regions):
+        for j in range(i + 1, len(regions)):
+            second = regions[j]
+            if first["parent"] != second["parent"]:
+                continue
+            needed = first["transition_km"] + second["transition_km"]
+            apart = separation_km(first, second, needed)
+            if apart < needed:
+                meeting.append(
+                    {
+                        "paths": [first["path"], second["path"]],
+                        "reason": (
+                            f"The transitions of {label(first['path'])} and "
+                            f"{label(second['path'])} overlap: their shapes are "
+                            f"{max(apart, 0.0):.0f} km apart, and their transitions "
+                            f"are {first['transition_km']:.0f} and "
+                            f"{second['transition_km']:.0f} km wide, so they need "
+                            f"{needed:.0f} km"
+                        ),
+                    }
+                )
+    return meeting
 
 
 def _cut_cap(shape: str, block: Dict[str, Any]) -> Optional[Tuple[Any, float]]:
