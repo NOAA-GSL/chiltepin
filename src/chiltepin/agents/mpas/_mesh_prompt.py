@@ -653,8 +653,10 @@ def merge_siblings(
     them. Those of one resolution, both bands or both not, become one
     refinement: its places all of theirs, or a band from the lowest of their
     latitudes to the highest, its shape theirs if they all have the same one,
-    and its refinements all of theirs. Each merge is given as ``{"places",
-    "resolution", "reason"}``, and none if no siblings can be merged.
+    and its refinements all of theirs. Siblings one of which leaves out a
+    place another covers are not merged, since the merged region would leave
+    it out. Each merge is given as ``{"places", "resolution", "reason"}``, and
+    none if no siblings can be merged.
     """
     from chiltepin.agents.mpas._refinement import snapped_km
 
@@ -675,6 +677,21 @@ def merge_siblings(
             number = group[number]
         return number
 
+    def names_of(top: int, field: str) -> set:
+        return {
+            name.casefold()
+            for number, entry in enumerate(entries)
+            if root(number) == top
+            for name in getattr(entry, field)
+        }
+
+    def excludes(one: int, other: int) -> bool:
+        """Whether one group leaves out a place the other covers."""
+        return bool(
+            names_of(one, "exclude_names") & names_of(other, "region_names")
+            or names_of(other, "exclude_names") & names_of(one, "region_names")
+        )
+
     reasons: Dict[int, List[str]] = {}
     for pair in meeting:
         first, second = pair["paths"]
@@ -689,6 +706,8 @@ def merge_siblings(
         if not (same and bands):
             continue
         low, high = sorted((root(a), root(b)))
+        if low != high and excludes(low, high):
+            continue
         if low != high:
             group[high] = low
             reasons[low] = reasons.get(low, []) + reasons.pop(high, [])

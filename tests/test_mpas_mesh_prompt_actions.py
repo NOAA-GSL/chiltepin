@@ -1045,8 +1045,7 @@ async def test_a_merge_that_cannot_be_made_is_asked_about(monkeypatch, behavior)
     overlap_checks(monkeypatch, behavior, SIBLINGS, None)
     assert (await behavior.mesh_config_from_prompt("Big", MODEL))["name"] == "second"
     assert task.call_args.kwargs["correction"][1] == (
-        "The prompt cannot be made into a mesh: merging refinements whose "
-        "transitions meet, It is too wide"
+        "Merging refinements whose transitions meet: It is too wide"
     )
 
 
@@ -1067,8 +1066,12 @@ async def test_an_invalid_merged_request_is_named_by_place(monkeypatch, behavior
     }
     merges(monkeypatch, behavior, {**invalid, "merged": MERGED})
     overlap_checks(monkeypatch, behavior, SIBLINGS)
-    with pytest.raises(ValueError, match="^The refinement over Big is 90.35 km"):
+    with pytest.raises(mesh_module.Unsettled) as info:
         await behavior._settled("Big", 50.0, refined_result("first"), [])
+    assert str(info.value).startswith(
+        "Merging refinements whose transitions meet made a request that cannot be "
+        "made: The refinement over Big is 90.35 km"
+    )
 
 
 async def test_merges_of_an_answer_given_again_replace_the_first_s(
@@ -1149,3 +1152,39 @@ def test_merge_task_errors(monkeypatch, behavior, merge_stand_ins):
     merge_stand_ins["error"] = OSError("key-123456789 lost")
     with pytest.raises(RuntimeError, match="OSError: <redacted> lost"):
         _MeshBehavior._merge_siblings.func(*args)
+
+
+async def test_the_model_is_told_of_the_merged_answer_its_reason_is_about(
+    monkeypatch, behavior
+):
+    mark_prompting_installed(behavior)
+    first = refined_result("first")
+    merged = {
+        **refined_result("merged"),
+        "answer": {"name": "merged", "refinements": [{"region_names": ["Both"]}]},
+        "labels": {"refinements[0]": "the refinement over Both"},
+        "merged": MERGED,
+    }
+    task = reads(monkeypatch, behavior, first, refined_result("again"))
+    merges(monkeypatch, behavior, merged)
+    # Merged, and then the merged region does not fit
+    overlap_checks(monkeypatch, behavior, SIBLINGS, "refinements[0] does not fit", None)
+    config, _, merged_now = await behavior._request_from_prompt("Big", MODEL, 50, None)
+    assert config["name"] == "again" and merged_now == []
+    assert task.call_args.kwargs["correction"] == (
+        merged["answer"],
+        "The refinement over Both does not fit",
+    )
+
+
+async def test_a_refusal_after_asking_again_is_said_once(monkeypatch, behavior):
+    mark_prompting_installed(behavior)
+    reads(monkeypatch, behavior, refined_result("first"), refined_result("again"))
+    merges(monkeypatch, behavior, {"error": "Too wide"}, {"error": "Still too wide"})
+    overlap_checks(monkeypatch, behavior, SIBLINGS, SIBLINGS)
+    with pytest.raises(ValueError) as info:
+        await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert str(info.value) == (
+        "The prompt cannot be made into a mesh: Merging refinements whose "
+        "transitions meet: Still too wide"
+    )

@@ -173,6 +173,18 @@ class SiblingsMeet(ValueError):
         self.meeting = meeting
 
 
+class Unsettled(ValueError):
+    """A prompt's regions that cannot be made together, merged or not.
+
+    ``result`` is the prompt's result the message is about, as
+    ``_read_prompt()`` gives it, its siblings merged where they could be.
+    """
+
+    def __init__(self, message: str, result: Dict[str, Any]):
+        super().__init__(message)
+        self.result = result
+
+
 class _MeshBehavior:
     """Mesh behavior for generating MPAS meshes.
 
@@ -3646,9 +3658,9 @@ class _MeshBehavior:
         merged: List[Dict[str, Any]] = []
         try:
             result = await self._settled(prompt, margin, result, merged)
-        except ValueError as e:
-            reason = self._named_regions(str(e), result.get("labels", {}))
-            first = result
+        except Unsettled as e:
+            # The model is told of the answer the reason is about, merged or not
+            reason, first = str(e), e.result
             try:
                 result = await self._prompt_result(
                     prompt,
@@ -3665,10 +3677,9 @@ class _MeshBehavior:
             merged.clear()
             try:
                 result = await self._settled(prompt, margin, result, merged)
-            except ValueError as e:
-                reason = self._named_regions(str(e), result.get("labels", {}))
+            except Unsettled as e:
                 raise ValueError(
-                    f"The prompt cannot be made into a mesh: {reason}"
+                    f"The prompt cannot be made into a mesh: {e}"
                 ) from None
         return result["mesh_config"], result.get("fallback"), merged
 
@@ -3688,19 +3699,28 @@ class _MeshBehavior:
 
         Raises
         ------
-        ValueError
+        Unsettled
             If regions that cannot be merged cannot be made together, or the
-            merged answer cannot be made into a mesh.
+            merged answer cannot be made into a mesh, with the result it is
+            about, and the regions named by their places.
         RuntimeError
             If the check or the merge cannot run.
         """
         while self._regions_may_meet(result["mesh_config"]):
             try:
                 await self._check_overlaps(result["mesh_config"])
-            except SiblingsMeet as e:
-                again = await self._merged_result(prompt, buffer_km, result, e.meeting)
-                if not again.get("merged"):
-                    raise
+            except ValueError as e:
+                again = None
+                if isinstance(e, SiblingsMeet):
+                    try:
+                        again = await self._merged_result(
+                            prompt, buffer_km, result, e.meeting
+                        )
+                    except ValueError as failed:
+                        raise Unsettled(str(failed), result) from None
+                if again is None or not again.get("merged"):
+                    reason = self._named_regions(str(e), result.get("labels", {}))
+                    raise Unsettled(reason, result) from None
                 merged.extend(again["merged"])
                 result = again
             else:
@@ -3733,15 +3753,17 @@ class _MeshBehavior:
             raise RuntimeError(f"Merging refinements failed: {e}") from None
         if "error" in again:
             raise ValueError(
-                f"The prompt cannot be made into a mesh: merging refinements "
-                f"whose transitions meet, {again['error']}"
+                f"Merging refinements whose transitions meet: {again['error']}"
             )
         if again.get("merged"):
             try:
                 self._validate_mesh_config(again["mesh_config"])
             except ValueError as e:
                 message = self._named_regions(str(e), again.get("labels", {}))
-                raise ValueError(message) from None
+                raise ValueError(
+                    f"Merging refinements whose transitions meet made a request "
+                    f"that cannot be made: {message}"
+                ) from None
         return again
 
     @staticmethod

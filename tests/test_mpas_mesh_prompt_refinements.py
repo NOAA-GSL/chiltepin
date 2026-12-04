@@ -1816,3 +1816,55 @@ def test_merged_siblings_make_one_region(looked_up, behavior):
     (region,) = config["refinements"]
     assert merges[0]["places"] == ["Small", "Beside"]
     checked(behavior, config)
+
+
+def test_a_place_another_sibling_leaves_out_is_not_merged():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Big"], "exclude_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"), ("1", "2"))
+    )
+    # Small and Far merge, Big, which leaves Small out, does not
+    assert [e.region_names for e in merged.refinements] == [["Big"], ["Small", "Far"]]
+    assert merges[0]["places"] == ["Small", "Far"]
+
+
+def test_mergeable_and_unmergeable_pairs():
+    answer = MeshPromptResponse(
+        name="g",
+        refinements=[
+            {"resolution": "3km", "region_names": ["Small"]},
+            {"resolution": "5km", "region_names": ["Hole"]},
+            {"resolution": "3km", "region_names": ["Far"]},
+        ],
+    )
+    merged, merges = prompt.merge_siblings(
+        answer, config_of_answer(answer), meet(("0", "1"), ("0", "2"))
+    )
+    assert [e.region_names for e in merged.refinements] == [["Small", "Far"], ["Hole"]]
+
+
+def test_a_band_fitted_around_refinements_merged_with_a_given_one_holds_them(
+    looked_up, behavior
+):
+    answer = MeshPromptResponse(
+        name="m",
+        refinements=[
+            {"shape": "channel", "resolution": "60km"},
+            tropics(resolution="60km", upper_lat=60, lower_lat=45),
+            tropics(upper_lat=15, lower_lat=-15, inside=0),
+        ],
+    )
+    config, _ = prompt.mesh_request(answer, "/data", 50, prompt="Bands")
+    merged, _ = prompt.merge_siblings(answer, config, meet(("0", "1")))
+    config, _ = prompt.mesh_request(merged, "/data", 50, prompt="Bands")
+    ((band),) = config["refinements"]
+    # From below its refinement's transition to the given band's top
+    assert band["channel"]["upper_lat"] == 60 and band["channel"]["lower_lat"] < -20
+    checked(behavior, config)
