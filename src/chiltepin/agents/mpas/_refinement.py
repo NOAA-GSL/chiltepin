@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Refinement regions of a variable-resolution global MPAS mesh.
 
-A refinement is a circle, an ellipse or a convex polygon on the sphere, with a
-resolution finer than the background's. Its shape is the fine core. Outside it
+A refinement is a circle, an ellipse, a convex polygon or a band of latitude,
+a ``channel``, on the sphere, with a resolution finer than the background's. Its shape is the fine core. Outside it
 the mesh size grows back to the background's across a transition as wide as a
 size gradient of ``MAX_GRADIENT / scale`` needs, as the ``hfun.py`` of the
 ``mpas_jigsaw`` repository has it:
@@ -22,7 +22,9 @@ ellipse is the fork's: its boundary at the azimuth ``t`` from its center,
 clockwise from north, is at the distance ``a b / sqrt((b cos u)^2 + (a sin
 u)^2)`` with ``u = t - orientation``, so its major axis points at the
 orientation's azimuth, as ``create_region``'s does. A polygon's edges are great
-circles.
+circles. A band is between its ``lower_lat`` and ``upper_lat``, and a band
+reaching a pole is a cap around it. The nearest point of a band's edge is along
+the meridian, so its distances are exact.
 
 Regions are passed around as dictionaries a request's JSON can hold:
 ``{"resolution_km", "division", "shape", "block", "transition_km"}``, with the
@@ -165,10 +167,23 @@ def _polygon_center(block: Dict[str, Any]) -> Tuple[float, float, float]:
     return _normalized([sum(v[k] for v in vertices) for k in range(3)])
 
 
+def _band(block: Dict[str, Any]) -> Tuple[float, float]:
+    """Return a band's lower and upper latitudes, in radians."""
+    return math.radians(block["lower_lat"]), math.radians(block["upper_lat"])
+
+
 def center(shape: str, block: Dict[str, Any]) -> Tuple[float, float, float]:
-    """Return a shape's center as a unit vector: a polygon's is its vertices' mean."""
+    """Return a shape's center as a unit vector: a polygon's is its vertices' mean.
+
+    A band has none, so its center is the pole nearer to it, from which
+    ``reach_km()`` is to its far edge: the cap they make holds it, as every
+    shape's center and reach do.
+    """
     if shape == "polygon":
         return _polygon_center(block)
+    if shape == "channel":
+        north = block["upper_lat"] + block["lower_lat"] >= 0
+        return (0.0, 0.0, 1.0 if north else -1.0)
     return unit(block["center_lat"], block["center_lon"])
 
 
@@ -239,6 +254,13 @@ def signed_distance(shape: str, block: Dict[str, Any], point: Sequence[float]) -
     if shape == "circle":
         here = unit(block["center_lat"], block["center_lon"])
         return EARTH_RADIUS_KM * _angle(here, point) - block["radius_km"]
+    if shape == "channel":
+        lower, upper = _band(block)
+        lat = math.asin(max(-1.0, min(1.0, point[2])))
+        # A band reaching a pole has no edge there
+        north = -math.inf if upper >= math.pi / 2 else lat - upper
+        south = -math.inf if lower <= -math.pi / 2 else lower - lat
+        return EARTH_RADIUS_KM * max(north, south)
     if shape == "polygon":
         vertices = _vertices(block)
         middle = _polygon_center(block)
@@ -332,7 +354,21 @@ def _cached_azimuths(block: Dict[str, Any]) -> List[float]:
 def boundary_points(
     shape: str, block: Dict[str, Any], spacing_km: float
 ) -> List[Tuple[float, float, float]]:
-    """Return points along a shape's boundary, at most ``spacing_km`` apart."""
+    """Return points along a shape's boundary, at most ``spacing_km`` apart.
+
+    A band's are along its edges, but none at a pole, where it has none.
+    """
+    if shape == "channel":
+        points = []
+        for lat in _band(block):
+            if abs(lat) >= math.pi / 2:
+                continue
+            ring = EARTH_RADIUS_KM * math.cos(lat)
+            steps = max(8, math.ceil(2 * math.pi * ring / spacing_km))
+            points += [
+                unit(math.degrees(lat), 360.0 * k / steps - 180.0) for k in range(steps)
+            ]
+        return points
     if shape == "polygon":
         vertices = _vertices(block)
         points = []
@@ -373,6 +409,10 @@ def reach_km(shape: str, block: Dict[str, Any]) -> float:
         return float(block["radius_km"])
     if shape == "ellipse":
         return float(block["semi_major_axis_km"])
+    if shape == "channel":
+        lower, upper = _band(block)
+        far = lower if center(shape, block)[2] > 0 else -upper
+        return EARTH_RADIUS_KM * (math.pi / 2 - far)
     middle = center(shape, block)
     # A convex polygon's farthest point is a vertex
     return EARTH_RADIUS_KM * max(_angle(middle, v) for v in _vertices(block))
@@ -388,6 +428,16 @@ def minimum_width_km(shape: str, block: Dict[str, Any]) -> float:
         return 2.0 * block["radius_km"]
     if shape == "ellipse":
         return 2.0 * block["semi_minor_axis_km"]
+    if shape == "channel":
+        lower, upper = _band(block)
+        # A band reaching a pole is a cap, as wide as its diameter
+        if upper >= math.pi / 2:
+            width = 2 * (math.pi / 2 - lower)
+        elif lower <= -math.pi / 2:
+            width = 2 * (math.pi / 2 + upper)
+        else:
+            width = upper - lower
+        return EARTH_RADIUS_KM * min(width, math.pi)
     vertices = _vertices(block)
     widths = []
     for i, a in enumerate(vertices):
@@ -483,11 +533,25 @@ def check_regions(refinement: Dict[str, Any]) -> None:
     ------
     ValueError
         If a region is not finer than its parent, or the background, or is
-        narrower than ``MIN_CELLS_ACROSS`` cells.
+        narrower than ``MIN_CELLS_ACROSS`` cells, or is a band inside another
+        shape than a band, where it fits only in weak ways, as a polar band in
+        a polygon around the pole.
     """
-    for region in refinement["regions"]:
+    regions = refinement["regions"]
+    for region in regions:
         fine, target = region["resolution_km"], region["target_km"]
         name = label(region["path"])
+        parent = None if region["parent"] is None else regions[region["parent"]]
+        if (
+            region["shape"] == "channel"
+            and parent is not None
+            and parent["shape"] != "channel"
+        ):
+            raise ValueError(
+                f"{name} is a band of latitude inside {label(parent['path'])}, a "
+                f"{parent['shape']}, and a band can be inside only another band. "
+                "Make the region holding it a band too"
+            )
         if fine >= target:
             whose = "the background's" if region["parent"] is None else "its parent's"
             raise ValueError(
@@ -582,10 +646,12 @@ def cut_may_hold(shape: str, block: Dict[str, Any], region: Dict[str, Any]) -> b
     """Whether a create_region cut may hold part of a region's shape.
 
     Each is bounded, the region by the cap around its center through its
-    farthest point, and the cut by ``_cut_cap()``, or a channel by its
-    latitudes, so the answer is False only when the two are apart: a cut that
-    is True may still miss the region.
+    farthest point, or a band by its latitudes, and the cut by ``_cut_cap()``,
+    or a channel by its latitudes, so the answer is False only when the two
+    are apart: a cut that is True may still miss the region.
     """
+    if region["shape"] == "channel":
+        return _band_may_meet(shape, block, region["block"])
     middle = center(region["shape"], region["block"])
     reach = (reach_km(region["shape"], region["block"]) + FIT_TOLERANCE_KM) / (
         EARTH_RADIUS_KM
@@ -598,6 +664,21 @@ def cut_may_hold(shape: str, block: Dict[str, Any], region: Dict[str, Any]) -> b
         )
     cap = _cut_cap(shape, block)
     return cap is None or _angle(cap[0], middle) <= cap[1] + reach
+
+
+def _band_may_meet(shape: str, block: Dict[str, Any], band: Dict[str, Any]) -> bool:
+    """Whether a create_region cut may hold part of a band, by their latitudes."""
+    tolerance = math.degrees(FIT_TOLERANCE_KM / EARTH_RADIUS_KM)
+    lower, upper = band["lower_lat"] - tolerance, band["upper_lat"] + tolerance
+    if shape == "channel":
+        return block["lower_lat"] <= upper and block["upper_lat"] >= lower
+    cap = _cut_cap(shape, block)
+    if cap is None:
+        return True
+    middle, radius = cap
+    lat = math.degrees(math.asin(max(-1.0, min(1.0, middle[2]))))
+    spread = math.degrees(radius)
+    return lat - spread <= upper and lat + spread >= lower
 
 
 def _sampling_km(width_km: float) -> float:
@@ -707,6 +788,13 @@ def _signed_distances(region: Dict[str, Any], points: Any, exact: bool = True) -
     if shape == "circle":
         middle = np.array(center(shape, block))
         return EARTH_RADIUS_KM * _angles(points, middle) - block["radius_km"]
+    if shape == "channel":
+        lower, upper = _band(block)
+        lat = np.arcsin(np.clip(np.asarray(points)[:, 2], -1.0, 1.0))
+        # A band reaching a pole has no edge there
+        north = np.full_like(lat, -np.inf) if upper >= math.pi / 2 else lat - upper
+        south = np.full_like(lat, -np.inf) if lower <= -math.pi / 2 else lower - lat
+        return EARTH_RADIUS_KM * np.maximum(north, south)
     if shape == "polygon":
         return _polygon_distances(block, points)
     return _ellipse_distances(block, points, exact)
@@ -898,8 +986,12 @@ def size_km(refinement: Dict[str, Any], points: Any) -> Any:
         coarse = region["target_km"]
         middle = np.array(center(region["shape"], region["block"]))
         reach = (reach_km(region["shape"], region["block"]) + width) / EARTH_RADIUS_KM
-        near = np.flatnonzero(
-            points @ middle > math.cos(min(reach * 1.01 + 1e-3, math.pi))
+        bound = reach * 1.01 + 1e-3
+        # A bound of the whole sphere holds every point, the far pole too
+        near = (
+            np.arange(len(points))
+            if bound >= math.pi
+            else np.flatnonzero(points @ middle > math.cos(bound))
         )
         if near.size == 0:
             continue
@@ -1353,6 +1445,8 @@ def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
         "semi_minor_axis_km": "semi_minor",
         "orientation_degrees": "orientation",
         "vertices": "vertices",
+        "upper_lat": "upper_latitude",
+        "lower_lat": "lower_latitude",
     }
     blocks: List[Dict[str, Any]] = []
     for region in refinement["regions"]:

@@ -1200,3 +1200,111 @@ def test_draw_a_cut_of_a_refined_mesh(tmp_path, refined_cut, map_data):
     assert count(plot.OTHER_SHAPE_COLOR) > 50
     # Large cells show their edges in full, as a plain cut's do
     assert count_light_gray(output) > count_light_gray(plain_output) / 2
+
+
+# Bands of latitude
+
+
+def band(path, parent, lower, upper, transition, km=240.0):
+    """Return a band region as a refined mesh records it."""
+    return {
+        "path": path,
+        "parent": parent,
+        "resolution_km": km,
+        "shape": "channel",
+        "block": {"lower_lat": lower, "upper_lat": upper},
+        "target_km": 2 * km,
+        "transition_km": transition,
+    }
+
+
+# A band, with a band in it, and a circle beside it in the north
+BANDED = {
+    "background_km": 480.0,
+    "regions": [
+        band("0", None, -30, 30, 1100),
+        band("0.0", 0, -10, 10, 500, km=120.0),
+        circle("1", None, 55, 0, 1200, 800),
+    ],
+}
+
+
+def test_a_top_level_band_is_drawn_on_a_flat_map():
+    first, second = plot.sphere_views(view_args(), BANDED)
+    spread = math.degrees(1100 / plot.SPHERE_RADIUS_KM)
+    pad = max(2.0, 0.05 * (60 + 2 * spread))
+    assert first == {
+        "output": Path("/m/refined.png"),
+        "flat": True,
+        "lat_range": pytest.approx((-30 - spread - pad, 30 + spread + pad)),
+        "title": "MPAS mesh: refined, region 0",
+    }
+    assert "center" in second and second["output"] == Path("/m/refined.1.png")
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "lats"), [(-30, 30, [35, -35]), (60, 90, [55])], ids=str
+)
+def test_band_edges_are_latitude_circles(lower, upper, lats):
+    # 5 degrees out
+    offset = math.radians(5) * plot.SPHERE_RADIUS_KM
+    lines = plot.region_edges(band("0", None, lower, upper, 1000), offset, count=36)
+    assert len(lines) == len(lats)
+    for line, lat in zip(lines, lats):
+        assert line.shape == (36, 3)
+        assert np.degrees(np.arcsin(line[:, 2])) == pytest.approx(lat)
+
+
+def test_a_circle_has_one_edge():
+    (line,) = plot.region_edges(circle("0", None, 0, 0, 1000, 500), 0.0, count=10)
+    assert line.shape == (10, 3)
+
+
+@pytest.fixture(scope="module")
+def banded_mesh(global_mesh, tmp_path_factory):
+    """The 480km mesh, recording BANDED."""
+    path = tmp_path_factory.mktemp("plot-banded") / "banded.static.nc"
+    shutil.copy(global_mesh, path)
+    with Dataset(path, "a") as ds:
+        config = {"chiltepin": {"refinement": BANDED, "hfun": None}}
+        ds.mesh_config = yaml.safe_dump(config)
+    return path
+
+
+def test_draw_a_mesh_with_bands(tmp_path, banded_mesh, map_data, capsys):
+    output = tmp_path / "banded.png"
+    assert run_main(banded_mesh, output, map_data) == 0
+    flat, globe = output, output.with_name("banded.1.png")
+    assert capsys.readouterr().out.split("\n")[:2] == [
+        f"Wrote {flat}",
+        f"Wrote {globe}",
+    ]
+    with Image.open(flat) as opened:
+        # Wide, as the band goes around the globe
+        assert opened.size[0] > 2 * opened.size[1]
+    # The bands' edges, in their colors, on the map and the globe
+    assert count_color(flat, plot.region_color(0), tolerance=4) > 500
+    assert count_color(flat, plot.region_color(1), tolerance=4) > 500
+    assert globe_count(globe, plot.region_color(0)) > 100
+    assert globe_count(globe, plot.region_color(2)) > 100
+    # No scale of boundary layers, which a global mesh has none of
+    assert not has_color(flat, plot.LAYER_COLORS[1], tolerance=4)
+
+
+def test_a_view_given_of_a_band_is_centered_on_its_middle():
+    (view,) = plot.sphere_views(view_args(zoom=2), BANDED)
+    assert view["center"] == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("km", "text"),
+    [
+        (49.87012, "49.87"),
+        (3.75, "3.75"),
+        (240.0, "240"),
+        (0.9078, "0.91"),
+        (12.5, "12.5"),
+    ],
+)
+def test_legend_resolutions_are_to_hundredths(km, text):
+    assert plot.km_text(km) == text

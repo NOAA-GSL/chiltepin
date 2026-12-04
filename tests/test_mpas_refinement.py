@@ -1042,3 +1042,188 @@ def test_a_polygon_cut_whose_point_is_outside_may_hold_anything():
 )
 def test_a_cut_across_the_antimeridian_or_a_pole(shape, block, region, holds):
     assert R.cut_may_hold(shape, block, region) is holds
+
+
+# Bands of latitude
+
+
+def band(lower, upper):
+    return {"lower_lat": lower, "upper_lat": upper}
+
+
+TROPICS = band(-23.0, 23.0)
+
+
+@pytest.mark.parametrize(
+    ("block", "pole", "reach_deg"),
+    [
+        (TROPICS, 1.0, 113.0),
+        (band(-60.0, -10.0), -1.0, 80.0),
+        (band(60.0, 90.0), 1.0, 30.0),
+    ],
+)
+def test_a_band_is_held_by_the_cap_around_its_nearer_pole(block, pole, reach_deg):
+    assert R.center("channel", block) == (0.0, 0.0, pole)
+    assert R.reach_km("channel", block) == pytest.approx(
+        EARTH * math.radians(reach_deg)
+    )
+
+
+@pytest.mark.parametrize(
+    ("lat", "distance_deg"), [(0.0, -23.0), (20.0, -3.0), (30.0, 7.0), (-90.0, 67.0)]
+)
+def test_band_distances_are_along_the_meridian(lat, distance_deg):
+    point = R.unit(lat, 37.0)
+    expected = EARTH * math.radians(distance_deg)
+    assert R.signed_distance("channel", TROPICS, point) == pytest.approx(expected)
+    region = {"shape": "channel", "block": TROPICS}
+    (many,) = R._signed_distances(region, np.array([point]))
+    assert many == pytest.approx(expected)
+
+
+def test_band_boundary_points_are_on_its_edges_but_not_at_a_pole():
+    points = R.boundary_points("channel", TROPICS, 100.0)
+    lats = {round(math.degrees(math.asin(p[2])), 9) for p in points}
+    assert lats == {-23.0, 23.0}
+    ring = 2 * math.pi * EARTH * math.cos(math.radians(23.0))
+    assert len(points) == 2 * math.ceil(ring / 100.0)
+    cap = R.boundary_points("channel", band(60.0, 90.0), 100.0)
+    assert {round(math.degrees(math.asin(p[2])), 9) for p in cap} == {60.0}
+
+
+@pytest.mark.parametrize(
+    ("block", "width_deg"),
+    [
+        (TROPICS, 46.0),
+        (band(60.0, 90.0), 60.0),
+        (band(-90.0, -70.0), 40.0),
+        # A cap past the equator is no wider than half the globe
+        (band(-30.0, 90.0), 180.0),
+    ],
+)
+def test_band_widths(block, width_deg):
+    assert R.minimum_width_km("channel", block) == pytest.approx(
+        EARTH * math.radians(width_deg)
+    )
+
+
+def band_region(block, resolution=30.0, children=()):
+    entry = {"resolution_km": resolution, "channel": block}
+    if children:
+        entry["refinements"] = list(children)
+    return entry
+
+
+def test_bands_nest_with_room_for_their_transitions():
+    inner = band_region(band(-15.0, 15.0), 30.0)
+    refinement = refined(
+        band_region(band(-40.0, 40.0), 60.0, [inner]), background=240.0
+    )
+    R.check_regions(refinement)
+    R.check_overlaps(refinement)
+    size = R.size_km(refinement, np.array([R.unit(lat, 0.0) for lat in (0, 39, 80)]))
+    assert size[0] == pytest.approx(30.0) and size[1] == pytest.approx(60.0)
+    assert size[2] > 60.0
+
+
+def test_a_band_too_near_its_parent_s_edge_is_refused():
+    inner = band_region(band(-10.0, 35.0), 30.0)
+    refinement = refined(
+        band_region(band(-40.0, 40.0), 60.0, [inner]), background=240.0
+    )
+    with pytest.raises(ValueError, match=r"reaches \d+ km past the core of its parent"):
+        R.check_overlaps(refinement)
+
+
+def test_sibling_bands_need_room_for_both_transitions():
+    north = band_region(band(30.0, 90.0), 60.0)
+    south = band_region(band(-90.0, -30.0), 60.0)
+    R.check_overlaps(refined(north, south, background=120.0))
+    close = band_region(band(-90.0, 25.0), 60.0)
+    with pytest.raises(ValueError, match="The transitions of refinements"):
+        R.check_overlaps(refined(north, close, background=120.0))
+
+
+def test_a_shape_fits_in_a_band():
+    child = {"resolution_km": 30.0, "circle": CIRCLE}
+    refinement = refined(band_region(band(0.0, 80.0), 60.0, [child]), background=240.0)
+    R.check_regions(refinement)
+    R.check_overlaps(refinement)
+
+
+def test_a_band_inside_another_shape_is_refused():
+    cap = {"center_lat": 90.0, "center_lon": 0.0, "radius_km": 6000.0}
+    child = band_region(band(70.0, 90.0), 30.0)
+    refinement = refined(
+        {"resolution_km": 60.0, "circle": cap, "refinements": [child]},
+        background=240.0,
+    )
+    with pytest.raises(ValueError, match="a band can be inside only another band"):
+        R.check_regions(refinement)
+
+
+@pytest.mark.parametrize(
+    ("shape", "block", "holds"),
+    [
+        ("channel", band(20.0, 30.0), True),
+        ("channel", band(30.0, 40.0), False),
+        ("circle", {"center_lat": 0.0, "center_lon": 0.0, "radius_km": 1000.0}, True),
+        ("circle", {"center_lat": 60.0, "center_lon": 0.0, "radius_km": 1000.0}, False),
+        # A polygon around more than a hemisphere bounds nothing
+        (
+            "polygon",
+            {
+                "vertices": [[60, -100], [60, 100], [70, 100], [70, -100]],
+                "inside_lat": 0.0,
+                "inside_lon": 0.0,
+            },
+            True,
+        ),
+    ],
+)
+def test_cuts_that_may_hold_a_band(shape, block, holds):
+    region = {"shape": "channel", "block": TROPICS}
+    assert R.cut_may_hold(shape, block, region) is holds
+
+
+def test_bands_in_the_fork_s_configuration():
+    refinement = refined(band_region(TROPICS, 30.0), background=120.0)
+    (block,) = R.config_mesh_block(refinement)["refinements"]
+    assert block == {
+        "resolution": 30.0,
+        "shape": "channel",
+        "lower_latitude": -23.0,
+        "upper_latitude": 23.0,
+    }
+
+
+def test_a_band_reaching_a_pole_has_no_edge_there():
+    cap = band(20.0, 90.0)
+    region = {"shape": "channel", "block": cap}
+    near_pole = R.unit(85.0, 10.0)
+    expected = EARTH * math.radians(-65.0)
+    assert R.signed_distance("channel", cap, near_pole) == pytest.approx(expected)
+    (many,) = R._signed_distances(region, np.array([near_pole]))
+    assert many == pytest.approx(expected)
+    south = band(-90.0, -20.0)
+    assert R.signed_distance("channel", south, R.unit(-85.0, 0.0)) == pytest.approx(
+        EARTH * math.radians(-65.0)
+    )
+
+
+def test_a_band_fits_in_a_polar_band_up_to_the_pole():
+    child = band_region(band(50.0, 80.0), 30.0)
+    refinement = refined(band_region(band(20.0, 90.0), 60.0, [child]), background=240.0)
+    R.check_regions(refinement)
+    R.check_overlaps(refinement)
+
+
+def test_the_far_pole_of_a_band_s_cap_is_measured():
+    refinement = refined(band_region(band(-30.0, 90.0), 15.0), background=240.0)
+    (region,) = refinement["regions"]
+    # The cap around the north pole reaches past the south pole
+    poles = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+    size = R.size_km(refinement, poles)
+    distance = EARTH * math.radians(60.0)
+    expected = 15.0 + (240.0 - 15.0) * min(1.0, distance / region["transition_km"])
+    assert size == pytest.approx([15.0, expected])

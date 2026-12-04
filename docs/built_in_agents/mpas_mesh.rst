@@ -559,7 +559,9 @@ Actions
      opposite sides of the globe are each seen. The first is ``<name>.png`` and
      the others ``<name>.<path>.png``, such as ``conus.1.png``, with the region
      added to their titles unless a ``title`` is given. A view given draws one image, centered by default
-     on the first region.
+     on the first region. A top-level band goes around the globe, so its image
+     is a flat map of its latitudes and transition, its edges drawn as lines
+     of latitude. Bands are outlined, not tinted, on a globe.
 
    On a sphere, cell edges are drawn in full where cells come out at least 10
    pixels across in the image, and fade out below, until they are gone at 2.5
@@ -901,9 +903,20 @@ parent's, and one shape, which is its fine core: a ``circle`` (``center_lat``, `
 ``semi_major_axis_km``, ``semi_minor_axis_km`` and optionally
 ``orientation_degrees``, as for ``create_region``, whose major axis points at
 that azimuth clockwise from north), or a ``polygon`` (``vertices``, at least 3
-``[lat, lon]`` pairs in order around it). A polygon must be convex and within a
-hemisphere, and its edges are great circles. Distances are on the sphere, so a
-region can cross the antimeridian or a pole.
+``[lat, lon]`` pairs in order around it), or a ``channel``, a band of latitude
+(``upper_lat`` and ``lower_lat``, as for ``create_region``). A polygon must be
+convex and within a hemisphere, and its edges are great circles. Distances are
+on the sphere, so a region can cross the antimeridian or a pole.
+
+A band goes around the globe between its latitudes, and a band reaching a pole,
+as from 60N to 90N, is a cap around it. A band from pole to pole is the whole
+globe, and is refused. Its transition is along the meridians, so a band is
+held by a coarser band with room for the transition at each edge, except at a
+pole. A band can hold any region, as a 15 km region over the contiguous US in
+a 60 km band from 20N to 60N, but a band can be inside only another band, since
+only a band reaching a pole could fit in another shape. Bands are large: a
+30 km band over the tropics is about 260 000 cells, and a 3 km one about 26
+million.
 
 Outside its shape, the size grows back to the background's across a transition
 ``scale * (background - fine) * m / 0.03`` km wide, where ``m`` is 1 for the
@@ -1207,6 +1220,12 @@ one, and ``inside``, the number of the refinement it is inside, or null. A
 flat list is easier for small models to write than nested ones. Each is
 turned into a refinement of the request:
 
+- A band of latitude, such as "30 km over the tropics" or "60 km north of
+  60N", is a ``channel`` refinement, whose latitudes the model gives from the
+  prompt, and is used as given. A band the prompt gives no latitudes for, as
+  "a coarser band around it", is fitted around the refinements inside it, and
+  one with neither is refused. A band can hold other refinements, and can be
+  inside only another band, or a band limited area.
 - A refinement's shape is a convex polygon around its places unless the
   prompt names a circle, an ellipse or a rectangle for it. The polygon is
   their convex hull with its margin, simplified outward to at most 24

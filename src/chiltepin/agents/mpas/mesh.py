@@ -148,11 +148,13 @@ _CREATE_REGION_SHAPES = {
     "channel": (("upper_lat", "lower_lat"), ()),
 }
 # Shapes a refinement may hold, with their required and optional keys. A
-# refinement polygon is convex, so it needs no point inside.
+# refinement polygon is convex, so it needs no point inside. A channel is a
+# band of latitude.
 _REFINEMENT_SHAPES = {
     "circle": _CREATE_REGION_SHAPES["circle"],
     "ellipse": _CREATE_REGION_SHAPES["ellipse"],
     "polygon": (("vertices",), ()),
+    "channel": _CREATE_REGION_SHAPES["channel"],
 }
 _TRANSITION_PROFILES = ("linear", "smoothstep")
 # Version of the rule the size grid of a refined mesh is made by, in its
@@ -889,6 +891,15 @@ class _MeshBehavior:
                 raise ValueError(
                     f"{here}.polygon must be convex, with its vertices in order "
                     "around it, and within a hemisphere"
+                )
+            if (
+                shape == "channel"
+                and block["upper_lat"] >= 90
+                and block["lower_lat"] <= -90
+            ):
+                raise ValueError(
+                    f"{here}.channel goes from pole to pole, which is the whole "
+                    "globe. Give the mesh that resolution instead"
                 )
             entry: Dict[str, Any] = {"resolution_km": spacing, shape: block}
             if "refinements" in refinement:
@@ -4459,8 +4470,9 @@ class _MeshBehavior:
             An optional ``plot`` of True draws images of the mesh, as
             ``plot_mesh()`` does with its defaults.
             A global request may have ``refinements``, a list of regions each
-            with a finer ``resolution`` and one ``circle``, ``ellipse`` or
-            convex ``polygon`` (``vertices`` only), with optional
+            with a finer ``resolution`` and one ``circle``, ``ellipse``,
+            convex ``polygon`` (``vertices`` only) or ``channel``, a band of
+            latitude inside only other bands, with optional
             ``transition_profile`` (``"linear"`` or ``"smoothstep"``) and
             ``transition_scale``, for a variable-resolution mesh made with
             JIGSAW, and shared by the requests with its regions. A refinement

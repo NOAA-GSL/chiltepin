@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     hexagons, and the quality report counts non-hexagons by zone. Regions can be nested up
     to 5 levels, each with its transition inside its parent's core. A refined mesh is kept
     once in `mesh_data_dir/made`, which global requests and cuts with its regions share
+  - Refinements can be bands of latitude, `channel` blocks with `upper_lat` and `lower_lat`,
+    holding any region, and inside only other bands. A prompt can ask for them, as "30 km over
+    the tropics", and a top-level band's plot is a flat map of its latitudes
   - Cuts a `create_region` regional mesh from a refined global mesh, when a request has both
     `refinements` and `regional.create_region`, so the regional mesh keeps the finer cells.
     A cut clearly apart from every region is refused before anything is made, and the

@@ -168,9 +168,20 @@ def test_a_refined_request_is_valid(behavior):
         (
             {"refinements": [{"resolution": "30km", "circle": CIRCLE, "size": 3}]},
             r"Unknown refinements\[0\] keys: size. Allowed: resolution, circle, "
-            "ellipse, polygon, refinements",
+            "ellipse, polygon, channel, refinements",
         ),
         ({"refinements": [{"circle": CIRCLE}]}, "is missing resolution"),
+        (
+            {
+                "refinements": [
+                    {
+                        "resolution": "30km",
+                        "channel": {"upper_lat": 90, "lower_lat": -90},
+                    }
+                ]
+            },
+            r"refinements\[0\].channel goes from pole to pole",
+        ),
         ({"refinements": [{"resolution": "fine", "circle": CIRCLE}]}, "is not valid"),
         (
             {"refinements": [{"resolution": "30km"}]},
