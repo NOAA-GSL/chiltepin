@@ -44,6 +44,7 @@ a title or a negative number, is not read as an option.
 import argparse
 import http.client
 import io
+import json
 import math
 import sys
 import time
@@ -171,9 +172,24 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--center-lon", type=float, help="view center longitude of a global mesh"
     )
+    parser.add_argument(
+        "--resolutions",
+        type=json.loads,
+        help="a refined mesh's resolutions as its request writes them, a JSON "
+        'object of the regions\' paths and "background", such as {"background": '
+        '"240km", "0": "60km"}, for the legend',
+    )
     args = parser.parse_args(argv)
     if (args.center_lat is None) != (args.center_lon is None):
         parser.error("--center-lat and --center-lon must be given together")
+    if args.resolutions is not None and not (
+        isinstance(args.resolutions, dict)
+        and all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in args.resolutions.items()
+        )
+    ):
+        parser.error("--resolutions must be a JSON object of strings")
     return args
 
 
@@ -394,11 +410,15 @@ def main(argv: Sequence[str]) -> int:
         return EXIT_VIEW_OF_REGIONAL_MESH
     if regional:
         missing = draw_flat(
-            args.mesh, args.output, title, args.map_data, recorded_refinement(args.mesh)
+            args.mesh,
+            args.output,
+            title,
+            args.map_data,
+            with_requested(recorded_refinement(args.mesh), args.resolutions),
         )
         print(f"Wrote {args.output}")
     else:
-        refinement = recorded_refinement(args.mesh)
+        refinement = with_requested(recorded_refinement(args.mesh), args.resolutions)
         missing = []
         for view in sphere_views(args, refinement):
             if view.get("flat"):
@@ -990,6 +1010,45 @@ def km_text(km: float) -> str:
     return f"{km:.2f}".rstrip("0").rstrip(".")
 
 
+def region_km(region, which: str) -> str:
+    """Return a region's resolution, or its target's, for a legend.
+
+    It is as the request writes it, if ``with_requested()`` gave it, or else
+    the mesh's spacing to hundredths of a km.
+    """
+    text = region.get(f"requested_{which}")
+    return text if text is not None else km_text(region[f"{which}_km"])
+
+
+def with_requested(refinement, resolutions):
+    """Return a refinement with its regions' resolutions as a request writes them.
+
+    ``resolutions`` maps regions' paths, and ``"background"``, to resolutions
+    such as ``"60km"``. A region's target is its parent's resolution, or the
+    background's. Those not given are left out.
+    """
+    if refinement is None or not resolutions:
+        return refinement
+
+    def written(key):
+        text = resolutions.get(key)
+        return None if text is None else text.strip().removesuffix("km").strip()
+
+    regions = []
+    for region in refinement["regions"]:
+        parent = region["parent"]
+        above = (
+            "background" if parent is None else refinement["regions"][parent]["path"]
+        )
+        region = dict(region)
+        for which, key in (("resolution", region["path"]), ("target", above)):
+            text = written(key)
+            if text is not None:
+                region[f"requested_{which}"] = text
+        regions.append(region)
+    return {**refinement, "regions": regions}
+
+
 def legend_height(regions, shapes: dict) -> float:
     """Return the inches a legend of regions and cell shapes takes, in two columns."""
     return 0.3 + 0.27 * math.ceil((len(regions) + len(shapes)) / 2)
@@ -1007,9 +1066,9 @@ def add_legend(fig, regions, shapes: dict) -> None:
                 facecolor=_tint(color, CORE_TINT),
                 edgecolor=color,
                 linewidth=2.2,
-                label=f"{region['path']}: {km_text(region['resolution_km'])} km "
+                label=f"{region['path']}: {region_km(region, 'resolution')} km "
                 f"{region['shape']}, its transition (dashed) {region['transition_km']:.0f}"
-                f" km to {km_text(region['target_km'])} km",
+                f" km to {region_km(region, 'target')} km",
             )
         )
     for sides, count in sorted(shapes.items()):

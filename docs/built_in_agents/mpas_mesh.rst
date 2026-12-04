@@ -553,7 +553,10 @@ Actions
      filled by shape, pentagons red and heptagons blue, and any other shape,
      such as an octagon, is also ringed so that it can be found. A legend below
      the globe names each region by its path, shape, resolution and
-     transition, and counts each shape of cell present. Unless ``zoom`` or the
+     transition, and counts each shape of cell present. A request's plot gives
+     the resolutions as the request writes them, such as 50 km, and a plot
+     drawn later with ``plot_mesh`` gives the mesh's spacings, such as 49.87
+     km, to hundredths of a km. Unless ``zoom`` or the
      center is given, the mesh gets one image per top-level region, centered on
      the region and zoomed to fit it with its transition, so regions on
      opposite sides of the globe are each seen. The first is ``<name>.png`` and

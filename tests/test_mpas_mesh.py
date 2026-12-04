@@ -2124,6 +2124,17 @@ async def test_plot_mesh_passes_the_view(monkeypatch, behavior, plotting):
     ]
 
 
+async def test_plot_passes_the_requested_resolutions(monkeypatch, behavior, plotting):
+    task = fake_plot_task(behavior, monkeypatch)
+    monkeypatch.setattr(behavior, "install_plotting", AsyncMock())
+    await behavior._plot(
+        str(plotting), resolutions={"background": "240km", "0": "50km"}
+    )
+    assert task.call_args.args[2] == [
+        '--resolutions={"background": "240km", "0": "50km"}'
+    ]
+
+
 async def test_plot_mesh_passes_values_starting_with_a_dash(
     monkeypatch, behavior, plotting
 ):
@@ -4135,7 +4146,7 @@ async def test_reused_mesh_keeps_its_plot_or_draws_one(
     config = {"resolution": "480km", "name": "forecast"}
     image = output / "forecast" / "forecast.png"
 
-    async def plot(static):
+    async def plot(static, **options):
         image.write_bytes(b"png")
         return [str(image)], None
 

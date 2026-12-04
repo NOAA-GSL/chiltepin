@@ -3168,8 +3168,12 @@ class _MeshBehavior:
         zoom: Optional[float] = None,
         center_lat: Optional[float] = None,
         center_lon: Optional[float] = None,
+        resolutions: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[str], Optional[str]]:
         """Draw a mesh, and return the images' paths and any warning about them.
+
+        ``resolutions`` are a refined mesh's resolutions as its request writes
+        them, as ``_requested_resolutions()`` gives them, for its legend.
 
         A refined global mesh drawn with its default view gets one image per
         top-level region, as ``_plot_paths`` names them, and any other mesh one.
@@ -3210,7 +3214,8 @@ class _MeshBehavior:
         if center_lat is not None:
             options.append(f"--center-lat={float(center_lat)!r}")
             options.append(f"--center-lon={float(center_lon)!r}")
-
+        if resolutions:
+            options.append(f"--resolutions={json.dumps(resolutions)}")
         warning = None
         future = self._run_plot_mesh(
             str(mesh),
@@ -4622,7 +4627,10 @@ class _MeshBehavior:
             else:
                 # The mesh is complete, so a plot that fails only reports why
                 try:
-                    plots, warning = await self._plot(result["static"])
+                    plots, warning = await self._plot(
+                        result["static"],
+                        resolutions=self._requested_resolutions(mesh_config),
+                    )
                 except Exception as e:
                     result["plot_error"] = str(e)
                 else:
@@ -4630,6 +4638,26 @@ class _MeshBehavior:
                     if warning is not None:
                         result["plot_error"] = warning
         return result
+
+    @staticmethod
+    def _requested_resolutions(mesh_config: Dict[str, Any]) -> Dict[str, str]:
+        """Return a refined request's resolutions as it writes them, by region.
+
+        The regions are by their paths, as ``"0.1"``, and the background is
+        ``"background"``. A request without refinements has none.
+        """
+        if "refinements" not in mesh_config:
+            return {}
+        written = {"background": mesh_config.get("resolution", "120km")}
+
+        def add(refinements, prefix: str) -> None:
+            for number, refinement in enumerate(refinements):
+                path = f"{prefix}{number}"
+                written[path] = refinement["resolution"]
+                add(refinement.get("refinements", ()), f"{path}.")
+
+        add(mesh_config["refinements"], "")
+        return written
 
     async def _check_overlaps(self, mesh_config: Dict[str, Any]) -> None:
         """Check on ``compute`` that a refined request's regions can be made together.
