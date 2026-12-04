@@ -162,6 +162,17 @@ _TRANSITION_PROFILES = ("linear", "smoothstep")
 _REFINEMENT_HFUN_RULE = 1
 
 
+class SiblingsMeet(ValueError):
+    """Sibling refinements whose transitions meet.
+
+    ``meeting`` holds them, as ``_refinement.meeting_siblings()`` gives them.
+    """
+
+    def __init__(self, message: str, meeting: List[Dict[str, Any]]):
+        super().__init__(message)
+        self.meeting = meeting
+
+
 class _MeshBehavior:
     """Mesh behavior for generating MPAS meshes.
 
@@ -2390,7 +2401,9 @@ class _MeshBehavior:
 
         Runs on ``compute``, since it measures many boundary points with numpy.
         Returns ``{}``, or ``{"error": ...}`` for regions that overlap or do not
-        fit, or a missing numpy, which every executor returns as it is.
+        fit, or a missing numpy, which every executor returns as it is. Siblings
+        that meet are also returned as ``"meeting"``, as
+        ``_refinement.meeting_siblings()`` gives them.
         """
         try:
             import numpy  # noqa: F401
@@ -2400,8 +2413,11 @@ class _MeshBehavior:
                 "compute resource",
                 "missing": True,
             }
+        meeting = _refinement.meeting_siblings(refinement)
+        if meeting:
+            return {"error": meeting[0]["reason"], "meeting": meeting}
         try:
-            _refinement.check_overlaps(refinement)
+            _refinement.check_fits(refinement)
         except ValueError as e:
             return {"error": str(e)}
         return {}
@@ -2716,6 +2732,60 @@ class _MeshBehavior:
             return {"error": redact(str(e))}
         except Exception as e:
             raise RuntimeError(redact(f"{type(e).__name__}: {e}")) from None
+
+    @python_task
+    def _merge_siblings(
+        self,
+        prompt: str,
+        buffer_km: float,
+        answer: Dict[str, Any],
+        mesh_config: Dict[str, Any],
+        meeting: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Merge an answer's siblings that meet, and return the request it makes.
+
+        Runs on ``service``, where places are looked up. ``answer`` and
+        ``mesh_config`` are a result of ``_read_prompt()``, and ``meeting`` the
+        siblings of its request whose transitions meet. The result is as
+        ``_read_prompt()``'s, with the merges, as
+        ``_mesh_prompt.merge_siblings()`` gives them, as ``"merged"``, or only
+        ``{"merged": []}`` if none can be merged, or ``{"error": ...}``.
+        """
+        from chiltepin.agents.mpas._mesh_prompt import (
+            MeshPromptResponse,
+            merge_siblings,
+            mesh_request,
+            redact,
+            refinement_labels,
+        )
+
+        try:
+            merged, merges = merge_siblings(
+                MeshPromptResponse(**answer), mesh_config, meeting
+            )
+            if not merges:
+                return {"merged": []}
+            config, fallback = mesh_request(
+                merged,
+                self._boundaries_dir,
+                buffer_km,
+                nominatim_contact=self.nominatim_contact,
+                cache_dir=self._nominatim_cache_dir,
+                prompt=prompt,
+            )
+        except ValueError as e:
+            return {"error": redact(str(e))}
+        except Exception as e:
+            raise RuntimeError(redact(f"{type(e).__name__}: {e}")) from None
+        request: Dict[str, Any] = {
+            "mesh_config": config,
+            "answer": merged.model_dump(mode="json"),
+            "labels": refinement_labels(merged),
+            "merged": merges,
+        }
+        if fallback is not None:
+            request["fallback"] = fallback
+        return request
 
     @python_task
     def _check_quality(
@@ -3545,7 +3615,7 @@ class _MeshBehavior:
             resource is not defined, or the model cannot be reached or gives
             no valid answer.
         """
-        mesh_config, _ = await self._request_from_prompt(
+        mesh_config, _, _ = await self._request_from_prompt(
             prompt, model, buffer_km, reasoning_effort
         )
         return mesh_config
@@ -3556,13 +3626,15 @@ class _MeshBehavior:
         model: str,
         buffer_km: float,
         reasoning_effort: Optional[str],
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
-        """Return the request a prompt describes, and the fallback it took.
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]], List[Dict[str, Any]]]:
+        """Return the request a prompt describes, the fallback it took, and merges.
 
         As ``mesh_config_from_prompt()`` returns and raises, with the fallback
         of ``_mesh_prompt.mesh_request()``, or None. A request with
         refinements is checked on ``compute`` for regions that cannot be made
-        together, and if they cannot, the model is told why and asked once
+        together. Siblings of one resolution whose transitions meet are merged
+        into one, as ``_mesh_prompt.merge_siblings()`` gives the merges. If
+        others cannot be made together, the model is told why and asked once
         more, since it may have put a place beside the one holding it.
         """
         margin = self._validate_prompt(prompt, model, buffer_km, reasoning_effort)
@@ -3571,33 +3643,106 @@ class _MeshBehavior:
         self._require_resources("Reading a prompt", "service", "compute")
         await self.install_prompting()
         result = await self._prompt_result(prompt, model, margin, reasoning_effort)
-        if self._regions_may_meet(result["mesh_config"]):
+        merged: List[Dict[str, Any]] = []
+        try:
+            result = await self._settled(prompt, margin, result, merged)
+        except ValueError as e:
+            reason = self._named_regions(str(e), result.get("labels", {}))
+            first = result
             try:
-                await self._check_overlaps(result["mesh_config"])
+                result = await self._prompt_result(
+                    prompt,
+                    model,
+                    margin,
+                    reasoning_effort,
+                    correction=(first["answer"], reason),
+                )
+            except (RuntimeError, ValueError) as again:
+                raise type(again)(
+                    f"{again}, when asked again because: {reason}"
+                ) from None
+            # The model's new answer replaces the merges of the first
+            merged.clear()
+            try:
+                result = await self._settled(prompt, margin, result, merged)
             except ValueError as e:
                 reason = self._named_regions(str(e), result.get("labels", {}))
-                first = result
-                try:
-                    result = await self._prompt_result(
-                        prompt,
-                        model,
-                        margin,
-                        reasoning_effort,
-                        correction=(first["answer"], reason),
-                    )
-                except (RuntimeError, ValueError) as again:
-                    raise type(again)(
-                        f"{again}, when asked again because: {reason}"
-                    ) from None
-                if self._regions_may_meet(result["mesh_config"]):
-                    try:
-                        await self._check_overlaps(result["mesh_config"])
-                    except ValueError as e:
-                        reason = self._named_regions(str(e), result.get("labels", {}))
-                        raise ValueError(
-                            f"The prompt cannot be made into a mesh: {reason}"
-                        ) from None
-        return result["mesh_config"], result.get("fallback")
+                raise ValueError(
+                    f"The prompt cannot be made into a mesh: {reason}"
+                ) from None
+        return result["mesh_config"], result.get("fallback"), merged
+
+    async def _settled(
+        self,
+        prompt: str,
+        buffer_km: float,
+        result: Dict[str, Any],
+        merged: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Return a prompt's result once its regions can be made together.
+
+        Siblings of one resolution that meet are merged, and the request made
+        again from the merged answer on ``service``, until none meet, and the
+        merges are added to ``merged``. Each merge leaves fewer refinements, so
+        it ends.
+
+        Raises
+        ------
+        ValueError
+            If regions that cannot be merged cannot be made together, or the
+            merged answer cannot be made into a mesh.
+        RuntimeError
+            If the check or the merge cannot run.
+        """
+        while self._regions_may_meet(result["mesh_config"]):
+            try:
+                await self._check_overlaps(result["mesh_config"])
+            except SiblingsMeet as e:
+                again = await self._merged_result(prompt, buffer_km, result, e.meeting)
+                if not again.get("merged"):
+                    raise
+                merged.extend(again["merged"])
+                result = again
+            else:
+                break
+        return result
+
+    async def _merged_result(
+        self,
+        prompt: str,
+        buffer_km: float,
+        result: Dict[str, Any],
+        meeting: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Merge a result's siblings that meet on ``service``, and return the result.
+
+        It is ``_merge_siblings()``'s, checked as ``_prompt_result()`` checks
+        one, or ``{"merged": []}`` if none can be merged.
+        """
+        future = self._merge_siblings(
+            prompt,
+            buffer_km,
+            result["answer"],
+            result["mesh_config"],
+            meeting,
+            executor=["service"],
+        )
+        try:
+            again = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Merging refinements failed: {e}") from None
+        if "error" in again:
+            raise ValueError(
+                f"The prompt cannot be made into a mesh: merging refinements "
+                f"whose transitions meet, {again['error']}"
+            )
+        if again.get("merged"):
+            try:
+                self._validate_mesh_config(again["mesh_config"])
+            except ValueError as e:
+                message = self._named_regions(str(e), again.get("labels", {}))
+                raise ValueError(message) from None
+        return again
 
     @staticmethod
     def _regions_may_meet(mesh_config: Dict[str, Any]) -> bool:
@@ -4404,9 +4549,10 @@ class _MeshBehavior:
 
         The prompt is read into a request, the request's own keys are added to
         it, and the mesh is made from that, which is returned with the result
-        as ``mesh_config``, and the fallback it took, if any, as ``fallback``.
+        as ``mesh_config``, the fallback it took, if any, as ``fallback``, and
+        the refinements merged, if any, as ``merged``.
         """
-        made_config, fallback = await self._request_from_prompt(
+        made_config, fallback, merged = await self._request_from_prompt(
             mesh_config["prompt"],
             mesh_config["model"],
             mesh_config.get("buffer_km", _DEFAULT_BUFFER_KM),
@@ -4421,6 +4567,8 @@ class _MeshBehavior:
         result = {**result, "mesh_config": made_config}
         if fallback is not None:
             result["fallback"] = fallback
+        if merged:
+            result["merged"] = merged
         return result
 
     @agent_action
@@ -4531,6 +4679,10 @@ class _MeshBehavior:
               ``project_hexes`` rectangle, which cannot be made, and is cut
               with ``create_region`` instead: ``{"from": "project_hexes
               rectangle", "to": "create_region <shape>", "reason": why}``
+            - merged: for a request with a prompt whose refinements of one
+              resolution were too close to be made apart, and were merged into
+              one: a list of ``{"places": [...], "resolution": ..., "reason":
+              why}``, one per merge
             - reused: True, present only if the mesh existed and was reused
 
         Raises
@@ -4683,6 +4835,8 @@ class _MeshBehavior:
             raise RuntimeError(
                 f"Checking the refinement regions failed: {checked['error']}"
             )
+        if "meeting" in checked:
+            raise SiblingsMeet(checked["error"], checked["meeting"])
         if "error" in checked:
             raise ValueError(checked["error"])
 
