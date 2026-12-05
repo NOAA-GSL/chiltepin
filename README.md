@@ -66,7 +66,9 @@ source .chiltepin/bin/activate
 pip install -e ".[test]"
 ```
 
-See the [Testing Guide](https://chiltepin.readthedocs.io/en/latest/testing.html) for more information.
+See the [Testing Guide](https://chiltepin.readthedocs.io/en/latest/testing.html) for more information,
+and [AGENTS.md](AGENTS.md) for the checks every change must pass and how work is planned,
+reviewed and merged. It applies to human contributors and coding agents alike.
 
 ## License
 

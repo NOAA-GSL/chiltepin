@@ -160,6 +160,21 @@ Natural Earth's countries and states, about 45 MB, and
 * ``test_mpas_region_shapes.py`` - Fitting regions to the shapes the mesh tools make
 * ``test_mpas_mesh_prompt.py`` - Reading a mesh request from a prompt with an LLM
 * ``test_mpas_mesh_prompt_actions.py`` - The prompt actions
+* ``test_mpas_mesh_prompt_refinements.py`` - The requests of prompts that ask
+  for refinements
+* ``test_mpas_mesh_quality.py`` - The mesh quality checks, on small meshes
+  built in the tests
+* ``test_mpas_mesh_quality_action.py`` - The ``check_mesh_quality`` action
+* ``test_mpas_global_mesh.py`` - The files and cell counts for making a global
+  mesh at any resolution
+* ``test_mpas_mesh_global_tools.py`` - Installing JIGSAW, mkgrid and
+  sphtri_subdiv, with the build tools stood in
+* ``test_mpas_mesh_global_generation.py`` - Making a global mesh at a
+  resolution that is not downloaded, with the programs stood in
+* ``test_mpas_refinement.py`` - The refinement regions of variable-resolution
+  global meshes
+* ``test_mpas_mesh_refined.py`` - Making variable-resolution global meshes, and
+  cuts of them, with the programs stood in
 
 The others make real meshes through a launched agent, and run only with
 ``--config``. They download from UCAR, GitHub and Natural Earth, and build
@@ -171,7 +186,17 @@ Docker cluster has:
 * ``test_mpas_mesh_regional.py`` - ``project_hexes`` meshes
 * ``test_mpas_mesh_create_region.py`` - ``create_region`` meshes
 * ``test_mpas_mesh_plot.py`` - Plots of meshes
+* ``test_mpas_mesh_check_quality.py`` - Quality checks of real meshes
+* ``test_mpas_mesh_install_global_tools.py`` - Installing JIGSAW, mkgrid and
+  sphtri_subdiv
+* ``test_mpas_mesh_generate_global.py`` - Global meshes at resolutions that are
+  not downloaded, and refined global meshes
 * ``test_mpas_mesh_from_prompt.py`` - Meshes from prompts read by a real LLM
+
+The two global-mesh tests also build JIGSAW, mkgrid and sphtri_subdiv, which
+need CMake, C and C++ compilers, MPI and PnetCDF on ``compute``, and
+``test_mpas_mesh_generate_global.py`` runs mkgrid on the config's ``mpi``
+resource.
 
 ``test_mpas_mesh_from_prompt.py`` also runs only when ``CHILTEPIN_TEST_LLM_ENV``
 names a file that the ``service`` resource sources before its tasks, holding
