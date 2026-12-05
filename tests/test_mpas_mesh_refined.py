@@ -820,9 +820,15 @@ def cutter(monkeypatch, behavior):
     """Stand in for create_region and the measuring of the cut.
 
     create_region writes the cut and records the parent it saw. The measure
-    records its arguments and returns ``counts``, which a test may change.
+    records its arguments and returns ``counts``, and whether the source has a
+    ``mesh_config``, ``configured``, which a test may change.
     """
-    calls = {"parents": [], "measured": [], "counts": {"0": (500, 500)}}
+    calls = {
+        "parents": [],
+        "measured": [],
+        "counts": {"0": (500, 500)},
+        "configured": True,
+    }
 
     def run(mesh_dir, **kwargs):
         directory = Path(mesh_dir)
@@ -837,7 +843,7 @@ def cutter(monkeypatch, behavior):
             path: {"core_cells": core, "in_cut": inside}
             for path, (core, inside) in calls["counts"].items()
         }
-        return done_future({"regions": regions})
+        return done_future({"regions": regions, "configured": calls["configured"]})
 
     monkeypatch.setattr(behavior, "install_limited_area", AsyncMock())
     monkeypatch.setattr(behavior, "_run_create_region", Mock(side_effect=run))
@@ -908,13 +914,16 @@ async def test_a_refined_mesh_is_cut_from_the_shared_refined_mesh(
     assert result["cut_regions"] == {
         "0": {"core_cells": 500, "in_cut": 500, "holds": "whole"}
     }
+    assert "cut_warning" not in result
     record = json.loads((mesh_dir / "cut.mesh.json").read_text())
     assert record["cut_regions"] == result["cut_regions"]
+    assert "cut_warning" not in record
     assert record["mesh"]["refinement"] == behavior._mesh_identity(CUT)["refinement"]
     assert record["mesh"]["regional"] == CUT["regional"]
     # Reused, with what it holds and its source's report
     again = await behavior.generate_mesh(CUT, str(meshes))
     assert again["reused"] is True and again["cut_regions"] == result["cut_regions"]
+    assert "cut_warning" not in again
     assert again["source"]["reused"] is True
     assert again["source"]["quality"]["report_file"] == source["quality"]["report_file"]
     # The refined global mesh of the same regions, by name, is the one cut
@@ -951,15 +960,50 @@ async def test_a_cut_holds_each_core_whole_in_part_or_not_at_all(
     behavior, pipeline, start, cutter, tmp_path
 ):
     cutter["counts"] = {"0": (500, 120), "0.0": (300, 0), "1": (200, 200)}
-    regions = await behavior._measure_refined_cut(
+    regions, warning = await behavior._measure_refined_cut(
         "/g/refined.static.nc", tmp_path / "cut.static.nc", {}
     )
+    assert warning is None
     assert {path: region["holds"] for path, region in regions.items()} == {
         "0": "part",
         "0.0": "none",
         "1": "whole",
     }
     assert regions["0"] == {"core_cells": 500, "in_cut": 120, "holds": "part"}
+
+
+async def test_a_cut_of_a_refined_mesh_without_its_config_says_so(
+    monkeypatch, behavior, pipeline, start, cutter, tmp_path
+):
+    cutter["configured"] = False
+    meshes = tmp_path / "meshes"
+    result = await behavior.generate_mesh(CUT, str(meshes))
+    warning = result["cut_warning"]
+    assert result["source"]["static"] in warning
+    assert "has no mesh_config" in warning and "no refinement zones" in warning
+    # Still measured
+    assert result["cut_regions"]["0"]["holds"] == "whole"
+    record_path = meshes / "cut" / "cut.mesh.json"
+    assert json.loads(record_path.read_text())["cut_warning"] == warning
+
+    # Kept as the record is written again for a partition, and when reused
+    async def partition(graph, ranks):
+        for rank in ranks:
+            Path(f"{graph}.part.{rank}").write_text("parts")
+        return {rank: f"{graph}.part.{rank}" for rank in ranks}
+
+    monkeypatch.setattr(behavior, "partition_mesh", partition)
+    again = await behavior.generate_mesh({**CUT, "init_ranks": 4}, str(meshes))
+    assert again["reused"] is True and again["cut_warning"] == warning
+    assert json.loads(record_path.read_text())["cut_warning"] == warning
+    # And when replaced from the same source
+    replaced = await behavior.generate_mesh(CUT, str(meshes), overwrite=True)
+    assert replaced["cut_warning"] == warning
+    # A replacement whose source has one has no warning
+    cutter["configured"] = True
+    fixed = await behavior.generate_mesh(CUT, str(meshes), overwrite=True)
+    assert "cut_warning" not in fixed
+    assert "cut_warning" not in json.loads(record_path.read_text())
 
 
 async def test_a_cut_holding_no_core_cell_fails_and_keeps_the_refined_mesh(
@@ -1032,7 +1076,8 @@ def test_finishing_a_refined_cut(tmp_path, arrays, behavior):
                 "core_cells": core,
                 "in_cut": int((zones["core 0"] & (mask == 0)).sum()),
             }
-        }
+        },
+        "configured": True,
     }
     assert 0 < result["regions"]["0"]["in_cut"] < core
     with Dataset(cut) as dataset:
@@ -1044,6 +1089,7 @@ def test_finishing_a_refined_cut(tmp_path, arrays, behavior):
         behavior, str(plain), str(other), refinement
     )
     assert result["regions"]["0"]["in_cut"] == core
+    assert result["configured"] is False
     with Dataset(other) as dataset:
         assert "mesh_config" not in dataset.ncattrs()
 
