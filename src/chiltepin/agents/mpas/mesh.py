@@ -3690,8 +3690,9 @@ class _MeshBehavior:
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]], List[Dict[str, Any]]]:
         """Return the request a prompt describes, the fallback it took, and merges.
 
-        As ``mesh_config_from_prompt()`` returns and raises, with the fallback
-        of ``_mesh_prompt.mesh_request()``, or None. A request with
+        The request, its fallback, as ``_mesh_prompt.mesh_request()`` gives
+        it, or None, and the merges, which ``mesh_config_from_prompt()``
+        returns as a dict. Raises as ``mesh_config_from_prompt()`` does. A request with
         refinements is checked on ``compute`` for regions that cannot be made
         together. Siblings of one resolution whose transitions meet are merged
         into one, as ``_mesh_prompt.merge_siblings()`` gives the merges. If
