@@ -96,21 +96,25 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
     environment = [f"source {settings}", f"source {canary_file}"]
     async with launch_mesh_agent("prompt", service_environment=environment) as agent:
         # A resolution that cannot be downloaded, over the 48 states
-        conus = await agent.mesh_config_from_prompt(
-            "A 3 km mesh of the contiguous United States", MODEL, **options
-        )
+        conus = (
+            await agent.mesh_config_from_prompt(
+                "A 3 km mesh of the contiguous United States", MODEL, **options
+            )
+        )["mesh_config"]
         assert conus["resolution"] == "3km"
         assert_covers_the_contiguous_states(conus)
 
         # Nested refinements, only read, since the mesh is large to make. The
         # prompt does not say Colorado is inside, so a model may answer with
         # the two side by side, and is then asked again.
-        refined = await agent.mesh_config_from_prompt(
-            "A global mesh with 15 km over the contiguous United States, and 3 km "
-            "over Colorado",
-            MODEL,
-            **options,
-        )
+        refined = (
+            await agent.mesh_config_from_prompt(
+                "A global mesh with 15 km over the contiguous United States, and "
+                "3 km over Colorado",
+                MODEL,
+                **options,
+            )
+        )["mesh_config"]
         assert "regional" not in refined
         (states,) = refined["refinements"]
         (colorado,) = states["refinements"]
@@ -122,9 +126,11 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
             assert 31 < lat < 47 and -116 < lon < -95, (lat, lon)
 
         # A band of latitude, only read
-        banded = await agent.mesh_config_from_prompt(
-            "A global 240 km mesh with 30 km over the tropics", MODEL, **options
-        )
+        banded = (
+            await agent.mesh_config_from_prompt(
+                "A global 240 km mesh with 30 km over the tropics", MODEL, **options
+            )
+        )["mesh_config"]
         assert "regional" not in banded and banded["resolution"] == "240km"
         (tropics,) = banded["refinements"]
         assert tropics["resolution"] == "30km"
@@ -161,9 +167,9 @@ async def test_real_meshes_from_prompts(mesh_test_directory, launch_mesh_agent):
         assert Path(image).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
         # A global mesh at a resolution that cannot be downloaded is made, so it
         # is asked for as it is, and a region too small for its cells is refused
-        config = await agent.mesh_config_from_prompt(
-            "a global 7 km mesh", MODEL, **options
-        )
+        config = (
+            await agent.mesh_config_from_prompt("a global 7 km mesh", MODEL, **options)
+        )["mesh_config"]
         assert config["resolution"] == "7km" and "regional" not in config
         with pytest.raises(ValueError, match="Ask for smaller cells"):
             await agent.mesh_config_from_prompt(
