@@ -112,137 +112,55 @@ def kept(store: Dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
 
 
 def load(path: Path = CATALOG_FILE) -> Dict[str, Dict[str, Any]]:
-    """Return the catalog, checked, with its cycles parsed.
+    """Return the catalog, with its hours listed and its cycles parsed.
+
+    The catalog is chiltepin's own, and its tests load it, so its structure is
+    not checked here. Its templates are, as the templates a request gives will
+    be.
 
     Raises
     ------
     ValueError
-        If the catalog is not as ``catalog.yaml`` describes.
+        If a template uses a name it may not.
     """
     raw = yaml.safe_load(Path(path).read_text())
-    if not isinstance(raw, dict) or not raw:
-        raise ValueError(f"The catalog {path} has no sources")
     return {str(name): _source(str(name), source) for name, source in raw.items()}
 
 
-def _mapping(value: Any, where: str, keys: set, required: set) -> Dict[str, Any]:
-    """Check that a catalog entry is a mapping with known keys, and the required ones."""
-    if not isinstance(value, dict):
-        raise ValueError(f"{where} must be a mapping, got {value!r}")
-    unknown = sorted(str(key) for key in value if key not in keys)
-    if unknown:
-        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
-    missing = sorted(required - set(value))
-    if missing:
-        raise ValueError(f"{where} needs {', '.join(missing)}")
-    return value
-
-
-def _hour(value: Any, where: str, low: int = 0, high: int = 23) -> int:
-    """Check that a catalog value is a whole number within its bounds."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or not low <= value <= high
-    ):
-        raise ValueError(
-            f"{where} must be a whole number from {low} to {high}, got {value!r}"
-        )
-    return value
-
-
-def _source(name: str, source: Any) -> Dict[str, Any]:
-    """Check one source of the catalog."""
-    where = f"The catalog's {name}"
-    _mapping(
-        source,
-        where,
-        {"description", "cycles", "default_grid", "grids", "stores"},
-        {"cycles", "default_grid", "grids", "stores"},
-    )
-    cycles = source["cycles"]
-    if not isinstance(cycles, list) or not cycles:
-        raise ValueError(f"{where} cycles must be a list of hours")
-    hours = sorted({_hour(hour, f"{where} cycle") for hour in cycles})
-    grids = source["grids"]
-    if not isinstance(grids, dict) or not grids:
-        raise ValueError(f"{where} grids must be a mapping of grids")
-    checked_grids = {
-        str(grid): _grid(f"{where} grid {grid}", spec) for grid, spec in grids.items()
-    }
-    if source["default_grid"] not in checked_grids:
-        raise ValueError(
-            f"{where} default_grid {source['default_grid']!r} is not one of its grids"
-        )
-    stores = source["stores"]
-    if not isinstance(stores, dict) or not stores:
-        raise ValueError(f"{where} stores must be a mapping of stores")
+def _source(name: str, source: Dict[str, Any]) -> Dict[str, Any]:
+    """Return one source of the catalog, as ``plan()`` reads it."""
+    grids = {}
+    for grid, spec in source["grids"].items():
+        for template in spec["files"]:
+            check_template(template, f"The catalog's {name} {grid} file")
+        grids[str(grid)] = {
+            "description": spec.get("description", ""),
+            "hours": hours_of(spec["hours"]),
+            "files": list(spec["files"]),
+        }
+    stores = {}
+    for store, spec in source["stores"].items():
+        locations = []
+        for place in spec["locations"]:
+            check_template(place["url"], f"The catalog's {name} {store} url")
+            locations.append(
+                {
+                    "url": place["url"].rstrip("/"),
+                    **{
+                        key: None if key not in place else parse_cycle(str(place[key]))
+                        for key in ("from", "until")
+                    },
+                }
+            )
+        stores[str(store)] = {
+            "description": spec.get("description", ""),
+            "keeps_days": spec.get("keeps_days"),
+            "locations": locations,
+        }
     return {
         "description": source.get("description", name),
-        "cycles": hours,
+        "cycles": sorted(source["cycles"]),
         "default_grid": source["default_grid"],
-        "grids": checked_grids,
-        "stores": {
-            str(store): _store(f"{where} store {store}", spec)
-            for store, spec in stores.items()
-        },
-    }
-
-
-def _grid(where: str, grid: Any) -> Dict[str, Any]:
-    """Check one grid of a source."""
-    _mapping(grid, where, {"description", "hours", "files"}, {"hours", "files"})
-    ranges = grid["hours"]
-    if not isinstance(ranges, list) or not ranges:
-        raise ValueError(f"{where} hours must be a list of [first, last, step] ranges")
-    for hours in ranges:
-        if not isinstance(hours, list) or len(hours) != 3:
-            raise ValueError(
-                f"{where} hours must be [first, last, step] ranges, got {hours!r}"
-            )
-        first, last, step = (
-            _hour(value, f"{where} hours", 0, 10000) for value in hours
-        )
-        if last < first or step < 1:
-            raise ValueError(f"{where} hours range {hours!r} holds no hour")
-    files = grid["files"]
-    if not isinstance(files, list) or not files:
-        raise ValueError(f"{where} files must be a list of file name templates")
-    for template in files:
-        check_template(template, f"{where} file")
-        if "/" in template:
-            raise ValueError(
-                f"{where} file {template!r} must be a file name, not a path"
-            )
-    return {
-        "description": grid.get("description", ""),
-        "hours": hours_of(ranges),
-        "files": list(files),
-    }
-
-
-def _store(where: str, store: Any) -> Dict[str, Any]:
-    """Check one store of a source."""
-    _mapping(store, where, {"description", "keeps_days", "locations"}, {"locations"})
-    days = store.get("keeps_days")
-    if days is not None:
-        _hour(days, f"{where} keeps_days", 1, 100000)
-    places = store["locations"]
-    if not isinstance(places, list) or not places:
-        raise ValueError(f"{where} locations must be a list")
-    checked = []
-    for place in places:
-        _mapping(place, f"{where} location", {"url", "from", "until"}, {"url"})
-        check_template(place["url"], f"{where} url")
-        bounds = {
-            key: None if place.get(key) is None else parse_cycle(str(place[key]))
-            for key in ("from", "until")
-        }
-        if None not in bounds.values() and bounds["until"] < bounds["from"]:
-            raise ValueError(f"{where} location {place['url']} ends before it starts")
-        checked.append({"url": place["url"].rstrip("/"), **bounds})
-    return {
-        "description": store.get("description", ""),
-        "keeps_days": days,
-        "locations": checked,
+        "grids": grids,
+        "stores": stores,
     }

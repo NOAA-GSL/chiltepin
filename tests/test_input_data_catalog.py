@@ -102,7 +102,7 @@ def test_hours_are_the_ranges_together():
     assert C.hours_of([[0, 6, 3], [6, 12, 6], [13, 13, 1]]) == [0, 3, 6, 12, 13]
 
 
-# Catalogs written here, each wrong in one way
+# A small catalog written here
 
 GOOD = {
     "X": {
@@ -147,57 +147,23 @@ def test_a_catalog_written_here_is_loaded(tmp_path):
     }
 
 
-def changed(path, value):
-    """Return GOOD with the value at a path of keys and indexes replaced or removed."""
-    catalog = yaml.safe_load(yaml.safe_dump(GOOD))
-    where = catalog
-    for key in path[:-1]:
-        where = where[key]
-    if value is DELETE:
-        del where[path[-1]]
-    else:
-        where[path[-1]] = value
-    return catalog
-
-
-DELETE = object()
-
-
 @pytest.mark.parametrize(
-    ("path", "value", "message"),
+    ("path", "where"),
     [
-        (("X",), "text", "must be a mapping"),
-        (("X", "extra"), 1, "unknown keys: extra"),
-        (("X", "cycles"), DELETE, "needs cycles"),
-        (("X", "cycles"), [], "cycles must be a list"),
-        (("X", "cycles"), [24], "cycle must be a whole number from 0 to 23"),
-        (("X", "cycles"), [True], "cycle must be a whole number"),
-        (("X", "grids"), {}, "grids must be a mapping"),
-        (("X", "default_grid"), "h", "default_grid 'h' is not one of its grids"),
-        (("X", "stores"), [], "stores must be a mapping"),
-        (("X", "grids", "g", "hours"), [], "hours must be a list"),
-        (("X", "grids", "g", "hours"), [[0, 6]], r"\[first, last, step\] ranges"),
-        (("X", "grids", "g", "hours"), [[6, 0, 1]], "holds no hour"),
-        (("X", "grids", "g", "hours"), [[0, 6, 0]], "holds no hour"),
-        (("X", "grids", "g", "hours"), [[0, -6, 1]], "whole number from 0"),
-        (("X", "grids", "g", "files"), [], "files must be a list"),
-        (("X", "grids", "g", "files"), ["{nope}"], "uses {nope}"),
-        (("X", "grids", "g", "files"), ["a/{hh}"], "must be a file name"),
-        (("X", "stores", "web", "keeps_days"), 0, "keeps_days must be"),
-        (("X", "stores", "web", "locations"), [], "locations must be a list"),
-        (("X", "stores", "web", "locations", 0, "url"), "{nope}", "uses {nope}"),
-        (("X", "stores", "web", "locations", 0, "from"), "2020", "YYYYMMDDHH"),
-        (("X", "stores", "web", "locations", 1, "from"), 2020010100, "ends before"),
+        (("grids", "g", "files"), "The catalog's X g file"),
+        (("stores", "web", "locations", 0, "url"), "The catalog's X web url"),
     ],
 )
-def test_a_catalog_that_is_wrong_is_refused(tmp_path, path, value, message):
-    with pytest.raises(ValueError, match=message):
-        C.load(write(tmp_path, changed(path, value)))
-
-
-def test_an_empty_catalog_is_refused(tmp_path):
-    with pytest.raises(ValueError, match="has no sources"):
-        C.load(write(tmp_path, {}))
+def test_a_catalog_template_with_a_name_it_may_not_use_is_refused(
+    tmp_path, path, where
+):
+    catalog = yaml.safe_load(yaml.safe_dump(GOOD))
+    place = catalog["X"]
+    for key in path[:-1]:
+        place = place[key]
+    place[path[-1]] = ["{member}"] if path[-1] == "files" else "https://x/{member}"
+    with pytest.raises(ValueError, match=f"^{where} uses {{member}}"):
+        C.load(write(tmp_path, catalog))
 
 
 def test_a_store_location_for_a_cycle_in_its_bounds():
