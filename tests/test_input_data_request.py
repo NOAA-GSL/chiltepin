@@ -127,8 +127,23 @@ def test_a_coarser_grid_and_the_stores_asked_for():
     assert [c["store"] for c in ics["candidates"]] == ["nomads"]
 
 
-def test_the_source_is_named_in_any_case():
-    assert plan(source=" gfs ")["source"] == "GFS"
+def test_names_are_matched_in_any_case():
+    result = plan(source=" gfs ", grid="1P00", stores=["NOMADS", " aws"])
+    assert (result["source"], result["grid"]) == ("GFS", "1p00")
+    assert result["stores"] == ["nomads", "aws"]
+
+
+def test_a_request_with_too_many_files_is_refused():
+    # 980 12-hourly runs, each with 49 files
+    with pytest.raises(ValueError, match="needs 48020 files, more than the 10000"):
+        plan(
+            yyyymmddhh=None,
+            first_cycle="2024010100",
+            last_cycle="2025050412",
+            cycle_frequency_hours=12,
+            lbc_interval_hours=1,
+            forecast_length=48,
+        )
 
 
 def test_stores_that_cannot_have_a_cycle_are_skipped():
@@ -186,7 +201,7 @@ def test_a_relative_output_path_is_made_absolute(monkeypatch, tmp_path):
         ({"stores": "aws"}, "stores must be a non-empty list"),
         ({"stores": ["hpss"]}, "GFS has no store 'hpss'. Its stores: aws, nomads"),
         ({"stores": [1]}, "GFS has no store 1"),
-        ({"stores": ["aws", "aws"]}, "more than once"),
+        ({"stores": ["aws", "AWS"]}, "more than once"),
         ({"yyyymmddhh": "20240601"}, "yyyymmddhh: '20240601' is not a time"),
         ({"yyyymmddhh": True}, "yyyymmddhh: True is not a time"),
         ({"yyyymmddhh": "2024060109"}, "GFS runs at 00Z, 06Z, 12Z, 18Z, so it has no"),

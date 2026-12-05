@@ -40,6 +40,8 @@ REQUEST_KEYS = frozenset(
 _RANGE_KEYS = ("first_cycle", "last_cycle", "cycle_frequency_hours")
 # More cycles than this in one request is almost surely a mistake in its range
 MAX_CYCLES = 1000
+# And more files than this, more than any run needs
+MAX_FILES = 10000
 
 
 def plan(
@@ -78,10 +80,11 @@ def plan(
             f"Valid keys: {', '.join(sorted(REQUEST_KEYS))}"
         )
     name, source = _source(request, catalog)
-    grid_name = request.get("grid", source["default_grid"])
-    if grid_name not in source["grids"]:
+    wanted_grid = request.get("grid", source["default_grid"])
+    grid_name = _named(wanted_grid, source["grids"])
+    if grid_name is None:
         raise ValueError(
-            f"{name} has no grid {grid_name!r}. Its grids: {', '.join(source['grids'])}"
+            f"{name} has no grid {wanted_grid!r}. Its grids: {', '.join(source['grids'])}"
         )
     grid = source["grids"][grid_name]
     roles = _roles(request.get("ics_or_lbcs"))
@@ -109,8 +112,15 @@ def plan(
     output = _output_path(request.get("output_path"))
     stores = _stores(name, source, request.get("stores"))
 
+    runs = _cycles(request)
+    count = len(runs) * sum(len(hours[role]) for role in roles) * len(grid["files"])
+    if count > MAX_FILES:
+        raise ValueError(
+            f"The request needs {count} files, more than the {MAX_FILES} one "
+            "request may have. Ask for fewer cycles or boundary conditions."
+        )
     cycles = []
-    for cycle in _cycles(request):
+    for cycle in runs:
         source_cycle = cycle - dt.timedelta(hours=offset)
         if source_cycle.hour not in source["cycles"]:
             runs = ", ".join(f"{hour:02d}Z" for hour in source["cycles"])
@@ -145,10 +155,9 @@ def plan(
 def _source(request: Dict[str, Any], catalog: Dict[str, Dict[str, Any]]):
     """Return the source a request names, by its name in the catalog."""
     wanted = request.get("source", "GFS")
-    if isinstance(wanted, str):
-        for name, source in catalog.items():
-            if name.lower() == wanted.strip().lower():
-                return name, source
+    name = _named(wanted, catalog)
+    if name is not None:
+        return name, catalog[name]
     raise ValueError(f"Unknown source {wanted!r}. Known sources: {', '.join(catalog)}")
 
 
@@ -223,12 +232,24 @@ def _stores(name: str, source: Dict[str, Any], value: Any) -> List[str]:
             f"stores must be a non-empty list of store names, got {value!r}"
         )
     known = ", ".join(source["stores"])
-    for store in value:
-        if not isinstance(store, str) or store not in source["stores"]:
-            raise ValueError(f"{name} has no store {store!r}. Its stores: {known}")
-    if len(set(value)) != len(value):
+    stores = []
+    for wanted in value:
+        store = _named(wanted, source["stores"])
+        if store is None:
+            raise ValueError(f"{name} has no store {wanted!r}. Its stores: {known}")
+        stores.append(store)
+    if len(set(stores)) != len(stores):
         raise ValueError(f"stores names a store more than once: {value!r}")
-    return list(value)
+    return stores
+
+
+def _named(value: Any, names: Dict[str, Any]) -> Optional[str]:
+    """Return the name in ``names`` that ``value`` is, in any case, or None."""
+    if isinstance(value, str):
+        for name in names:
+            if name.lower() == value.strip().lower():
+                return name
+    return None
 
 
 def _cycles(request: Dict[str, Any]) -> List[dt.datetime]:

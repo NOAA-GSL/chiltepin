@@ -31,8 +31,9 @@ Launch Arguments
 ``timeout_seconds``
    How long to wait for a store to answer, by default 60 seconds. A store that
    does not answer in time, drops the connection, or answers 429 or a server
-   error (5xx) is asked twice more, after 2 and then 4 seconds, and is then
-   reported as unable to say. A slow network may need a longer timeout.
+   error (5xx) is asked twice more, after 2 and then 4 seconds, or as long as
+   its ``Retry-After`` asks, up to a minute, and is then reported as unable to
+   say. A slow network may need a longer timeout.
 
 Agent Configuration
 -------------------
@@ -71,7 +72,9 @@ global run needs only ``ics``, and a limited-area run ``both``; the caller
 knows which it is. ``forecast_length`` and ``lbc_interval_hours`` are needed
 for LBCs, and ``forecast_length`` must be a whole number of intervals, so the
 last LBC is at the end of the forecast. The times are ``YYYYMMDDHH`` in UTC,
-written as text or as a number. Any other key raises ``ValueError``.
+written as text or as a number. The names of the source, its grid and its
+stores, and ``ics_or_lbcs``, may be in any case. Any other key raises
+``ValueError``.
 
 Several runs, every so many hours, are asked for with ``first_cycle``,
 ``last_cycle`` and ``cycle_frequency_hours`` in place of ``yyyymmddhh``:
@@ -84,7 +87,7 @@ Several runs, every so many hours, are asked for with ``first_cycle``,
 
 These are the six runs at 00Z and 12Z from June 1 to June 3. ``last_cycle``
 must be a whole number of steps after ``first_cycle``, and a request may have
-up to 1000 runs. Each run gets the same data.
+up to 1000 runs and 10000 files. Each run gets the same data.
 
 Which files a run needs
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -130,9 +133,12 @@ last 10 days, and GFS on AWS starts with the 2021-01-01 00Z cycle. GFS on AWS
 is under ``atmos/`` from GFS v16's first cycle, 2021-03-22 12Z, and the agent
 uses the layout of each cycle's time.
 
-A store that answers 404, 403 or 410 does not have the file. A store that
-cannot say, because it times out or fails, is reported with its error, so a
-slow store is not taken for one without the file. Some older cycles on AWS
+A store that answers 404 or 410 does not have the file. A store that cannot
+say, because it times out, fails, or refuses with another answer such as the
+403 of a server that blocks a client, is reported with its error, so a slow or
+blocked store is not taken for one without the file. A store that cannot say
+for 3 files in a row is not asked about the rest of the request's files, so a
+store that is down costs only those files' retries. Some older cycles on AWS
 lack hours the grid has now, such as the 0.25 degree grid's hourly files
 before March 2021, and these are found to be missing.
 
