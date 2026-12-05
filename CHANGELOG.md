@@ -87,6 +87,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Builds each tool once in `work_dir`, at the versions `metis_version`,
     `mpas_tools_version` and `limited_area_version` choose, and checks each request before
     installing or downloading anything
+- **Input Data Agent**: New built-in agent, `chiltepin.agents.data.InputDataAgent`, that
+  finds the input data of model runs, starting with GFS on AWS and NOMADS
+  - `resolve_input_data` checks a request for a run's initial or boundary conditions, or both,
+    for one initialization time or a range of them, against the agent's catalog of sources,
+    and lists every file with where it is staged, under `<output_path>/<yyyymmddhh>/ics` and
+    `lbcs`. It refuses hours a grid lacks and cycles that have not run, before any store is
+    asked
+  - Asks the stores which has each file with HEAD requests on the `service` resource, and
+    takes each file from the first store that has it, telling a store that cannot answer from
+    one without the file
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

@@ -142,6 +142,7 @@ The test suite is organized into several files:
 * ``test_globus_compute_hello.py`` - Basic Globus Compute integration tests (Linux only)
 * ``test_globus_compute_mpi.py`` - MPI-enabled Globus Compute integration tests (Linux only)
 * ``test_mpas_*.py`` - Tests for the MPAS mesh agent, as described below
+* ``test_input_data_*.py`` - Tests for the input data agent, as described below
 
 MPAS Mesh Agent Tests
 ---------------------
@@ -215,6 +216,22 @@ frontend with ``.github/scripts/start-ollama.sh``:
      pytest --config=tests/configs/docker.yaml tests/test_mpas_mesh_from_prompt.py
 
 The Ollama version and its checksum are in ``.github/workflows/test-suite.yaml``.
+
+Input Data Agent Tests
+----------------------
+
+The input data agent's tests run without ``--config``, with the stores stood
+in, except the last:
+
+* ``test_input_data_catalog.py`` - The catalog of sources, grids and stores
+* ``test_input_data_request.py`` - Checking requests, and the files each one
+  needs
+* ``test_input_data_http.py`` - Asking stores for files with HEAD requests
+* ``test_input_data_agent.py`` - The agent's actions
+* ``test_input_data_resolve.py`` - Real requests, resolved by a launched agent,
+  which runs only with ``--config``. Its ``service`` resource sends HEAD
+  requests to NOAA's data on Amazon Web Services and to NOMADS, and downloads
+  nothing.
 
 Docker Container Testing
 ------------------------
