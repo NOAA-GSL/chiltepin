@@ -2412,6 +2412,31 @@ class _MeshBehavior:
         return {"points": points, "triangles": triangles}
 
     @python_task
+    def _record_mesh_config(self, mesh: str, config_file: str) -> Dict[str, Any]:
+        """Write a made mesh's ``mesh_config`` from ``SaveConfig``, if mkgrid did not.
+
+        Runs on ``compute``, which reads and writes the mesh directory. mkgrid
+        copies ``SaveConfig`` into the attribute as it is, and leaves it out if
+        it cannot read the file, so this writes the same text. The quality
+        check, the plot and cuts read a refined mesh's regions from it. Returns
+        ``{"written": bool}``, or ``{"error": ...}`` if netCDF4 is missing.
+        """
+        try:
+            from netCDF4 import Dataset
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[mpas] in the environment of the "
+                "compute resource"
+            }
+        with Dataset(mesh) as dataset:
+            if "mesh_config" in dataset.ncattrs():
+                return {"written": False}
+        text = Path(config_file).read_text()
+        with Dataset(mesh, "a") as dataset:
+            dataset.setncattr("mesh_config", text)
+        return {"written": True}
+
+    @python_task
     def _check_refinement_overlaps(self, refinement: Dict[str, Any]) -> Dict[str, Any]:
         """Check that siblings' transitions do not meet, and children fit their parents.
 
@@ -3624,6 +3649,18 @@ class _MeshBehavior:
             Gemma models, or ``"low"`` for GPT-OSS. Reasoning is slow without
             a GPU. By default the model's own setting is used.
 
+        Returns
+        -------
+        dict
+            - mesh_config: the request, which ``generate_mesh()`` takes as it
+              is
+            - fallback: as ``generate_mesh()`` returns it for a prompt, present
+              only if the region was to be a ``project_hexes`` rectangle and is
+              cut with ``create_region`` instead
+            - merged: as ``generate_mesh()`` returns it for a prompt, present
+              only if refinements of one resolution were too close to be made
+              apart, and were merged into one
+
         Raises
         ------
         ValueError
@@ -3634,10 +3671,15 @@ class _MeshBehavior:
             resource is not defined, or the model cannot be reached or gives
             no valid answer.
         """
-        mesh_config, _, _ = await self._request_from_prompt(
+        mesh_config, fallback, merged = await self._request_from_prompt(
             prompt, model, buffer_km, reasoning_effort
         )
-        return mesh_config
+        result: Dict[str, Any] = {"mesh_config": mesh_config}
+        if fallback is not None:
+            result["fallback"] = fallback
+        if merged:
+            result["merged"] = merged
+        return result
 
     async def _request_from_prompt(
         self,
@@ -3648,8 +3690,9 @@ class _MeshBehavior:
     ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]], List[Dict[str, Any]]]:
         """Return the request a prompt describes, the fallback it took, and merges.
 
-        As ``mesh_config_from_prompt()`` returns and raises, with the fallback
-        of ``_mesh_prompt.mesh_request()``, or None. A request with
+        The request, its fallback, as ``_mesh_prompt.mesh_request()`` gives
+        it, or None, and the merges, which ``mesh_config_from_prompt()``
+        returns as a dict. Raises as ``mesh_config_from_prompt()`` does. A request with
         refinements is checked on ``compute`` for regions that cannot be made
         together. Siblings of one resolution whose transitions meet are merged
         into one, as ``_mesh_prompt.merge_siblings()`` gives the merges. If
@@ -4110,6 +4153,32 @@ class _MeshBehavior:
                 "reused": False,
             }
 
+    async def _ensure_mesh_config(self, static: Path, config_file: Path) -> None:
+        """Give a made mesh the ``mesh_config`` mkgrid left out, on ``compute``.
+
+        Raises
+        ------
+        RuntimeError
+            If the task cannot run.
+        """
+        future = self._record_mesh_config(
+            str(static), str(config_file), executor=["compute"]
+        )
+        try:
+            recorded = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Recording the mesh's mesh_config failed: {e}") from e
+        if "error" in recorded:
+            raise RuntimeError(
+                f"Recording the mesh's mesh_config failed: {recorded['error']}"
+            )
+        if recorded["written"]:
+            logger.warning(
+                "mkgrid wrote no mesh_config to %s, so it was written from %s",
+                static,
+                config_file.name,
+            )
+
     async def _generate_global_mesh(
         self,
         mesh_dir: Path,
@@ -4124,7 +4193,8 @@ class _MeshBehavior:
         JIGSAW meshes the sphere from them, and ``mkgrid`` makes the MPAS mesh.
         Everything is written in ``mesh_dir``, which the caller created and
         removes if this fails. The mesh and graph end up named after the mesh,
-        and the files only the steps needed are removed.
+        a mesh mkgrid wrote no ``mesh_config`` to is given it from
+        ``SaveConfig``, and the files only the steps needed are removed.
 
         Parameters
         ----------
@@ -4151,8 +4221,9 @@ class _MeshBehavior:
         ------
         RuntimeError
             If the tools cannot be installed, a program fails or does not write
-            its files, JIGSAW's mesh is not a sphere, or the mesh made has
-            errors in its quality report.
+            its files, JIGSAW's mesh is not a sphere, its ``mesh_config``
+            cannot be recorded, or the mesh made has errors in its quality
+            report.
         """
         await self.install_global_mesh_tools()
         call_id = uuid.uuid4().hex[:8]
@@ -4251,6 +4322,7 @@ class _MeshBehavior:
         graph = mesh_dir / f"{mesh_name}.graph.info"
         (mesh_dir / "grid.nc").replace(static)
         (mesh_dir / "graph.info").replace(graph)
+        await self._ensure_mesh_config(static, mesh_dir / _global_mesh.CONFIG_FILE)
         for name in _global_mesh.INTERMEDIATE_FILES:
             (mesh_dir / name).unlink(missing_ok=True)
         report = await self.check_mesh_quality(str(static), resolution_km=finest)

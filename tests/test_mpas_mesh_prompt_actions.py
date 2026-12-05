@@ -410,7 +410,10 @@ def fake_read_prompt(monkeypatch, behavior, result=None, error=None):
 async def test_mesh_config_from_prompt(monkeypatch, behavior):
     mark_prompting_installed(behavior)
     task = fake_read_prompt(monkeypatch, behavior)
-    assert await behavior.mesh_config_from_prompt("Texas", MODEL, 75) == CONFIG
+    # The request alone, with no fallback or merges to report
+    assert await behavior.mesh_config_from_prompt("Texas", MODEL, 75) == {
+        "mesh_config": CONFIG
+    }
     task.assert_called_once_with("Texas", MODEL, 75.0, None, executor=["service"])
 
 
@@ -491,9 +494,8 @@ async def test_a_global_request_from_a_prompt_may_have_any_resolution(
     mark_prompting_installed(behavior)
     request = {"resolution": "7km", "name": "global_7km"}
     fake_read_prompt(monkeypatch, behavior, {"mesh_config": request})
-    assert (
-        await behavior.mesh_config_from_prompt("a global 7 km mesh", MODEL) == request
-    )
+    result = await behavior.mesh_config_from_prompt("a global 7 km mesh", MODEL)
+    assert result == {"mesh_config": request}
 
 
 async def test_request_from_a_prompt_with_a_prompt_is_rejected(monkeypatch, behavior):
@@ -580,8 +582,11 @@ async def test_generate_mesh_from_a_prompt_says_which_fallback_it_took(
     fake_full_generate(monkeypatch, behavior)
     result = await behavior.generate_mesh({"prompt": "Arctic", "model": MODEL}, "/m")
     assert result["fallback"] == fallback
-    # The request alone has none
-    assert await behavior.mesh_config_from_prompt("Arctic", MODEL) == CONFIG
+    # Reading the prompt alone reports it too
+    assert await behavior.mesh_config_from_prompt("Arctic", MODEL) == {
+        "mesh_config": CONFIG,
+        "fallback": fallback,
+    }
 
 
 async def test_generate_mesh_from_a_prompt_overwrites(monkeypatch, behavior):
@@ -854,7 +859,7 @@ async def test_refinements_from_a_prompt_are_checked_on_compute(monkeypatch, beh
     mark_prompting_installed(behavior)
     task = reads(monkeypatch, behavior, refined_result("first"))
     checked = overlap_checks(monkeypatch, behavior, None)
-    config = await behavior.mesh_config_from_prompt("Big", MODEL)
+    config = (await behavior.mesh_config_from_prompt("Big", MODEL))["mesh_config"]
     assert config == {**REFINED, "name": "first"}
     assert checked == [config]
     task.assert_called_once()
@@ -866,8 +871,9 @@ async def test_the_model_is_asked_again_when_refinements_meet(monkeypatch, behav
         monkeypatch, behavior, refined_result("first"), refined_result("second")
     )
     checked = overlap_checks(monkeypatch, behavior, MEETING, None)
-    config = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
-    assert config["name"] == "second" and len(checked) == 2
+    result = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
+    assert result["mesh_config"]["name"] == "second" and len(checked) == 2
+    assert "merged" not in result
     first, second = task.call_args_list
     assert first.kwargs == {"executor": ["service"]}
     assert second.args == ("Big", MODEL, 75.0, None)
@@ -914,7 +920,8 @@ async def test_an_answer_again_with_one_region_is_not_checked(monkeypatch, behav
     }
     reads(monkeypatch, behavior, refined_result("first"), single)
     checked = overlap_checks(monkeypatch, behavior, MEETING)
-    assert await behavior.mesh_config_from_prompt("Big", MODEL) == single["mesh_config"]
+    result = await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert result == {"mesh_config": single["mesh_config"]}
     assert len(checked) == 1
 
 
@@ -923,7 +930,7 @@ async def test_one_region_from_a_prompt_needs_no_check(monkeypatch, behavior):
     single = {"mesh_config": {**REFINED, "refinements": [REGION]}}
     reads(monkeypatch, behavior, single)
     checked = overlap_checks(monkeypatch, behavior)
-    assert await behavior.mesh_config_from_prompt("Big", MODEL) == single["mesh_config"]
+    assert await behavior.mesh_config_from_prompt("Big", MODEL) == single
     assert checked == []
 
 
@@ -1000,8 +1007,10 @@ async def test_siblings_of_one_resolution_that_meet_are_merged(monkeypatch, beha
     merged = {**refined_result("merged"), "merged": MERGED}
     task = merges(monkeypatch, behavior, merged)
     checked = overlap_checks(monkeypatch, behavior, SIBLINGS, None)
-    config = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
-    assert config["name"] == "merged" and len(checked) == 2
+    result = await behavior.mesh_config_from_prompt("Big", MODEL, 75)
+    assert result["mesh_config"]["name"] == "merged" and len(checked) == 2
+    # Reading the prompt alone reports the merges too
+    assert result["merged"] == MERGED
     assert task.call_args.args == (
         "Big",
         75.0,
@@ -1029,8 +1038,8 @@ async def test_siblings_that_cannot_be_merged_are_asked_about(monkeypatch, behav
     )
     merges(monkeypatch, behavior, {"merged": []})
     overlap_checks(monkeypatch, behavior, SIBLINGS, None)
-    config = await behavior.mesh_config_from_prompt("Big", MODEL)
-    assert config["name"] == "second"
+    result = await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert result["mesh_config"]["name"] == "second" and "merged" not in result
     assert task.call_args.kwargs["correction"][1] == (
         "The refinement over Big meets refinements[1]"
     )
@@ -1043,7 +1052,8 @@ async def test_a_merge_that_cannot_be_made_is_asked_about(monkeypatch, behavior)
     )
     merges(monkeypatch, behavior, {"error": "It is too wide"})
     overlap_checks(monkeypatch, behavior, SIBLINGS, None)
-    assert (await behavior.mesh_config_from_prompt("Big", MODEL))["name"] == "second"
+    result = await behavior.mesh_config_from_prompt("Big", MODEL)
+    assert result["mesh_config"]["name"] == "second"
     assert task.call_args.kwargs["correction"][1] == (
         "Merging refinements whose transitions meet: It is too wide"
     )

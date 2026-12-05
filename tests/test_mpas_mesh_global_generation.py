@@ -10,13 +10,14 @@ import asyncio
 import json
 import shutil
 import subprocess
+import sys
 from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
-from netCDF4 import Dataset  # noqa: F401  (the mpas extra is needed to run these)
+from netCDF4 import Dataset  # (the mpas extra is needed to run these)
 from parsl.app.errors import BashExitFailure
 
 from chiltepin.agents.mpas import _global_mesh as global_mesh
@@ -109,6 +110,10 @@ class Pipeline:
         self.fail = {}  # step -> an error its future raises
         self.skip = set()  # steps that leave out their output
         self.prepared = {"points": 11067042, "triangles": 22134080}
+        # The mesh_config recordings, as (mesh, SaveConfig, kwargs), and what
+        # each returns, which a test may change
+        self.recorded = []
+        self.record = {"written": False}
         behavior_ = behavior
         self.report = dict(report or REPORT)
 
@@ -140,6 +145,12 @@ class Pipeline:
                     (Path(mesh_dir) / name).write_text(f"{name}\n")
             return done_future(error=self.fail.get("mkgrid"))
 
+        def record(mesh, config_file, **kwargs):
+            self.recorded.append((mesh, config_file, kwargs))
+            # Before the intermediate files are removed
+            assert Path(config_file).parent.joinpath("SaveVertices").exists()
+            return done_future(self.record, self.fail.get("record"))
+
         async def quality(path, resolution_km=None):
             self.calls.append(("quality", path, resolution_km))
             # The report is written next to the mesh, as the action writes it
@@ -154,6 +165,7 @@ class Pipeline:
             behavior_, "_prepare_mkgrid_inputs", Mock(side_effect=prepare)
         )
         monkeypatch.setattr(behavior_, "_run_mkgrid", Mock(side_effect=mkgrid))
+        monkeypatch.setattr(behavior_, "_record_mesh_config", Mock(side_effect=record))
         monkeypatch.setattr(behavior_, "check_mesh_quality", quality)
 
     def steps(self):
@@ -856,6 +868,96 @@ async def test_a_jigsaw_mesh_of_another_size_is_made_and_reported(
     assert result["generated"]["expected_cells"] == 11067042
     assert "JIGSAW made %d points" in logger.warning.call_args.args[0]
     assert logger.warning.call_args.args[1:] == (11067000, 11067042)
+
+
+async def test_a_made_mesh_s_mesh_config_is_checked_on_compute(
+    behavior, pipeline, tmp_path, monkeypatch
+):
+    logger = Mock()
+    monkeypatch.setattr(mesh_module, "logger", logger)
+    await behavior.generate_mesh(CONFIG, str(tmp_path / "meshes"))
+    ((mesh, config_file, kwargs),) = pipeline.recorded
+    build = Path(pipeline.calls[0][1])
+    assert mesh == str(build / f"{NAME}.static.nc")
+    assert config_file == str(build / "SaveConfig")
+    assert kwargs["executor"] == ["compute"]
+    # mkgrid wrote it, so nothing is said
+    logger.warning.assert_not_called()
+
+
+async def test_a_mesh_config_mkgrid_left_out_is_written_and_reported(
+    behavior, pipeline, tmp_path, monkeypatch
+):
+    pipeline.record = {"written": True}
+    logger = Mock()
+    monkeypatch.setattr(mesh_module, "logger", logger)
+    await behavior.generate_mesh(CONFIG, str(tmp_path / "meshes"))
+    assert "mkgrid wrote no mesh_config" in logger.warning.call_args.args[0]
+    assert logger.warning.call_args.args[2] == "SaveConfig"
+
+
+@pytest.mark.parametrize(
+    ("record", "error", "message"),
+    [
+        ({"written": False}, OSError("worker lost"), "failed: worker lost"),
+        ({"error": "No module named 'netCDF4'"}, None, "failed: No module"),
+    ],
+)
+async def test_a_mesh_config_that_cannot_be_recorded_fails_the_mesh(
+    behavior, pipeline, tmp_path, record, error, message
+):
+    pipeline.record = record
+    if error is not None:
+        pipeline.fail["record"] = error
+    meshes = tmp_path / "meshes"
+    with pytest.raises(
+        RuntimeError, match=f"Recording the mesh's mesh_config {message}"
+    ):
+        await behavior.generate_mesh(CONFIG, str(meshes))
+    assert "quality" not in pipeline.steps()
+    assert leftovers(meshes) == [] and not (meshes / "mesh_7.3km").exists()
+
+
+def write_grid(path, config=None):
+    with Dataset(path, "w", format="NETCDF3_64BIT_DATA") as dataset:
+        dataset.createDimension("nCells", 3)
+        dataset.createVariable("xCell", "f8", ("nCells",))[:] = [1.0, 2.0, 3.0]
+        dataset.setncattr("sphere_radius", 1.0)
+        if config is not None:
+            dataset.setncattr("mesh_config", config)
+    return path
+
+
+def test_recording_a_mesh_config(behavior, tmp_path):
+    text = "mesh:\n  resolution: 7.3\nchiltepin:\n  division: 1052\n"
+    config_file = tmp_path / "SaveConfig"
+    config_file.write_text(text)
+    # mkgrid wrote it: left as it is
+    kept = write_grid(tmp_path / "kept.nc", "mkgrid's")
+    result = _MeshBehavior._record_mesh_config.func(
+        behavior, str(kept), str(config_file)
+    )
+    assert result == {"written": False}
+    with Dataset(kept) as dataset:
+        assert dataset.getncattr("mesh_config") == "mkgrid's"
+    # It did not: written from SaveConfig, as mkgrid writes it, and the rest kept
+    bare = write_grid(tmp_path / "bare.nc")
+    result = _MeshBehavior._record_mesh_config.func(
+        behavior, str(bare), str(config_file)
+    )
+    assert result == {"written": True}
+    with Dataset(bare) as dataset:
+        assert dataset.getncattr("mesh_config") == text
+        assert dataset.getncattr("sphere_radius") == 1.0
+        assert list(dataset.variables["xCell"][:]) == [1.0, 2.0, 3.0]
+
+
+def test_recording_a_mesh_config_says_netcdf4_is_missing(
+    behavior, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "netCDF4", None)
+    result = _MeshBehavior._record_mesh_config.func(behavior, "a", "b")
+    assert "Install chiltepin[mpas]" in result["error"]
 
 
 async def test_the_cells_are_the_ones_the_division_gives(behavior, pipeline, tmp_path):

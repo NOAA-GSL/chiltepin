@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     "Generating meshes for MPAS-Atmosphere" describes: `sphtri_subdiv` divides an icosahedron,
     JIGSAW meshes the sphere from its points, and `mkgrid`, run on an `mpi` resource, makes the
     MPAS mesh, which has 12 pentagons and otherwise hexagons, and a quality warning says if
-    it does not. The 16 UCAR resolutions are still downloaded. A made
+    it does not. If `mkgrid` leaves out the `mesh_config` attribute, the agent writes it from
+    the `SaveConfig` file it gave `mkgrid`. The 16 UCAR resolutions are still downloaded. A made
     mesh's result has `generated`, how it was made, and `quality`, its quality report, and a
     mesh with errors in its report is not kept. A prompt can ask for one too. A made mesh is
     kept once in `mesh_data_dir/made`, which global meshes and cuts at its resolution share
@@ -66,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Makes the mesh a prompt such as "a 15 km mesh of Japan" describes, when a request has a
     `prompt` and the `model` that reads it. An LLM reads the prompt, the places are looked up
     in Natural Earth, and in Nominatim with the agent's `nominatim_contact`, and the region is
-    fitted to a shape. `mesh_config_from_prompt` reads a prompt without making the mesh. The
+    fitted to a shape. `mesh_config_from_prompt` reads a prompt without making the mesh, and
+    returns the request as `mesh_config`, with any `fallback` and `merged`. The
     mesh is a `project_hexes` rectangle unless the prompt names `create_region` or a shape only
     it cuts, and a region `project_hexes` cannot make is cut instead, with `fallback` in the
     result saying why, unless the prompt names `project_hexes`. A prompt can ask for

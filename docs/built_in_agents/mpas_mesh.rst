@@ -493,8 +493,10 @@ Actions
    is checked, created or downloaded.
 
 ``mesh_config_from_prompt(prompt, model, buffer_km=50.0, reasoning_effort=None)``
-   Returns the mesh request a prompt describes, in the form ``generate_mesh``
-   takes, without making the mesh. See `Meshes from Prompts`_.
+   Reads a prompt without making the mesh, and returns ``{"mesh_config":
+   request}``, the request in the form ``generate_mesh`` takes, with
+   ``"fallback"`` and ``"merged"`` as ``generate_mesh`` returns them for a
+   prompt, when there are any. See `Meshes from Prompts`_.
 
 ``partition_mesh(mesh_path, num_ranks)``
    Partitions a graph file with Metis, installing Metis first if needed.
@@ -841,7 +843,11 @@ it has exactly 12 pentagons and no other cell that is not a hexagon, where
 JIGSAW alone makes thousands of pentagon and heptagon pairs. If a mesh does not,
 its quality report warns, and the mesh is kept. The mesh's
 ``mesh_config`` attribute and ``densityFunctionCode`` variable record how it was
-made, in the form the ``mpas_jigsaw`` repository writes them. The large files
+made, in the form the ``mpas_jigsaw`` repository writes them. mkgrid copies the
+attribute from the ``SaveConfig`` file the agent writes. If it leaves it out,
+the agent writes it from that file on the ``compute`` resource, and logs a
+warning, since the quality check, the plot and cuts read a refined mesh's
+regions from it. The large files
 the steps pass along are removed once the mesh is complete, and its directory in
 ``mesh_data_dir/made`` keeps ``GEOM.msh``, ``ICOS.msh``, ``MESH.jig``, JIGSAW's
 own ``MESH.log``, and the logs, which are
@@ -1124,7 +1130,9 @@ request, and ``buffer_km`` and ``reasoning_effort`` are as for
 is what ``generate_mesh`` returns for the request the prompt became, with that
 request as ``"mesh_config"``, which makes the same mesh again without the
 prompt. ``mesh_config_from_prompt`` only reads a prompt, and returns that
-request without making the mesh.
+request as ``"mesh_config"``, with any ``"fallback"`` and ``"merged"``, without
+making the mesh. Pass ``result["mesh_config"]`` to ``generate_mesh`` to make
+it.
 
 An existing mesh is reused, or with ``overwrite`` replaced, as for the request
 the prompt became. The model reads the prompt again each time, so if it reads
@@ -1295,7 +1303,8 @@ all their places, or for bands, one band from the lowest of their latitudes to
 the highest, holding all their refinements, and the request is made again
 from that, until no siblings are too close. The merged region's shape is the
 one they share, if the prompt names it for each, or else chosen as for any
-refinement. ``generate_mesh``'s result then has ``"merged"``, a list of
+refinement. ``generate_mesh``'s result, and ``mesh_config_from_prompt``'s, then
+has ``"merged"``, a list of
 ``{"places": [...], "resolution": ..., "reason": ...}``, one per merge. A
 band and a refinement over places are not merged, nor are refinements of a
 request written without a prompt, which names its shapes.
