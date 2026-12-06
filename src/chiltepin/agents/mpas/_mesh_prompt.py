@@ -21,13 +21,13 @@ This module needs the ``chiltepin[llm]`` extra.
 
 import ast
 import math
-import os
 import re
-import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from chiltepin.agents import _llm
 
 METHODS = {
     "project_hexes": (
@@ -69,12 +69,10 @@ MAX_NAME_BYTES = 200
 # Most places one prompt can name
 MAX_NAMES = 300
 
-# Times a request is tried again when the provider's content filter wrongly
-# refuses it, which Bedrock sometimes does
-FILTER_ATTEMPTS = 4
-
-# Times instructor sends an invalid answer back to the model
-VALIDATION_RETRIES = 3
+# As the shared LLM module tries them
+FILTER_ATTEMPTS = _llm.FILTER_ATTEMPTS
+VALIDATION_RETRIES = _llm.VALIDATION_RETRIES
+redact = _llm.redact
 
 
 # A resolution a prompt leaves out is the first of these times its coarsest
@@ -801,23 +799,6 @@ def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
     return labels
 
 
-def _secrets() -> List[str]:
-    """Return the values of environment variables that look like credentials."""
-    pattern = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
-    return [
-        value
-        for name, value in os.environ.items()
-        if pattern.search(name) and len(value) >= 8
-    ]
-
-
-def redact(text: str) -> str:
-    """Return text with the values of credential variables replaced."""
-    for secret in sorted(_secrets(), key=len, reverse=True):
-        text = text.replace(secret, "<redacted>")
-    return text
-
-
 def ask(
     prompt: str,
     model: str,
@@ -828,20 +809,8 @@ def ask(
 ) -> MeshPromptResponse:
     """Return the mesh the model reads in a prompt.
 
-    ``model`` is a litellm model string, such as
-    ``bedrock/us.anthropic.claude-sonnet-5-5`` or ``ollama_chat/qwen3:8b``.
-    Models that cannot be made to call a tool, as some Bedrock models cannot,
-    are asked to, which ``drop_params`` lets litellm do.
-
-    ``reasoning_effort``, if given, is passed to litellm, which sets how much
-    a model reasons before answering. ``"none"`` turns reasoning off for
-    Ollama's Qwen and Gemma models, and ``"low"`` keeps it short for GPT-OSS,
-    which cannot turn it off. Reasoning is slow without a GPU. Providers that
-    do not take it drop it.
-
-    ``correction`` is an earlier answer and why it could not be used, such as
-    a place that was not found, which the model is told so it can answer
-    again ``fix``, such as ``NESTING_FIX``.
+    As ``chiltepin.agents._llm.ask()`` asks, with the mesh's system prompt and
+    answer.
 
     Raises
     ------
@@ -849,54 +818,16 @@ def ask(
         If the model cannot be reached or gives no valid answer. The message
         holds no credentials.
     """
-    import instructor
-    import litellm
-
-    # litellm otherwise prints help to standard output with each error
-    litellm.suppress_debug_info = True
-
-    options = {} if reasoning_effort is None else {"reasoning_effort": reasoning_effort}
-
-    def completion(**kwargs):
-        return litellm.completion(drop_params=True, **options, **kwargs)
-
-    client = instructor.from_litellm(completion)
-    messages = [
-        {"role": "system", "content": system_prompt()},
-        {"role": "user", "content": prompt},
-    ]
-    if correction is not None:
-        earlier, reason = correction
-        messages += [
-            {"role": "assistant", "content": earlier.model_dump_json()},
-            {
-                "role": "user",
-                "content": f"That answer could not be used: {reason}. Answer again "
-                f"{fix}.",
-            },
-        ]
-    attempt = 0
-    while True:
-        attempt += 1
-        try:
-            return client.chat.completions.create(
-                model=model,
-                messages=messages,
-                response_model=MeshPromptResponse,
-                max_retries=VALIDATION_RETRIES,
-                timeout=timeout,
-            )
-        except Exception as e:
-            message = redact(str(e))
-            if "content filtering policy" in message.lower() and (
-                attempt < FILTER_ATTEMPTS
-            ):
-                time.sleep(2**attempt)
-                continue
-            # The original error can hold the request, so it is not chained
-            raise RuntimeError(
-                f"The LLM request failed: {type(e).__name__}: {message}"
-            ) from None
+    return _llm.ask(
+        system_prompt(),
+        prompt,
+        MeshPromptResponse,
+        model,
+        timeout=timeout,
+        reasoning_effort=reasoning_effort,
+        correction=correction,
+        fix=fix,
+    )
 
 
 # Shapes create_region cuts, which project_hexes cannot make

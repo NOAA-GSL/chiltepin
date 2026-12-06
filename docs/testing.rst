@@ -221,7 +221,7 @@ Input Data Agent Tests
 ----------------------
 
 The input data agent's tests run without ``--config``, with the stores stood
-in, except the last two:
+in, except the last three:
 
 * ``test_input_data_catalog.py`` - The catalog of sources, grids and stores
 * ``test_input_data_request.py`` - Checking requests, and the files each one
@@ -230,6 +230,10 @@ in, except the last two:
 * ``test_input_data_stage.py`` - Staging files, against an HTTP server the
   test runs on this machine, which can cut transfers off and send wrong bytes
 * ``test_input_data_agent.py`` - The agent's actions
+* ``test_input_data_answer.py`` - Working out a request from a model's
+  reading of a prompt: days, hours, time zones and defaults
+* ``test_input_data_prompt.py`` - Reading a prompt with an LLM, with its
+  answers stood in
 * ``test_input_data_resolve.py`` - Real requests, resolved by a launched agent,
   which runs only with ``--config``. Its ``service`` resource sends HEAD
   requests for GFS, HRRR and RAP files to NOAA's data on Amazon Web Services
@@ -237,6 +241,9 @@ in, except the last two:
 * ``test_input_data_fetch.py`` - Real files, staged by a launched agent, which
   runs only with ``--config``. Its ``service`` resource downloads two 1 degree
   GFS files from Amazon Web Services, about 90 MB.
+* ``test_input_data_from_prompt.py`` - Real requests from prompts, read by a
+  real LLM, which runs only with ``--config`` and ``CHILTEPIN_TEST_LLM_ENV``,
+  as ``test_mpas_mesh_from_prompt.py`` does. It downloads nothing.
 
 Docker Container Testing
 ------------------------
