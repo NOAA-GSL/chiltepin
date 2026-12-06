@@ -72,6 +72,8 @@ def test_days_cross_months_and_years():
         ("many days ago", "'many' is not a number of days"),
         ("last monday morning", "is not a day"),
         ("previous friday", "is not a day"),
+        ("99999999 days ago", "99999999 days is more than the 36500 a day may be"),
+        ("in 36501 days", "36501 days is more than the 36500"),
     ],
 )
 def test_a_day_that_is_not_one_is_refused(phrase, message):
@@ -98,6 +100,22 @@ def test_today_is_today_in_the_moment_s_zone():
     early = at(2024, 6, 5, 3)
     assert A.moment("today", 18, "America/Denver", early) == (at(2024, 6, 5, 0), None)
     assert A.moment("today", 0, None, early) == (at(2024, 6, 5, 0), None)
+
+
+def test_an_hour_the_clocks_skip_or_repeat_is_reported():
+    # Clocks in Denver went from 02:00 to 03:00 on 2024-03-10
+    assert A.moment("2024-03-10", 2, "America/Denver", NOW) == (
+        at(2024, 3, 10, 9),
+        "03:00 MDT, since 02:00 does not happen on 2024-03-10 in America/Denver, "
+        "when daylight saving time starts",
+    )
+    # And from 02:00 back to 01:00 on 2024-11-03, so 01:00 is the first
+    assert A.moment("2024-11-03", 1, "America/Denver", NOW) == (
+        at(2024, 11, 3, 7),
+        "01:00 MDT, the first of the two 01:00s on 2024-11-03 in America/Denver, "
+        "when daylight saving time ends",
+    )
+    assert A.moment("2024-11-03", 3, "America/Denver", NOW)[1] is None
 
 
 def test_a_moment_without_an_hour_is_at_00():
@@ -152,6 +170,10 @@ def test_the_caller_s_keys_replace_the_answer_s():
     }
     request, _ = A.request_of({"start_day": "soon"}, {"first_cycle": "2024060100"}, NOW)
     assert "yyyymmddhh" not in request
+    # Any of the caller's times, so the model's cannot conflict with them
+    for key in ("last_cycle", "cycle_frequency_hours"):
+        request, _ = A.request_of({"start_day": "soon"}, {key: 1}, NOW)
+        assert "yyyymmddhh" not in request and "first_cycle" not in request
 
 
 def test_what_a_prompt_leaves_out_has_defaults_that_are_reported():

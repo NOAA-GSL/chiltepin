@@ -17,6 +17,11 @@ from chiltepin.tasks import python_task
 
 logger = logging.getLogger(__name__)
 
+
+class _MissingLength(ValueError):
+    """A request for boundary conditions whose prompt does not say its length."""
+
+
 PROJECT_URL = "https://github.com/NOAA-GSL/chiltepin"
 # The longest prompt read, in characters
 MAX_PROMPT = 4000
@@ -189,7 +194,8 @@ class _InputDataBehavior:
         -------
         dict
             ``{"request": the request made, "defaults": the defaults it took,
-            by key, with why, "plan": its plan}``
+            by key, with why, "plan": its plan}``, and ``corrected``, why the
+            model's first answer could not be used, if it was asked again
 
         Raises
         ------
@@ -230,22 +236,52 @@ class _InputDataBehavior:
         self._require_resources("Reading a prompt", "service")
         now = self._now()
         answer = await self._ask_model(prompt, model, effort)
+        corrected = None
         try:
-            made, defaults = _answer.request_of(answer, planned, now)
-            plan = _request.plan(made, self.catalog, now)
+            made, defaults, plan = self._made(answer, planned, now)
+        except _MissingLength:
+            raise
         except ValueError as e:
             reason = str(e)
             answer = await self._ask_model(prompt, model, effort, [answer, reason])
             try:
-                made, defaults = _answer.request_of(answer, planned, now)
-                plan = _request.plan(made, self.catalog, now)
+                made, defaults, plan = self._made(answer, planned, now)
             except ValueError as again:
+                first = "" if str(again) == reason else f" The first answer: {reason}"
                 raise ValueError(
-                    f"The prompt cannot be made into a request: {again}"
+                    f"The prompt cannot be made into a request: {again}.{first}"
                 ) from None
+            corrected = reason
         if "output_path" not in given:
             del made["output_path"]
-        return {"request": made, "defaults": defaults, "plan": plan}
+        result = {"request": made, "defaults": defaults, "plan": plan}
+        if corrected is not None:
+            result["corrected"] = corrected
+        return result
+
+    def _made(
+        self, answer: Dict[str, Any], given: Dict[str, Any], now: dt.datetime
+    ) -> tuple:
+        """Return the request a model's answer makes, its defaults, and its plan.
+
+        A request for boundary conditions without a forecast length is refused
+        here, with what to say, and not told to the model, which would make
+        one up.
+
+        Raises
+        ------
+        ValueError
+            If the answer makes no request that can be made.
+        """
+        made, defaults = _answer.request_of(answer, given, now)
+        lbcs = str(made.get("ics_or_lbcs", "")).strip().lower() in ("both", "lbcs")
+        if lbcs and "forecast_length" not in made:
+            raise _MissingLength(
+                "The prompt does not say how long the forecast is, which its "
+                "boundary conditions need. Say how long, such as '48 hour "
+                "forecast', or that the run is global, for initial conditions only"
+            )
+        return made, defaults, _request.plan(made, self.catalog, now)
 
     @agent_action
     async def input_data_request_from_prompt(
@@ -281,7 +317,8 @@ class _InputDataBehavior:
             ``{"request": the request, without output_path, which
             resolve_input_data() and fetch_input_data() take once it has one,
             "defaults": what the prompt did not say and was given, by key,
-            with why}``
+            with why}``, and ``corrected``, why the model's first answer could
+            not be used, if it was asked again
 
         Raises
         ------
@@ -296,7 +333,7 @@ class _InputDataBehavior:
         made = await self._request_from_prompt(
             {"prompt": prompt, "model": model, "reasoning_effort": reasoning_effort}
         )
-        return {"request": made["request"], "defaults": made["defaults"]}
+        return {key: value for key, value in made.items() if key != "plan"}
 
     async def _planned(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Return a request's plan, reading its prompt first if it has one.
@@ -315,8 +352,7 @@ class _InputDataBehavior:
             made = await self._request_from_prompt(request)
             return {
                 **made["plan"],
-                "request": made["request"],
-                "defaults": made["defaults"],
+                **{key: value for key, value in made.items() if key != "plan"},
             }
         return _request.plan(request, self.catalog, self._now())
 
@@ -534,6 +570,7 @@ class _InputDataBehavior:
                 "complete",
                 "request",
                 "defaults",
+                "corrected",
             )
         }
         future = self._stage_files(

@@ -258,7 +258,8 @@ Actions
 
 ``input_data_request_from_prompt(prompt, model, reasoning_effort=None)``
    Returns the request a prompt describes, without asking the stores, as
-   ``{"request": ..., "defaults": ...}``, as described in
+   ``{"request": ..., "defaults": ...}``, with ``corrected`` if the model was
+   asked again, as described in
    `Requests from Prompts`_. The request has no ``output_path``: add one to
    pass it to ``resolve_input_data`` or ``fetch_input_data``. An invalid
    argument, or a prompt the model's answers make no request of, raises
@@ -286,7 +287,9 @@ A request can be a prompt instead, with the model that reads it:
 ``resolve_input_data`` and ``fetch_input_data`` both take one, with
 ``output_path`` and optionally ``reasoning_effort``, as for the MPAS mesh
 agent's prompts. Any of a request's own keys given with the prompt, such as
-``stores`` or ``ics_or_lbcs``, replace what the model reads.
+``stores`` or ``ics_or_lbcs``, replace what the model reads. If the caller
+gives any of the run's times, ``yyyymmddhh``, ``first_cycle``,
+``last_cycle`` or ``cycle_frequency_hours``, the model's time is not used.
 ``input_data_request_from_prompt`` only reads a prompt.
 
 The model reads the prompt on the ``service`` resource, and says what it asks
@@ -295,7 +298,8 @@ length, the interval between LBCs, the offset, and when it starts. It does not
 compute dates. It copies the day as the prompt says it, in one of these forms:
 
 * ``today``, ``yesterday``, ``tomorrow``, or ``the day before yesterday``
-* ``N days ago`` or ``in N days``, with N in digits or a word up to ten
+* ``N days ago`` or ``in N days``, with N in digits, up to 36500, or a word up
+  to ten
 * a date, as ``YYYY-MM-DD``
 * ``last``, ``this`` or ``next`` and a weekday, such as ``last tuesday``: the
   latest before today, the one in today's week, which starts on Monday, or
@@ -305,15 +309,19 @@ and the hour, in the time zone the prompt names, by its IANA name, such as
 ``America/Denver`` for "Mountain time", or UTC if it names none. The agent
 works out the day from its current time, in that time zone, so "6 am
 Mountain time yesterday" is yesterday in Denver, and the hour in UTC. A time
-that is not on a UTC hour, as in a time zone a half hour from UTC, is refused.
-Several runs, such as "every 12 hours from June 1 to June 3", are a first and
-a last day and hour, and the hours between them.
+that is not on a UTC hour, as in a time zone a half hour from UTC, is refused,
+since a cycle is on the hour. An hour the clocks skip when daylight saving
+time starts, such as 02:00, is the hour after it, and one that happens twice
+when it ends is the first, which ``defaults`` reports. Several runs, such as
+"every 12 hours from June 1 to June 3", are a first and a last day and hour,
+and the hours between them, counted in UTC.
 
 What the prompt does not say is given a default, and the result's
 ``defaults`` says which and why:
 
 * ICs and LBCs, ``both``, if it does not say whether the run is global or
-  limited-area
+  limited-area. LBCs need the forecast's length, so a prompt that does not
+  say it is refused, asking for it or for a global run.
 * LBCs every 6 hours, if it asks for them without saying how often
 * hour 00, if it names no hour
 * daily runs, if it asks for several without saying how often
@@ -321,9 +329,12 @@ What the prompt does not say is given a default, and the result's
 Then the request is checked as any request is. One that cannot be made, such
 as a 24-hour RAP run from 12Z, whose forecasts end at hour 21, is told to the
 model, which is asked once more, and can then give a ``time_offset_hours`` of
-3, for the 09Z cycle. If its second answer cannot be made either, the prompt
-is refused with the reason. "Tomorrow" is refused as a cycle that has not run
-yet.
+3, for the 09Z cycle. The result's ``corrected`` then says why the first
+answer could not be used, since the second may differ from what the prompt
+asked. If the second answer cannot be made either, the prompt is refused with
+both reasons. "Tomorrow" is refused as a cycle that has not run yet. What the
+model reads that the prompt says, such as a time offset, is in the
+``request``, and only what the agent chose is in ``defaults``.
 
 A model on a CPU can take minutes to read a prompt, so it may take up to 5
 minutes to answer.

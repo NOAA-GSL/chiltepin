@@ -27,6 +27,8 @@ WEEKDAYS = (
 )
 # The hours between boundary conditions a prompt that does not say gets
 DEFAULT_LBC_INTERVAL = 6
+# The keys of a request that say when its runs are
+TIME_KEYS = ("yyyymmddhh", "first_cycle", "last_cycle", "cycle_frequency_hours")
 # The keys of the request the model's answer gives, as the request names them
 ANSWER_KEYS = (
     "source",
@@ -64,6 +66,8 @@ NUMBERS = {
         "zero one two three four five six seven eight nine ten".split()
     )
 }
+# The most days from today a prompt may count, a century
+MAX_DAYS = 36500
 # The forms of a day, as the model and its errors name them
 DAY_FORMS = (
     "'today', 'yesterday', 'tomorrow', 'N days ago', 'in N days', a date as "
@@ -119,11 +123,15 @@ def day_of(text: Any, today: dt.date) -> dt.date:
 
 def _count(word: str) -> int:
     """Return a number of days, written in digits or as a word up to ten."""
-    if word.isdigit():
-        return int(word)
     if word in NUMBERS:
         return NUMBERS[word]
-    raise ValueError(f"{word!r} is not a number of days")
+    if not word.isdigit():
+        raise ValueError(f"{word!r} is not a number of days")
+    if len(word) > len(str(MAX_DAYS)) or int(word) > MAX_DAYS:
+        raise ValueError(
+            f"{word} days is more than the {MAX_DAYS} a day may be from today"
+        )
+    return int(word)
 
 
 def moment(
@@ -133,8 +141,10 @@ def moment(
 
     The day is worked out in the time zone, so "yesterday at noon Mountain
     time" is yesterday in Denver. Without an hour it is at 00, in its zone,
-    which is reported. Minutes past the hour, in a zone a half hour from UTC,
-    are refused, since a cycle is on the hour.
+    which is reported. An hour the clocks skip, when daylight saving time
+    starts, is the hour after it, and one that happens twice, when it ends, is
+    the first, both of which are reported. Minutes past the hour, in a zone a
+    half hour from UTC, are refused, since a cycle is on the hour.
 
     Raises
     ------
@@ -149,6 +159,17 @@ def moment(
         hour, taken = 0, "00, since the prompt does not say the hour"
     local = dt.datetime(date.year, date.month, date.day, int(hour), tzinfo=tz)
     utc = local.astimezone(dt.timezone.utc)
+    back = utc.astimezone(tz)
+    if (back.date(), back.hour) != (date, int(hour)):
+        taken = (
+            f"{back.strftime('%H:%M %Z')}, since {int(hour):02d}:00 does not "
+            f"happen on {date} in {tz}, when daylight saving time starts"
+        )
+    elif local.replace(fold=1).utcoffset() != local.utcoffset():
+        taken = (
+            f"{local.strftime('%H:%M %Z')}, the first of the two {int(hour):02d}:00s "
+            f"on {date} in {tz}, when daylight saving time ends"
+        )
     if utc.minute or utc.second:
         raise ValueError(
             f"{local.isoformat()} is {utc.strftime('%H:%M')} UTC, which no cycle is at"
@@ -177,7 +198,9 @@ def request_of(
         key: answer[key] for key in ANSWER_KEYS if answer.get(key) is not None
     }
     defaults: Dict[str, str] = {}
-    timed = not any(key in given for key in ("yyyymmddhh", "first_cycle"))
+    # The caller's times are used, if it gives any, so the model's cannot
+    # conflict with them
+    timed = not any(key in given for key in TIME_KEYS)
     if timed:
         timezone = answer.get("timezone")
         first, taken = moment(

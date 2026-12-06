@@ -471,7 +471,7 @@ async def test_a_prompt_that_stays_wrong_is_refused(monkeypatch, behavior):
         await behavior.input_data_request_from_prompt("tomorrow", "m")
     assert str(info.value) == (
         "The prompt cannot be made into a request: The GFS cycle 2024060600 "
-        "has not run yet"
+        "has not run yet."
     )
     # A time zone that is not one is told to the model too
     bad = answer_of(
@@ -482,6 +482,50 @@ async def test_a_prompt_that_stays_wrong_is_refused(monkeypatch, behavior):
     stand_in_model(monkeypatch, behavior, bad, bad)
     with pytest.raises(ValueError, match="'Mountain' is not a time zone"):
         await behavior.input_data_request_from_prompt("6 am Mountain", "m")
+
+
+async def test_both_reasons_are_given_when_both_answers_fail(monkeypatch, behavior):
+    future = answer_of(ics_or_lbcs="ics", start_day="tomorrow")
+    odd = answer_of(ics_or_lbcs="ics", start_hour=9)
+    stand_in_model(monkeypatch, behavior, future, odd)
+    with pytest.raises(ValueError) as info:
+        await behavior.input_data_request_from_prompt("tomorrow", "m")
+    assert str(info.value) == (
+        "The prompt cannot be made into a request: GFS runs at 00Z, 06Z, 12Z, "
+        "18Z, so it has no cycle at 2024060409. The first answer: The GFS cycle "
+        "2024060612 has not run yet"
+    )
+
+
+async def test_a_corrected_answer_is_reported(monkeypatch, behavior):
+    future = answer_of(ics_or_lbcs="ics", start_day="tomorrow")
+    today = answer_of(ics_or_lbcs="ics", start_day="today", start_hour=0)
+    stand_in_model(monkeypatch, behavior, future, today)
+    result = await behavior.input_data_request_from_prompt("tomorrow", "m")
+    assert result["request"]["yyyymmddhh"] == "2024060500"
+    assert result["corrected"] == "The GFS cycle 2024060612 has not run yet"
+    # And in a plan, but not in its manifests
+    stand_in_model(monkeypatch, behavior, future, today)
+    stand_in_stores(monkeypatch, behavior)
+    calls = stand_in_staging(monkeypatch, behavior)
+    result = await behavior.fetch_input_data({**PROMPT, "output_path": "/stage"})
+    assert result["corrected"].startswith("The GFS cycle")
+    assert "corrected" not in calls[0][1]
+
+
+async def test_a_prompt_for_boundaries_without_a_length_is_refused_at_once(
+    monkeypatch, behavior
+):
+    calls = stand_in_model(monkeypatch, behavior, answer_of())
+    with pytest.raises(ValueError) as info:
+        await behavior.input_data_request_from_prompt("GFS at 12Z yesterday", "m")
+    assert str(info.value) == (
+        "The prompt does not say how long the forecast is, which its boundary "
+        "conditions need. Say how long, such as '48 hour forecast', or that the "
+        "run is global, for initial conditions only"
+    )
+    # The model is not asked again, which would make a length up
+    assert len(calls) == 1
 
 
 async def test_a_model_that_cannot_be_read_is_reported(monkeypatch, behavior):
