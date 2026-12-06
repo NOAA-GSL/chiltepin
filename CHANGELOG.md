@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `mpas_tools_version` and `limited_area_version` choose, and checks each request before
     installing or downloading anything
 - **Input Data Agent**: New built-in agent, `chiltepin.agents.data.InputDataAgent`, that
-  finds the input data of model runs, starting with GFS on AWS and NOMADS
+  finds and stages the input data of model runs, from GFS, HRRR and RAP on AWS and NOMADS
   - `resolve_input_data` checks a request for a run's initial or boundary conditions, or both,
     for one initialization time or a range of them, against the agent's catalog of sources,
     and lists every file with where it is staged, under `<output_path>/<yyyymmddhh>/ics` and
@@ -104,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     request that cannot stage every file stages the others and raises, unless it allows that
   - A request's `stores` can include its own, with a `url` or a `path` template, whose files
     are copied
+  - HRRR (`wrfprs`, `wrfnat`) and RAP (`wrfnat`, `awp130pgrb`, `awip32`), from AWS and NOMADS.
+    The catalog's forecast hours can depend on the hour of a cycle, as HRRR's and RAP's
+    longer runs four times a day do, and a request is checked against its cycles' hours
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

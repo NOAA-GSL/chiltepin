@@ -378,8 +378,9 @@ def test_a_range_of_cycles_that_is_wrong_is_refused(cycles, message):
             "forecast hours every 3 hours",
         ),
         (
-            {"grid": "1p00", "time_offset_hours": 1},
-            "initial conditions need GFS 1p00 forecast hours 1,",
+            {"grid": "1p00", "time_offset_hours": 390},
+            "initial conditions need GFS 1p00 forecast hours 390, but its "
+            "forecasts end at hour 384",
         ),
         # 0.25 degree output is hourly, then every 3 hours
         (
@@ -395,3 +396,70 @@ def test_a_range_of_cycles_that_is_wrong_is_refused(cycles, message):
 def test_hours_the_grid_does_not_have_are_refused(changes, message):
     with pytest.raises(ValueError, match=message):
         plan(**changes)
+
+
+def test_hrrr_and_rap_runs_from_any_hour():
+    hrrr = plan(
+        source="HRRR", yyyymmddhh="2024060113", forecast_length=18, lbc_interval_hours=3
+    )
+    assert hrrr["grid"] == "wrfprs"
+    files = hrrr["cycles"][0]["files"]
+    assert [f["forecast_hour"] for f in files] == [0, 3, 6, 9, 12, 15, 18]
+    assert files[-1]["candidates"][0]["url"] == (
+        "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20240601/conus/"
+        "hrrr.t13z.wrfprsf18.grib2"
+    )
+    assert files[0]["path"] == "/stage/2024060113/ics/hrrr.t13z.wrfprsf00.grib2"
+    # A 48 hour run from a cycle with longer forecasts
+    long = plan(source="HRRR", yyyymmddhh="2024060118", forecast_length=48)
+    assert long["cycles"][0]["files"][-1]["forecast_hour"] == 48
+    # A RAP run at 12Z, from the 09Z cycle, which goes to hour 51
+    rap = plan(
+        source="RAP",
+        grid="AWIP32",
+        yyyymmddhh="2024060112",
+        forecast_length=24,
+        lbc_interval_hours=3,
+        time_offset_hours=3,
+    )
+    (cycle,) = rap["cycles"]
+    assert cycle["source_cycle"] == "2024060109"
+    assert cycle["files"][-1]["name"] == "rap.t09z.awip32f27.grib2"
+    assert cycle["files"][-1]["candidates"][0]["url"] == (
+        "https://noaa-rap-pds.s3.amazonaws.com/rap.20240601/rap.t09z.awip32f27.grib2"
+    )
+    # NOMADS keeps two days of them
+    assert cycle["skipped"] == {"nomads": "nomads keeps only the last 2 days"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        (
+            {"source": "HRRR", "yyyymmddhh": "2024060113", "forecast_length": 24},
+            "need HRRR wrfprs forecast hours 24, but its forecasts from 13Z end at "
+            "hour 18, and those from 00, 06, 12, 18Z go to hour 48",
+        ),
+        (
+            {"source": "RAP", "forecast_length": 24},
+            "need RAP wrfnat forecast hours 24, but its forecasts from 12Z end at "
+            "hour 21, and those from 03, 09, 15, 21Z go to hour 51",
+        ),
+        (
+            {"source": "HRRR", "yyyymmddhh": "2024060112", "forecast_length": 54},
+            "forecast hours 54, but its forecasts from 12Z end at hour 48. Choose",
+        ),
+    ],
+)
+def test_hours_a_cycle_does_not_have_are_refused(changes, message):
+    with pytest.raises(ValueError, match=message):
+        plan(**changes)
+
+
+def test_a_cycle_hour_with_no_forecasts_is_refused():
+    # A source with forecasts only from 00Z, which no catalog source is yet
+    grid = {"hours": [{"cycles": [0], "hours": [0, 6]}]}
+    with pytest.raises(
+        ValueError, match="forecast hours 0, but it has no forecasts from 06Z"
+    ):
+        _request._check_hours("X", "g", grid, "ics", [0], 6)

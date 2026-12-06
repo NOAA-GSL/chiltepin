@@ -72,3 +72,58 @@ async def test_real_gfs_requests_are_resolved(
     assert (
         file["path"] == f"{stage}/{recent['yyyymmddhh']}/ics/gfs.t12z.pgrb2.1p00.f000"
     )
+
+
+@pytest.mark.asyncio
+async def test_real_hrrr_and_rap_requests_are_resolved(
+    mesh_test_directory, launch_input_data_agent
+):
+    stage = str(mesh_test_directory / "stage")
+    # A 48 hour HRRR run from a cycle with longer forecasts
+    hrrr = {
+        "source": "HRRR",
+        "yyyymmddhh": "2024060118",
+        "ics_or_lbcs": "both",
+        "forecast_length": 48,
+        "lbc_interval_hours": 24,
+        "output_path": stage,
+    }
+    # A 24 hour RAP run at 12Z, from the 09Z cycle, which goes to hour 51
+    rap = {
+        "source": "RAP",
+        "grid": "awip32",
+        "yyyymmddhh": "2024060112",
+        "ics_or_lbcs": "both",
+        "forecast_length": 24,
+        "lbc_interval_hours": 12,
+        "time_offset_hours": 3,
+        "output_path": stage,
+    }
+    # Yesterday's HRRR, which NOMADS still has
+    yesterday = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    recent = {
+        "source": "HRRR",
+        "yyyymmddhh": yesterday.strftime("%Y%m%d") + "06",
+        "ics_or_lbcs": "ics",
+        "stores": ["nomads"],
+        "output_path": stage,
+    }
+    async with launch_input_data_agent("resolve-rr") as agent:
+        results = [await agent.resolve_input_data(r) for r in (hrrr, rap, recent)]
+
+    for result in results:
+        assert result["complete"] is True, result["unavailable"]
+    found = results[0]["cycles"][0]["files"]
+    assert [f["forecast_hour"] for f in found] == [0, 24, 48]
+    assert found[-1]["url"].endswith("/hrrr.20240601/conus/hrrr.t18z.wrfprsf48.grib2")
+    # A 3 km HRRR file on pressure levels is hundreds of megabytes
+    assert all(100e6 < f["size"] < 1e9 for f in found)
+    rapped = results[1]["cycles"][0]["files"]
+    assert [f["name"] for f in rapped] == [
+        "rap.t09z.awip32f03.grib2",
+        "rap.t09z.awip32f15.grib2",
+        "rap.t09z.awip32f27.grib2",
+    ]
+    assert all(5e6 < f["size"] < 50e6 for f in rapped)
+    (latest,) = results[2]["cycles"][0]["files"]
+    assert latest["store"] == "nomads"

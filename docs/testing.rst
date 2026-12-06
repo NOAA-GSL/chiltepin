@@ -232,8 +232,8 @@ in, except the last two:
 * ``test_input_data_agent.py`` - The agent's actions
 * ``test_input_data_resolve.py`` - Real requests, resolved by a launched agent,
   which runs only with ``--config``. Its ``service`` resource sends HEAD
-  requests to NOAA's data on Amazon Web Services and to NOMADS, and downloads
-  nothing.
+  requests for GFS, HRRR and RAP files to NOAA's data on Amazon Web Services
+  and to NOMADS, and downloads nothing.
 * ``test_input_data_fetch.py`` - Real files, staged by a launched agent, which
   runs only with ``--config``. Its ``service`` resource downloads two 1 degree
   GFS files from Amazon Web Services, about 90 MB.

@@ -10,11 +10,17 @@
 #                  grib2, or none, which is not checked
 #   cycles:        the hours of the day, in UTC, that the source runs at
 #   default_grid:  the grid used when a request names none
-#   grids:         for each grid, the forecast hours it has, as [first, last,
-#                  step] ranges, and the names of the files of one forecast
-#                  hour. The hours are those the source writes now. A store
-#                  may lack some for older cycles, which a request finds out
-#                  when the files are checked.
+#   grids:         for each grid, or product, the forecast hours it has, and
+#                  the names of the files of one forecast hour. The hours are
+#                  [first, last, step] ranges, for every cycle, or rules of
+#                  ranges by cycle hour, where the first whose cycles hold a
+#                  cycle's hour is used, and one without cycles holds any:
+#                    - cycles: [0, 6, 12, 18]
+#                      ranges: [[0, 48, 1]]
+#                    - ranges: [[0, 18, 1]]
+#                  The hours are those the source writes now. A store may lack
+#                  some for older cycles, which a request finds out when the
+#                  files are checked.
 #   stores:        where the files are, in the order they are tried. Each
 #                  store has locations, each a URL template with the first
 #                  cycle it holds (from) and the last (until), when its layout
@@ -57,3 +63,65 @@ GFS:
       keeps_days: 10
       locations:
         - url: https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/gfs.{yyyymmdd}/{hh}/atmos
+
+HRRR:
+  description: NCEP High-Resolution Rapid Refresh, over the contiguous United States
+  format: grib2
+  cycles: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+  default_grid: wrfprs
+  grids:
+    wrfprs:
+      description: 3 km, on pressure levels
+      hours: &hrrr_hours
+        - cycles: [0, 6, 12, 18]
+          ranges: [[0, 48, 1]]
+        - ranges: [[0, 18, 1]]
+      files: ["hrrr.t{hh}z.wrfprsf{fcst_hr:02d}.grib2"]
+    wrfnat:
+      description: 3 km, on the model's native levels
+      hours: *hrrr_hours
+      files: ["hrrr.t{hh}z.wrfnatf{fcst_hr:02d}.grib2"]
+  stores:
+    aws:
+      description: NOAA Open Data Dissemination on Amazon Web Services
+      locations:
+        - url: https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{yyyymmdd}/conus
+          from: "2014073000"
+    nomads:
+      description: NCEP's NOMADS server, which has the latest cycles first
+      keeps_days: 2
+      locations:
+        - url: https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod/hrrr.{yyyymmdd}/conus
+
+RAP:
+  description: NCEP Rapid Refresh, over North America
+  format: grib2
+  cycles: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+  default_grid: wrfnat
+  grids:
+    wrfnat:
+      description: 13 km, on the model's native levels
+      hours: &rap_hours
+        - cycles: [3, 9, 15, 21]
+          ranges: [[0, 51, 1]]
+        - ranges: [[0, 21, 1]]
+      files: ["rap.t{hh}z.wrfnatf{fcst_hr:02d}.grib2"]
+    awp130pgrb:
+      description: 13 km, on pressure levels, NCEP grid 130
+      hours: *rap_hours
+      files: ["rap.t{hh}z.awp130pgrbf{fcst_hr:02d}.grib2"]
+    awip32:
+      description: 32 km, on pressure levels, NCEP grid 221
+      hours: *rap_hours
+      files: ["rap.t{hh}z.awip32f{fcst_hr:02d}.grib2"]
+  stores:
+    aws:
+      description: NOAA Open Data Dissemination on Amazon Web Services
+      locations:
+        - url: https://noaa-rap-pds.s3.amazonaws.com/rap.{yyyymmdd}
+          from: "2021022200"
+    nomads:
+      description: NCEP's NOMADS server, which has the latest cycles first
+      keeps_days: 2
+      locations:
+        - url: https://nomads.ncep.noaa.gov/pub/data/nccf/com/rap/prod/rap.{yyyymmdd}

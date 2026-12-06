@@ -94,6 +94,33 @@ def hours_of(ranges: List[List[int]]) -> List[int]:
     return sorted(hours)
 
 
+def hour_rules(spec: List[Any]) -> List[Dict[str, Any]]:
+    """Return a grid's hours, from the catalog, as rules by cycle hour.
+
+    The catalog gives either ``[first, last, step]`` ranges, for every cycle,
+    or a list of rules, each with ``ranges`` and, but for the last, the
+    ``cycles`` they are of. Each rule is returned as ``{"cycles": hours of the
+    day or None for any, "hours": forecast hours}``.
+    """
+    if not spec or not isinstance(spec[0], dict):
+        return [{"cycles": None, "hours": hours_of(spec)}]
+    return [
+        {
+            "cycles": None if "cycles" not in rule else sorted(rule["cycles"]),
+            "hours": hours_of(rule["ranges"]),
+        }
+        for rule in spec
+    ]
+
+
+def hours_at(grid: Dict[str, Any], cycle_hour: int) -> List[int]:
+    """Return the forecast hours a grid has at a cycle hour, by its first rule of it."""
+    for rule in grid["hours"]:
+        if rule["cycles"] is None or cycle_hour in rule["cycles"]:
+            return rule["hours"]
+    return []
+
+
 def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
     """Return the URL template of a store's files of a cycle, or None if it has none."""
     for place in store["locations"]:
@@ -135,7 +162,7 @@ def _source(name: str, source: Dict[str, Any]) -> Dict[str, Any]:
             check_template(template, f"The catalog's {name} {grid} file")
         grids[str(grid)] = {
             "description": spec.get("description", ""),
-            "hours": hours_of(spec["hours"]),
+            "hours": hour_rules(spec["hours"]),
             "files": list(spec["files"]),
         }
     stores = {}

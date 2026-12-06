@@ -71,7 +71,7 @@ def test_the_agent_is_exported():
 
 def test_the_behavior_s_settings(behavior):
     assert behavior.connections == 4 and behavior.timeout_seconds == 60.0
-    assert list(behavior.catalog) == ["GFS"]
+    assert list(behavior.catalog) == ["GFS", "HRRR", "RAP"]
     assert behavior.user_agent == (
         f"chiltepin/{chiltepin.__version__} (+https://github.com/NOAA-GSL/chiltepin)"
     )

@@ -19,6 +19,7 @@ from chiltepin.agents.data._catalog import (
     check_template,
     fill,
     format_cycle,
+    hours_at,
     kept,
     location,
     parse_cycle,
@@ -115,8 +116,6 @@ def plan(
     hours = {"ics": [offset]}
     if "lbcs" in roles:
         hours["lbcs"] = list(range(offset + interval, offset + length + 1, interval))
-    for role in roles:
-        _check_hours(name, grid_name, grid, role, hours[role])
     output = _output_path(request.get("output_path"))
     stores = _stores(name, source, grid, request.get("stores"))
 
@@ -132,7 +131,8 @@ def plan(
         source_cycle = cycle - dt.timedelta(hours=offset)
         if source_cycle.hour not in source["cycles"]:
             runs = ", ".join(f"{hour:02d}Z" for hour in source["cycles"])
-            shift = f" {offset} hours before {format_cycle(cycle)}" if offset else ""
+            unit = "hour" if offset == 1 else "hours"
+            shift = f" {offset} {unit} before {format_cycle(cycle)}" if offset else ""
             raise ValueError(
                 f"{name} runs at {runs}, so it has no cycle at "
                 f"{format_cycle(source_cycle)}{shift}"
@@ -141,6 +141,8 @@ def plan(
             raise ValueError(
                 f"The {name} cycle {format_cycle(source_cycle)} has not run yet"
             )
+        for role in roles:
+            _check_hours(name, grid_name, grid, role, hours[role], source_cycle.hour)
         cycles.append(
             _cycle_files(
                 cycle, source_cycle, roles, hours, grid, source, stores, output, now
@@ -200,18 +202,40 @@ def _whole(
 
 
 def _check_hours(
-    name: str, grid_name: str, grid: Dict[str, Any], role: str, hours: List[int]
+    name: str,
+    grid_name: str,
+    grid: Dict[str, Any],
+    role: str,
+    hours: List[int],
+    cycle_hour: int,
 ) -> None:
-    """Check that the source's grid has every forecast hour a role needs."""
-    lacking = [hour for hour in hours if hour not in grid["hours"]]
+    """Check that the source's grid has every forecast hour a role needs.
+
+    The hours are those of the source's cycles at ``cycle_hour``, since some
+    sources, such as HRRR, run longer forecasts at some hours of the day.
+    """
+    have = hours_at(grid, cycle_hour)
+    lacking = [hour for hour in hours if hour not in have]
     if not lacking:
         return
     what = "initial conditions" if role == "ics" else "boundary conditions"
-    last = grid["hours"][-1]
-    if any(hour > last for hour in lacking):
-        reason = f"its forecasts end at hour {last}"
+    # Name the cycle only if the hours depend on it
+    by_cycle = any(rule["cycles"] is not None for rule in grid["hours"])
+    of = f" from {cycle_hour:02d}Z" if by_cycle else ""
+    if not have:
+        reason = f"it has no forecasts{of}"
+    elif any(hour > have[-1] for hour in lacking):
+        reason = f"its forecasts{of} end at hour {have[-1]}"
+        longer = [
+            rule
+            for rule in grid["hours"]
+            if rule["cycles"] is not None and rule["hours"][-1] > have[-1]
+        ]
+        for rule in longer[:1]:
+            at = ", ".join(f"{hour:02d}" for hour in rule["cycles"])
+            reason += f", and those from {at}Z go to hour {rule['hours'][-1]}"
     else:
-        steps = sorted({b - a for a, b in zip(grid["hours"], grid["hours"][1:])})
+        steps = sorted({b - a for a, b in zip(have, have[1:])})
         reason = f"it has forecast hours every {' or '.join(map(str, steps))} hours"
     shown = ", ".join(map(str, lacking[:6])) + (", ..." if len(lacking) > 6 else "")
     raise ValueError(
