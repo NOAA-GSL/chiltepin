@@ -3,7 +3,8 @@ Input Data Agent
 
 ``chiltepin.agents.data.InputDataAgent`` finds the input data a model run
 needs: the initial conditions (ICs) it starts from and the lateral boundary
-conditions (LBCs) a limited-area run needs, from a source model such as GFS.
+conditions (LBCs) a limited-area run needs, from a source model: GFS, HRRR or
+RAP.
 A request names the run's initialization time, or a range of them, what data
 it needs and where to stage it. The agent checks the request against its
 catalog of sources, lists every file with where it is staged, asks the stores
@@ -21,8 +22,8 @@ Requirements
 * Authentication via ``chiltepin login`` before launching the agent.
 * Network access to the Academy Exchange from the agent, and from the
   ``service`` resource to the stores: NOAA's data on Amazon Web Services
-  (``noaa-gfs-bdp-pds.s3.amazonaws.com``) and NCEP's NOMADS server
-  (``nomads.ncep.noaa.gov``).
+  (``noaa-gfs-bdp-pds``, ``noaa-hrrr-bdp-pds`` and ``noaa-rap-pds``, each
+  ``.s3.amazonaws.com``) and NCEP's NOMADS server (``nomads.ncep.noaa.gov``).
 * To stage files, write access to ``output_path`` on the ``service``
   resource, and enough space there, which ``resolve_input_data`` reports as
   ``bytes`` before anything is staged.
@@ -68,8 +69,8 @@ A request is a dictionary, which can be written as YAML:
 
 .. code-block:: yaml
 
-   source: GFS               # by default GFS
-   grid: 0p25                # by default the source's finest
+   source: GFS               # GFS, HRRR or RAP, by default GFS
+   grid: 0p25                # the source's grid or product, by default the catalog's
    yyyymmddhh: 2024060112    # the run's initialization time
    ics_or_lbcs: both         # ics, lbcs or both
    forecast_length: 48       # hours, for LBCs
@@ -83,8 +84,9 @@ global run needs only ``ics``, and a limited-area run ``both``; the caller
 knows which it is. ``forecast_length`` and ``lbc_interval_hours`` are needed
 for LBCs, and ``forecast_length`` must be a whole number of intervals, so the
 last LBC is at the end of the forecast. The times are ``YYYYMMDDHH`` in UTC,
-written as text or as a number. The names of the source, its grid and its
-stores, and ``ics_or_lbcs``, may be in any case. Any other key raises
+written as text or as a number. ``grid`` names one of the source's grids, or
+for HRRR and RAP its products, as `The catalog`_ lists them. The names of the
+source, its grid and its stores, and ``ics_or_lbcs``, may be in any case. Any other key raises
 ``ValueError``.
 
 Several runs, every so many hours, are asked for with ``first_cycle``,
@@ -104,8 +106,8 @@ Which files a run needs
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 The files of a run come from the source's cycle ``time_offset_hours`` before
-the run's initialization time, so that cycle must be one the source runs, such
-as 00Z, 06Z, 12Z or 18Z for GFS. The ICs are that cycle's forecast hour
+the run's initialization time, so that cycle must be one the source runs:
+00Z, 06Z, 12Z or 18Z for GFS, and every hour for HRRR and RAP. The ICs are that cycle's forecast hour
 ``time_offset_hours``, valid at the run's start. The LBCs are its forecast
 hours from one interval after that to ``time_offset_hours + forecast_length``,
 every ``lbc_interval_hours``. For a 12Z run of 48 hours with 6-hourly LBCs:
@@ -115,11 +117,18 @@ every ``lbc_interval_hours``. For a 12Z run of 48 hours with 6-hourly LBCs:
 * With an offset of 6 hours, the files come from the 06Z cycle: the ICs are its
   hour 6, and the LBCs its hours 12 to 54.
 
-The source's grid must have each of those hours, or the request is refused
-with the hours it lacks. GFS's 0.25 degree grid is hourly to hour 120 and
-every 3 hours to hour 384, and its 0.5 and 1 degree grids are every 3 hours to
-hour 384. So 1-hourly LBCs need the 0.25 degree grid. A cycle that has not
-run yet is refused.
+The source's grid must have each of those hours at that cycle, or the request
+is refused with the hours it lacks. GFS's 0.25 degree grid is hourly to hour
+120 and every 3 hours to hour 384, and its 0.5 and 1 degree grids are every 3
+hours to hour 384, so 1-hourly LBCs need the 0.25 degree grid. HRRR and RAP
+are hourly, and run longer at some hours of the day: HRRR to hour 48 from 00,
+06, 12 and 18Z and to 18 otherwise, and RAP to hour 51 from 03, 09, 15 and 21Z
+and to 21 otherwise. So a 24-hour RAP run at 12Z can take its files from the
+09Z cycle, with a ``time_offset_hours`` of 3. A cycle that has not run yet is
+refused.
+
+The caller chooses a source that covers its mesh: GFS is global, RAP covers
+North America and HRRR the contiguous United States.
 
 The files are staged under ``output_path``, in a directory for each run named
 after its initialization time, with the ICs in ``ics`` and the LBCs in
@@ -140,9 +149,10 @@ Stores
 Each file is looked for in the stores in order, and taken from the first that
 has it, so a run's files may come from different stores. A store that cannot
 have a cycle is skipped, and the result says why: NOMADS keeps only about the
-last 10 days, and GFS on AWS starts with the 2021-01-01 00Z cycle. GFS on AWS
-is under ``atmos/`` from GFS v16's first cycle, 2021-03-22 12Z, and the agent
-uses the layout of each cycle's time.
+last 10 days of GFS and 2 days of HRRR and RAP, and AWS starts with GFS's
+2021-01-01 00Z cycle, HRRR's 2014-07-30 00Z and RAP's 2021-02-22 00Z. GFS on
+AWS is under ``atmos/`` from GFS v16's first cycle, 2021-03-22 12Z, and the
+agent uses the layout of each cycle's time.
 
 A request can also have stores of its own, such as a mirror or an archive on
 disk, in ``stores``, before, after or in place of the catalog's:
@@ -176,8 +186,9 @@ blocked store is not taken for one without the file. A store that cannot say
 for 3 files in a row is not asked about the rest of the request's files, so a
 store that is down costs only those files' retries. Such a store is not
 tried for the download either. Some older cycles on AWS
-lack hours the grid has now, such as the 0.25 degree grid's hourly files
-before March 2021, and these are found to be missing.
+lack hours the grid has now, such as GFS's 0.25 degree hourly files before
+March 2021, and HRRR's hours past 15 in 2015, when its forecasts were shorter.
+These are found to be missing.
 
 Actions
 -------
@@ -313,38 +324,81 @@ The catalog
 The sources the agent knows are in its catalog,
 ``chiltepin/agents/data/catalog.yaml``, adapted from the UFS SRW App's
 ``data_locations.yml``. For each source it has the hours of the day it runs
-at, its grids, each grid's forecast hours and file names, and its stores, each
-with the URL of its files, by the cycles each layout holds. Its templates use
+at, its grids or products, each one's forecast hours, by the hour of the day
+where they depend on it, and file names, and its stores, each with the URL of
+its files, by the cycles each layout holds. Its templates use
 the names of SRW's: ``{yyyy}``, ``{mm}``, ``{dd}``, ``{hh}``, ``{yyyymmdd}``,
 ``{yyyymmddhh}`` and ``{fcst_hr}``, such as ``{fcst_hr:03d}``.
 
-The catalog has GFS, in GRIB2, on these grids, from these stores:
+The catalog has these sources, all in GRIB2, from AWS first, and NOMADS:
 
 .. list-table::
    :header-rows: 1
 
-   * - Grid
+   * - Source
+     - Grid
+     - What it is
      - Forecast hours
      - Size of a file
-   * - ``0p25``
+   * - GFS
+     - ``0p25`` (default)
+     - 0.25 degree, global
      - hourly to 120, every 3 to 384
      - about 500 MB
-   * - ``0p50``
+   * - GFS
+     - ``0p50``
+     - 0.5 degree, global
      - every 3 to 384
      - about 150 MB
-   * - ``1p00``
+   * - GFS
+     - ``1p00``
+     - 1 degree, global
      - every 3 to 384
      - about 45 MB
+   * - HRRR
+     - ``wrfprs`` (default)
+     - 3 km, pressure levels
+     - hourly, to 48 from 00, 06, 12, 18Z, else 18
+     - about 400 MB
+   * - HRRR
+     - ``wrfnat``
+     - 3 km, native levels
+     - as ``wrfprs``
+     - about 680 MB
+   * - RAP
+     - ``wrfnat`` (default)
+     - 13 km, native levels
+     - hourly, to 51 from 03, 09, 15, 21Z, else 21
+     - about 300 MB
+   * - RAP
+     - ``awp130pgrb``
+     - 13 km, pressure levels, NCEP grid 130
+     - as ``wrfnat``
+     - about 17 MB
+   * - RAP
+     - ``awip32``
+     - 32 km, pressure levels, NCEP grid 221
+     - as ``wrfnat``
+     - about 19 MB
 
 .. list-table::
    :header-rows: 1
 
    * - Store
-     - Cycles
+     - GFS
+     - HRRR
+     - RAP
    * - ``aws``
      - from 2021-01-01 00Z
+     - from 2014-07-30 00Z
+     - from 2021-02-22 00Z
    * - ``nomads``
      - about the last 10 days
+     - about the last 2 days
+     - about the last 2 days
+
+Which product a run needs depends on what reads it, such as the Vtable of
+WPS's ``ungrib``.
 
 Deployment Example
 ------------------

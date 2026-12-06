@@ -94,6 +94,33 @@ def hours_of(ranges: List[List[int]]) -> List[int]:
     return sorted(hours)
 
 
+def hour_rules(spec: List[Any]) -> List[Dict[str, Any]]:
+    """Return a grid's hours, from the catalog, as rules by cycle hour.
+
+    The catalog gives either ``[first, last, step]`` ranges, for every cycle,
+    or a list of rules, each with ``ranges`` and the ``cycles`` they are of, or
+    no ``cycles`` for any. The first whose cycles hold a cycle's hour is used. Each rule is returned as ``{"cycles": hours of the
+    day or None for any, "hours": forecast hours}``.
+    """
+    if not spec or not isinstance(spec[0], dict):
+        return [{"cycles": None, "hours": hours_of(spec)}]
+    return [
+        {
+            "cycles": None if "cycles" not in rule else sorted(rule["cycles"]),
+            "hours": hours_of(rule["ranges"]),
+        }
+        for rule in spec
+    ]
+
+
+def hours_at(grid: Dict[str, Any], cycle_hour: int) -> List[int]:
+    """Return the forecast hours a grid has at a cycle hour, by its first rule of it."""
+    for rule in grid["hours"]:
+        if rule["cycles"] is None or cycle_hour in rule["cycles"]:
+            return rule["hours"]
+    return []
+
+
 def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
     """Return the URL template of a store's files of a cycle, or None if it has none."""
     for place in store["locations"]:
@@ -106,9 +133,13 @@ def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
 
 
 def kept(store: Dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
-    """Whether a store still keeps a cycle's files, by how many days back it keeps."""
+    """Whether a store still keeps a cycle's files, by the days' directories it keeps.
+
+    A store such as NOMADS keeps a directory for each day, so one that keeps 2
+    days has today's cycles and yesterday's, whatever their hours.
+    """
     days = store["keeps_days"]
-    return days is None or cycle >= now - dt.timedelta(days=days)
+    return days is None or cycle.date() > now.date() - dt.timedelta(days=days)
 
 
 def load(path: Path = CATALOG_FILE) -> Dict[str, Dict[str, Any]]:
@@ -135,7 +166,7 @@ def _source(name: str, source: Dict[str, Any]) -> Dict[str, Any]:
             check_template(template, f"The catalog's {name} {grid} file")
         grids[str(grid)] = {
             "description": spec.get("description", ""),
-            "hours": hours_of(spec["hours"]),
+            "hours": hour_rules(spec["hours"]),
             "files": list(spec["files"]),
         }
     stores = {}

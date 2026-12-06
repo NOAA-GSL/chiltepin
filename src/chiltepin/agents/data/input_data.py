@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Find and stage the input data of model runs, such as GFS initial conditions."""
+"""Find and stage the input data of model runs, from GFS, HRRR or RAP."""
 
 import asyncio
 import datetime as dt
@@ -182,9 +182,10 @@ class _InputDataBehavior:
         request : dict
             What data to find:
 
-            * ``source``: the model the data comes from, by default ``"GFS"``
-            * ``grid``: the source's grid, such as ``"1p00"``, by default the
-              source's finest
+            * ``source``: the model the data comes from, ``"GFS"``,
+              ``"HRRR"`` or ``"RAP"``, by default ``"GFS"``
+            * ``grid``: the source's grid or product, such as ``"1p00"`` or
+              ``"wrfprs"``, by default the catalog's for the source
             * ``yyyymmddhh``: the run's initialization time, such as
               ``"2024060112"``, or for several runs, ``first_cycle``,
               ``last_cycle`` and ``cycle_frequency_hours``
@@ -232,7 +233,8 @@ class _InputDataBehavior:
         ------
         ValueError
             If the request is invalid, or does not fit its source, such as a
-            forecast hour its grid does not have or a cycle that has not run.
+            forecast hour its grid does not have at a cycle, or a cycle that
+            has not run.
         RuntimeError
             If ``check`` is set and the ``service`` resource is not defined,
             or the stores cannot be asked.
@@ -379,7 +381,7 @@ class _InputDataBehavior:
 class InputDataAgent(_InputDataBehavior):
     """Deployable agent that finds and stages the input data of model runs.
 
-    It knows the sources in its catalog, starting with GFS, and the stores
+    It knows the sources in its catalog, GFS, HRRR and RAP, and the stores
     that have their files, such as NOAA's data on Amazon Web Services and
     NCEP's NOMADS server, and takes stores of its callers' own, by URL or
     path.

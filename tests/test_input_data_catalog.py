@@ -21,14 +21,64 @@ def test_the_catalog_has_gfs_on_aws_and_nomads():
     assert gfs["cycles"] == [0, 6, 12, 18]
     assert gfs["default_grid"] == "0p25"
     assert list(gfs["stores"]) == ["aws", "nomads"]
-    # The 0.25 degree grid is hourly to 120 hours, then every 3 hours
-    hours = gfs["grids"]["0p25"]["hours"]
+    # The 0.25 degree grid is hourly to 120 hours, then every 3 hours, at
+    # every cycle
+    hours = C.hours_at(gfs["grids"]["0p25"], 6)
     assert hours[:3] == [0, 1, 2] and 121 not in hours and hours[-1] == 384
     assert len(hours) == 121 + (384 - 120) // 3
+    assert len(gfs["grids"]["0p25"]["hours"]) == 1
     for grid in ("0p50", "1p00"):
-        assert gfs["grids"][grid]["hours"] == list(range(0, 385, 3))
+        assert C.hours_at(gfs["grids"][grid], 0) == list(range(0, 385, 3))
     assert gfs["stores"]["nomads"]["keeps_days"] == 10
     assert gfs["stores"]["aws"]["keeps_days"] is None
+
+
+def test_the_catalog_has_hrrr_and_rap_hourly_with_longer_runs_four_times_a_day():
+    catalog = C.load()
+    assert list(catalog) == ["GFS", "HRRR", "RAP"]
+    hrrr, rap = catalog["HRRR"], catalog["RAP"]
+    for source in (hrrr, rap):
+        assert source["cycles"] == list(range(24))
+        assert source["format"] == "grib2"
+        assert list(source["stores"]) == ["aws", "nomads"]
+        assert source["stores"]["nomads"]["keeps_days"] == 2
+    assert list(hrrr["grids"]) == ["wrfprs", "wrfnat"]
+    assert hrrr["default_grid"] == "wrfprs"
+    assert list(rap["grids"]) == ["wrfnat", "awp130pgrb", "awip32"]
+    assert rap["default_grid"] == "wrfnat"
+    for grid in hrrr["grids"].values():
+        assert C.hours_at(grid, 12) == list(range(49))
+        assert C.hours_at(grid, 13) == list(range(19))
+    for grid in rap["grids"].values():
+        assert C.hours_at(grid, 21) == list(range(52))
+        assert C.hours_at(grid, 0) == list(range(22))
+    assert C.location(hrrr["stores"]["aws"], at("2014073000")) == (
+        "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{yyyymmdd}/conus"
+    )
+    assert C.location(hrrr["stores"]["aws"], at("2014072923")) is None
+    assert C.location(rap["stores"]["aws"], at("2021022123")) is None
+    assert C.fill(rap["grids"]["awip32"]["files"][0], at("2024060103"), 7) == (
+        "rap.t03z.awip32f07.grib2"
+    )
+
+
+def test_hours_by_cycle_hour_take_the_first_rule_that_holds_it():
+    rules = C.hour_rules(
+        [
+            {"cycles": [12, 0], "ranges": [[0, 6, 3]]},
+            {"cycles": [0], "ranges": [[0, 99, 1]]},
+            {"cycles": [6], "ranges": [[0, 2, 1]]},
+        ]
+    )
+    assert rules[0] == {"cycles": [0, 12], "hours": [0, 3, 6]}
+    grid = {"hours": rules}
+    assert C.hours_at(grid, 0) == [0, 3, 6]
+    assert C.hours_at(grid, 6) == [0, 1, 2]
+    # A cycle no rule holds has no forecasts
+    assert C.hours_at(grid, 18) == []
+    # Plain ranges, and none, are for every cycle
+    assert C.hour_rules([[0, 3, 3]]) == [{"cycles": None, "hours": [0, 3]}]
+    assert C.hour_rules([]) == [{"cycles": None, "hours": []}]
 
 
 def test_gfs_on_aws_moved_under_atmos_with_v16():
@@ -43,11 +93,18 @@ def test_gfs_on_aws_moved_under_atmos_with_v16():
 
 
 def test_a_store_keeps_cycles_for_its_days():
-    nomads = C.load()["GFS"]["stores"]["nomads"]
+    catalog = C.load()
+    nomads = catalog["GFS"]["stores"]["nomads"]
     now = dt.datetime(2024, 6, 11, 12, tzinfo=UTC)
-    assert C.kept(nomads, at("2024060112"), now)
-    assert not C.kept(nomads, at("2024060106"), now)
-    assert C.kept(C.load()["GFS"]["stores"]["aws"], at("2021010100"), now)
+    # Ten days' directories, today's among them, whatever the cycles' hours
+    assert C.kept(nomads, at("2024060200"), now)
+    assert not C.kept(nomads, at("2024060118"), now)
+    assert C.kept(catalog["GFS"]["stores"]["aws"], at("2021010100"), now)
+    # HRRR's NOMADS keeps today's and yesterday's
+    hrrr = catalog["HRRR"]["stores"]["nomads"]
+    early = dt.datetime(2024, 6, 11, 1, tzinfo=UTC)
+    assert C.kept(hrrr, at("2024061000"), early)
+    assert not C.kept(hrrr, at("2024060923"), early)
 
 
 def test_templates_are_filled_with_the_cycle_and_hour():
@@ -133,7 +190,7 @@ def test_a_catalog_written_here_is_loaded(tmp_path):
     assert x["description"] == "X"
     assert x["grids"]["g"] == {
         "description": "",
-        "hours": [0, 3, 6],
+        "hours": [{"cycles": None, "hours": [0, 3, 6]}],
         "files": ["x.t{hh}z.f{fcst_hr:02d}"],
     }
     old, new = x["stores"]["web"]["locations"][1], x["stores"]["web"]["locations"][0]
