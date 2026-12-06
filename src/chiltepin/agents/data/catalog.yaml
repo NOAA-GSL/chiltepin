@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The sources of input data the InputDataAgent knows, and where each one's
+# files are. Adapted from the UFS SRW App's parm/data_locations.yml, which is
+# in the public domain, with only what the agent supports and what it checks a
+# request against.
+#
+# Each source has:
+#   cycles:        the hours of the day, in UTC, that the source runs at
+#   default_grid:  the grid used when a request names none
+#   grids:         for each grid, the forecast hours it has, as [first, last,
+#                  step] ranges, and the names of the files of one forecast
+#                  hour. The hours are those the source writes now. A store
+#                  may lack some for older cycles, which a request finds out
+#                  when the files are checked.
+#   stores:        where the files are, in the order they are tried. Each
+#                  store has locations, each a URL template with the first
+#                  cycle it holds (from) and the last (until), when its layout
+#                  changed. keeps_days is how many days back a store keeps.
+#
+# Templates use the names of SRW's fill_template: {yyyy}, {mm}, {dd}, {hh},
+# {yyyymmdd}, {yyyymmddhh} and {fcst_hr}, such as {fcst_hr:03d}, all of the
+# cycle the files come from.
+
+GFS:
+  description: NCEP Global Forecast System
+  cycles: [0, 6, 12, 18]
+  default_grid: 0p25
+  grids:
+    0p25:
+      description: 0.25 degree global
+      hours: [[0, 120, 1], [123, 384, 3]]
+      files: ["gfs.t{hh}z.pgrb2.0p25.f{fcst_hr:03d}"]
+    0p50:
+      description: 0.5 degree global
+      hours: [[0, 384, 3]]
+      files: ["gfs.t{hh}z.pgrb2.0p50.f{fcst_hr:03d}"]
+    1p00:
+      description: 1 degree global
+      hours: [[0, 384, 3]]
+      files: ["gfs.t{hh}z.pgrb2.1p00.f{fcst_hr:03d}"]
+  stores:
+    aws:
+      description: NOAA Open Data Dissemination on Amazon Web Services
+      locations:
+        # GFS v16, from its first cycle, put the files under atmos/
+        - url: https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos
+          from: "2021032212"
+        - url: https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}
+          from: "2021010100"
+          until: "2021032206"
+    nomads:
+      description: NCEP's NOMADS server, which has the latest cycles first
+      keeps_days: 10
+      locations:
+        - url: https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod/gfs.{yyyymmdd}/{hh}/atmos

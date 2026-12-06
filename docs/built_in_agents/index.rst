@@ -1,8 +1,8 @@
 Built-in Agents
 ===============
 
-Chiltepin includes reusable agents for forecast-modeling components. These pages
-describe their capabilities, configuration, and use.
+Chiltepin includes reusable agents for forecast-modeling components and their
+input data. These pages describe their capabilities, configuration, and use.
 
 For instructions on creating your own agents, see :doc:`../agents`.
 For API documentation, see :doc:`../api/agents/index`.
@@ -11,3 +11,4 @@ For API documentation, see :doc:`../api/agents/index`.
    :maxdepth: 1
 
    mpas_mesh
+   input_data

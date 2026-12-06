@@ -18,7 +18,8 @@ transfer, and Academy for agents.
   `chiltepin` command.
 - `src/chiltepin/agents/`: the agent decorators (`chiltepin_agent`,
   `agent_action`, `agent_loop`) and the built-in agents, one subpackage per
-  model component, such as `agents/mpas/`.
+  purpose, such as `agents/mpas/` for MPAS meshes and `agents/data/` for the
+  input data of model runs.
 - `tests/`: pytest tests, with platform configurations in `tests/configs/`.
 - `docs/`: the Sphinx documentation, built on Read the Docs.
 - `docker/`: the Slurm cluster in containers that CI and local testing use.
