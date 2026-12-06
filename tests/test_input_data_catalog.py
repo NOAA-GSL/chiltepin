@@ -93,11 +93,18 @@ def test_gfs_on_aws_moved_under_atmos_with_v16():
 
 
 def test_a_store_keeps_cycles_for_its_days():
-    nomads = C.load()["GFS"]["stores"]["nomads"]
+    catalog = C.load()
+    nomads = catalog["GFS"]["stores"]["nomads"]
     now = dt.datetime(2024, 6, 11, 12, tzinfo=UTC)
-    assert C.kept(nomads, at("2024060112"), now)
-    assert not C.kept(nomads, at("2024060106"), now)
-    assert C.kept(C.load()["GFS"]["stores"]["aws"], at("2021010100"), now)
+    # Ten days' directories, today's among them, whatever the cycles' hours
+    assert C.kept(nomads, at("2024060200"), now)
+    assert not C.kept(nomads, at("2024060118"), now)
+    assert C.kept(catalog["GFS"]["stores"]["aws"], at("2021010100"), now)
+    # HRRR's NOMADS keeps today's and yesterday's
+    hrrr = catalog["HRRR"]["stores"]["nomads"]
+    early = dt.datetime(2024, 6, 11, 1, tzinfo=UTC)
+    assert C.kept(hrrr, at("2024061000"), early)
+    assert not C.kept(hrrr, at("2024060923"), early)
 
 
 def test_templates_are_filled_with_the_cycle_and_hour():

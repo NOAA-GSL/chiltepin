@@ -379,8 +379,8 @@ def test_a_range_of_cycles_that_is_wrong_is_refused(cycles, message):
         ),
         (
             {"grid": "1p00", "time_offset_hours": 390},
-            "initial conditions need GFS 1p00 forecast hours 390, but its "
-            "forecasts end at hour 384",
+            "initial conditions of the 2024060112 run need GFS 1p00 forecast "
+            "hours 390, but its forecasts end at hour 384",
         ),
         # 0.25 degree output is hourly, then every 3 hours
         (
@@ -462,4 +462,4 @@ def test_a_cycle_hour_with_no_forecasts_is_refused():
     with pytest.raises(
         ValueError, match="forecast hours 0, but it has no forecasts from 06Z"
     ):
-        _request._check_hours("X", "g", grid, "ics", [0], 6)
+        _request._check_hours("X", "g", grid, "ics", [0], 6, NOW)

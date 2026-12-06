@@ -98,8 +98,8 @@ def hour_rules(spec: List[Any]) -> List[Dict[str, Any]]:
     """Return a grid's hours, from the catalog, as rules by cycle hour.
 
     The catalog gives either ``[first, last, step]`` ranges, for every cycle,
-    or a list of rules, each with ``ranges`` and, but for the last, the
-    ``cycles`` they are of. Each rule is returned as ``{"cycles": hours of the
+    or a list of rules, each with ``ranges`` and the ``cycles`` they are of, or
+    no ``cycles`` for any. The first whose cycles hold a cycle's hour is used. Each rule is returned as ``{"cycles": hours of the
     day or None for any, "hours": forecast hours}``.
     """
     if not spec or not isinstance(spec[0], dict):
@@ -133,9 +133,13 @@ def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
 
 
 def kept(store: Dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
-    """Whether a store still keeps a cycle's files, by how many days back it keeps."""
+    """Whether a store still keeps a cycle's files, by the days' directories it keeps.
+
+    A store such as NOMADS keeps a directory for each day, so one that keeps 2
+    days has today's cycles and yesterday's, whatever their hours.
+    """
     days = store["keeps_days"]
-    return days is None or cycle >= now - dt.timedelta(days=days)
+    return days is None or cycle.date() > now.date() - dt.timedelta(days=days)
 
 
 def load(path: Path = CATALOG_FILE) -> Dict[str, Dict[str, Any]]:

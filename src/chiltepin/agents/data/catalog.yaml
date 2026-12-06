@@ -24,7 +24,8 @@
 #   stores:        where the files are, in the order they are tried. Each
 #                  store has locations, each a URL template with the first
 #                  cycle it holds (from) and the last (until), when its layout
-#                  changed. keeps_days is how many days back a store keeps.
+#                  changed. keeps_days is how many days' directories a store
+#                  keeps, today's among them.
 #
 # Templates use the names of SRW's fill_template: {yyyy}, {mm}, {dd}, {hh},
 # {yyyymmdd}, {yyyymmddhh} and {fcst_hr}, such as {fcst_hr:03d}, all of the

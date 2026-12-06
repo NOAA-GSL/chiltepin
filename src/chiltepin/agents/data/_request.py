@@ -142,7 +142,9 @@ def plan(
                 f"The {name} cycle {format_cycle(source_cycle)} has not run yet"
             )
         for role in roles:
-            _check_hours(name, grid_name, grid, role, hours[role], source_cycle.hour)
+            _check_hours(
+                name, grid_name, grid, role, hours[role], source_cycle.hour, cycle
+            )
         cycles.append(
             _cycle_files(
                 cycle, source_cycle, roles, hours, grid, source, stores, output, now
@@ -208,11 +210,13 @@ def _check_hours(
     role: str,
     hours: List[int],
     cycle_hour: int,
+    run: dt.datetime,
 ) -> None:
     """Check that the source's grid has every forecast hour a role needs.
 
     The hours are those of the source's cycles at ``cycle_hour``, since some
     sources, such as HRRR, run longer forecasts at some hours of the day.
+    ``run`` is the run's initialization time, which the message names.
     """
     have = hours_at(grid, cycle_hour)
     lacking = [hour for hour in hours if hour not in have]
@@ -239,7 +243,8 @@ def _check_hours(
         reason = f"it has forecast hours every {' or '.join(map(str, steps))} hours"
     shown = ", ".join(map(str, lacking[:6])) + (", ..." if len(lacking) > 6 else "")
     raise ValueError(
-        f"The {what} need {name} {grid_name} forecast hours {shown}, but "
+        f"The {what} of the {format_cycle(run)} run need {name} {grid_name} "
+        f"forecast hours {shown}, but "
         f"{reason}. Choose "
         "time_offset_hours, lbc_interval_hours and forecast_length that land "
         "on its hours."
