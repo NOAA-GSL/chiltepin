@@ -68,8 +68,8 @@ async def test_real_gfs_files_are_staged(mesh_test_directory, launch_input_data_
         assert not Path(f"{staged}.part").exists()
     assert first["bytes_staged"] == sum(file["size"] for file in files)
 
-    manifest = json.loads((run / "manifest.json").read_text())
-    assert first["cycles"][0]["manifest"] == str(run / "manifest.json")
+    manifest = json.loads((run / "input_data.json").read_text())
+    assert first["cycles"][0]["manifest"] == str(run / "input_data.json")
     assert manifest["complete"] is True and manifest["grid"] == "1p00"
     # As the last request staging the run wrote it, which resumed the LBC
     assert [entry["status"] for entry in manifest["files"]] == ["reused", "downloaded"]

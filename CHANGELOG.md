@@ -100,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `fetch_input_data` stages the files on the `service` resource: each is downloaded or
     copied to a `.part` file, resumed if it is cut off, checked against its store's size and
     MD5 and as GRIB2, and renamed into place. Files already staged are kept, a file that fails
-    at one store is taken from the next, and each run gets a `manifest.json` of its files. A
+    at one store is taken from the next, and each run gets a `input_data.json` of its files. A
     request that cannot stage every file stages the others and raises, unless it allows that
   - A request's `stores` can include its own, with a `url` or a `path` template, whose files
     are copied
