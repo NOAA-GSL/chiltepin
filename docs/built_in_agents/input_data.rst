@@ -323,7 +323,8 @@ What the prompt does not say is given a default, and the result's
   limited-area. LBCs need the forecast's length, so a prompt that does not
   say it is refused, asking for it or for a global run.
 * LBCs every 6 hours, if it asks for them without saying how often
-* hour 00, if it names no hour
+* hour 00, if it names no hour, as ``hour``, or ``last_hour`` for the last of
+  several runs, which also report an hour daylight saving time changed
 * daily runs, if it asks for several without saying how often
 
 Then the request is checked as any request is. One that cannot be made, such

@@ -520,8 +520,8 @@ async def test_a_prompt_for_boundaries_without_a_length_is_refused_at_once(
     with pytest.raises(ValueError) as info:
         await behavior.input_data_request_from_prompt("GFS at 12Z yesterday", "m")
     assert str(info.value) == (
-        "The prompt does not say how long the forecast is, which its boundary "
-        "conditions need. Say how long, such as '48 hour forecast', or that the "
+        "The prompt cannot be made into a request: it does not say how long the "
+        "forecast is, which its boundary conditions need. Say how long, such as '48 hour forecast', or that the "
         "run is global, for initial conditions only"
     )
     # The model is not asked again, which would make a length up

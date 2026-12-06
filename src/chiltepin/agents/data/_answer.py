@@ -125,11 +125,12 @@ def _count(word: str) -> int:
     """Return a number of days, written in digits or as a word up to ten."""
     if word in NUMBERS:
         return NUMBERS[word]
-    if not word.isdigit():
-        raise ValueError(f"{word!r} is not a number of days")
+    if not (word.isascii() and word.isdigit()):
+        raise ValueError(f"{word[:20]!r} is not a number of days")
     if len(word) > len(str(MAX_DAYS)) or int(word) > MAX_DAYS:
+        shown = word if len(word) <= 12 else f"{word[:12]}..."
         raise ValueError(
-            f"{word} days is more than the {MAX_DAYS} a day may be from today"
+            f"{shown} days is more than the {MAX_DAYS} a day may be from today"
         )
     return int(word)
 
@@ -160,16 +161,19 @@ def moment(
     local = dt.datetime(date.year, date.month, date.day, int(hour), tzinfo=tz)
     utc = local.astimezone(dt.timezone.utc)
     back = utc.astimezone(tz)
+    shift = None
     if (back.date(), back.hour) != (date, int(hour)):
-        taken = (
+        shift = (
             f"{back.strftime('%H:%M %Z')}, since {int(hour):02d}:00 does not "
             f"happen on {date} in {tz}, when daylight saving time starts"
         )
     elif local.replace(fold=1).utcoffset() != local.utcoffset():
-        taken = (
+        shift = (
             f"{local.strftime('%H:%M %Z')}, the first of the two {int(hour):02d}:00s "
             f"on {date} in {tz}, when daylight saving time ends"
         )
+    if shift is not None:
+        taken = shift if taken is None else f"{taken}, and then {shift}"
     if utc.minute or utc.second:
         raise ValueError(
             f"{local.isoformat()} is {utc.strftime('%H:%M')} UTC, which no cycle is at"
@@ -215,7 +219,7 @@ def request_of(
                 answer["last_day"], answer.get("last_hour"), timezone, now
             )
             if taken is not None:
-                defaults["hour"] = taken
+                defaults["last_hour"] = taken
             request.update(
                 first_cycle=format_cycle(first),
                 last_cycle=format_cycle(last),

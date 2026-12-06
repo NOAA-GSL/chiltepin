@@ -116,6 +116,33 @@ def test_an_hour_the_clocks_skip_or_repeat_is_reported():
         "when daylight saving time ends",
     )
     assert A.moment("2024-11-03", 3, "America/Denver", NOW)[1] is None
+    # Havana's clocks skip midnight, so a day without an hour is reported both ways
+    assert A.moment("2024-03-10", None, "America/Havana", NOW)[1] == (
+        "00, since the prompt does not say the hour, and then 01:00 CDT, since "
+        "00:00 does not happen on 2024-03-10 in America/Havana, when daylight "
+        "saving time starts"
+    )
+
+
+def test_a_range_s_first_and_last_hours_are_reported_apart():
+    answer = {
+        "ics_or_lbcs": "ics",
+        "start_day": "2024-03-09",
+        "last_day": "2024-03-10",
+        "last_hour": 2,
+        "timezone": "America/Denver",
+        "cycle_frequency_hours": 24,
+    }
+    _, defaults = A.request_of(answer, {}, NOW)
+    assert defaults["hour"] == "00, since the prompt does not say the hour"
+    assert defaults["last_hour"].startswith("03:00 MDT, since 02:00 does not happen")
+
+
+def test_a_number_of_days_in_other_digits_is_not_one():
+    with pytest.raises(ValueError, match="is not a number of days"):
+        A.day_of("² days ago", TODAY)
+    with pytest.raises(ValueError, match=r"^123456789012\.\.\. days is more than"):
+        A.day_of("1234567890123456789 days ago", TODAY)
 
 
 def test_a_moment_without_an_hour_is_at_00():
@@ -221,7 +248,7 @@ def test_several_runs_from_an_answer():
     answer.update(cycle_frequency_hours=None, last_hour=None)
     request, defaults = A.request_of(answer, {}, NOW)
     assert request["cycle_frequency_hours"] == 24
-    assert set(defaults) == {"hour", "cycle_frequency_hours"}
+    assert set(defaults) == {"last_hour", "cycle_frequency_hours"}
     # Both in the time zone the prompt names
     answer.update(timezone="America/Denver", start_hour=18, last_hour=18)
     request, _ = A.request_of(answer, {}, NOW)

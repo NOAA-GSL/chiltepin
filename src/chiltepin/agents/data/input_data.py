@@ -247,9 +247,16 @@ class _InputDataBehavior:
             try:
                 made, defaults, plan = self._made(answer, planned, now)
             except ValueError as again:
-                first = "" if str(again) == reason else f" The first answer: {reason}"
+                last = (
+                    str(again)
+                    .removeprefix("The prompt cannot be made into a request: ")
+                    .rstrip(".")
+                )
+                first = (
+                    "" if last == reason.rstrip(".") else f" The first answer: {reason}"
+                )
                 raise ValueError(
-                    f"The prompt cannot be made into a request: {again}.{first}"
+                    f"The prompt cannot be made into a request: {last}.{first}"
                 ) from None
             corrected = reason
         if "output_path" not in given:
@@ -277,7 +284,8 @@ class _InputDataBehavior:
         lbcs = str(made.get("ics_or_lbcs", "")).strip().lower() in ("both", "lbcs")
         if lbcs and "forecast_length" not in made:
             raise _MissingLength(
-                "The prompt does not say how long the forecast is, which its "
+                "The prompt cannot be made into a request: it does not say how "
+                "long the forecast is, which its "
                 "boundary conditions need. Say how long, such as '48 hour "
                 "forecast', or that the run is global, for initial conditions only"
             )
