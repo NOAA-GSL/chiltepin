@@ -1,0 +1,272 @@
+WPS Agent
+=========
+
+``chiltepin.agents.wps.WPSAgent`` builds ``ungrib``, the program of the WRF
+Preprocessing System (WPS) that reads a source model's GRIB files and writes
+them as WPS intermediate files, which MPAS's ``init_atmosphere`` reads. It
+builds WPS without WRF, since ``ungrib`` does not need it, and runs ``ungrib``
+on the files the :doc:`input_data` staged for a run, through the ungrib driver
+of `uwtools <https://uwtools.readthedocs.io>`_.
+
+For the API reference, see :doc:`../api/agents/wps`.
+
+Requirements
+------------
+
+* Chiltepin installed in the agent and task execution environments. The agent
+  needs no extra.
+* Authentication via ``chiltepin login`` before launching the agent.
+* Network access to the Academy Exchange from the agent, and from the
+  ``service`` resource to GitHub, for WPS's source.
+* On the ``compute`` resource: CMake 3.20 or newer, ``make``, and gcc and
+  gfortran on Linux x86_64, for which WPS's ``configure_new`` has a serial
+  build. WPS brings its own zlib, libpng and JasPer, so no GRIB libraries are
+  needed.
+* The input data's files, and the directories WPS is built and ``ungrib`` run
+  in, at the same paths on the agent and the ``compute`` resource.
+
+Launch Arguments
+----------------
+
+``wps_version``
+   The WPS release to build, by default ``"4.7.0"``, the latest when this
+   agent was written. Other releases may build differently, and only 4.7.0
+   has been tested.
+
+``build_jobs``
+   How many compiles the build runs at once, from 1 to 64, by default 4.
+
+Agent Configuration
+-------------------
+
+The agent workflow configuration must contain these resources:
+
+``service``
+   Downloads WPS's source. It needs internet access to GitHub.
+
+``compute``
+   Builds WPS, and runs ``ungrib``. Its tasks import chiltepin and uwtools.
+
+For local execution:
+
+.. code-block:: python
+
+   agent_config = {
+       "service": {"provider": "localhost"},
+       "compute": {"provider": "localhost"},
+   }
+
+Actions
+-------
+
+``install_wps(wps_dir)``
+   Downloads WPS on the ``service`` resource and builds it on the ``compute``
+   resource, in ``wps_dir/<version>``, unless it is built there already, and
+   returns the path of the ``ungrib`` executable. The build's logs are in
+   ``wps_dir/logs``: ``wps_download.stdout`` and ``.stderr``, and
+   ``wps_build.stdout`` and ``.stderr``. A failed download or build raises
+   ``RuntimeError``, naming the log, and keeps the source in
+   ``wps_dir/src-<version>`` to debug. ``run_ungrib`` calls it when it needs
+   WPS, so it need not be called first.
+
+``run_ungrib(request, overwrite=False)``
+   Runs ``ungrib`` on a run's input data, on the ``compute`` resource, as
+   described in `Running ungrib`_, and returns the run's record, as
+   `The record`_ describes. The result also has ``run_dir``, ``record``, the
+   path of ``ungrib.json``, and ``reused``, whether an earlier run was
+   returned in place of a new one.
+
+   An invalid request, input data that is not all staged or not evenly spaced
+   in whole hours, a source with no Vtable when the request gives none, or a
+   GRIB file or Vtable that is not there, raises ``ValueError`` before
+   anything runs. A ``run_dir`` that holds something other than a run of
+   ``ungrib`` raises ``FileExistsError``. A missing resource, a failed build,
+   or a run of ``ungrib`` that fails raises ``RuntimeError``, with the end of
+   ``ungrib``'s log.
+
+Building WPS
+------------
+
+WPS is built with its CMake build, ``configure_new``, without WRF
+(``-DUSE_WRF=OFF``), with the zlib, libpng and JasPer it bundles
+(``-DBUILD_EXTERNALS=ON``). Its CMake build takes only JasPer 1.900, so a
+newer JasPer on the system is not used. WPS 4.7.0's ``g2`` library does not
+find the bundled JasPer's headers by itself, so the build puts them on gcc's
+path with ``CPATH``.
+
+WPS's Vtables are copied to ``wps_dir/<version>/share/Variable_Tables``, and
+``wps_dir/<version>/.installed``, written last, records the version and the
+SHA-256 of the source it was built from. An install without it is built again.
+
+Each experiment can build its own WPS, in its tools directory, as in
+`Deployment Example`_, so the experiment keeps the WPS it was run with. The
+build takes a few minutes. Builds of one ``wps_dir`` by one agent wait for each
+other, but two agents must not build in one ``wps_dir`` at once.
+
+Running ungrib
+--------------
+
+A request is a dictionary:
+
+.. code-block:: python
+
+   {
+       "input_data": "/path/to/experiment/2024060112/input_data.json",
+       "run_dir": "/path/to/experiment/2024060112/ungrib",
+       "wps_dir": "/path/to/experiment/tools/wps",
+       "vtable": "/path/to/Vtable.mine",  # optional
+   }
+
+``input_data`` is the run's manifest, as ``fetch_input_data`` writes it, and
+``run_dir`` the directory ``ungrib`` runs in. Any other key raises
+``ValueError``.
+
+``ungrib`` runs once for the run's ICs and LBCs together: it reads every file
+the manifest lists, from the first valid time to the last, every interval,
+and writes one intermediate file for each time, ``FILE:YYYY-MM-DD_HH``, in
+``run_dir``. The files must all be staged, one for each valid time, and the
+same whole number of hours apart.
+
+``ungrib`` runs in a new directory beside ``run_dir``, ``.<name>.new-<id>``,
+which takes ``run_dir``'s place once every intermediate file is there. A run
+that fails is removed and leaves ``run_dir`` as it was.
+
+A run that read the same files, by their paths, sizes and MD5s, with the same
+Vtable, by its MD5, and WPS version, whose intermediate files are all there,
+is reused, unless ``overwrite`` is true.
+
+Vtables
+~~~~~~~
+
+The Vtable tells ``ungrib`` which GRIB fields to read and what to name them.
+By default it is WPS's own for the input data's source and grid:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Source
+     - Grid or product
+     - Vtable
+   * - GFS
+     - ``0p25``, ``0p50``, ``1p00``
+     - ``Vtable.GFS``
+   * - HRRR
+     - ``wrfprs``
+     - ``Vtable.RAP.pressure.ncep``
+   * - HRRR
+     - ``wrfnat``
+     - ``Vtable.raphrrr``
+   * - RAP
+     - ``wrfnat``
+     - ``Vtable.raphrrr``
+   * - RAP
+     - ``awp130pgrb``, ``awip32``
+     - ``Vtable.RAP.pressure.ncep``
+
+These Vtables read what each product holds, and the record lists the fields
+each intermediate file has, so a later step can check for what it needs.
+Which fields a model needs depends on the model. For MPAS's initial
+conditions, which need soil fields:
+
+* GFS and RAP ``wrfnat`` files give the soil fields.
+* ``Vtable.RAP.pressure.ncep`` has no soil fields, so HRRR ``wrfprs`` and
+  RAP's pressure-level products give none.
+* HRRR ``wrfnat`` files have no soil temperature.
+
+These products' files can still give lateral boundary conditions.
+
+A request's own Vtable, given as ``vtable``, is read in place of WPS's. It is
+copied into the run as ``Vtable.<name>``, so the run keeps the Vtable it read,
+and the record's ``vtable`` has ``copy``, the copy's path.
+
+The record
+~~~~~~~~~~
+
+``run_dir/ungrib.json`` records what the run read and made:
+
+``wps_version``
+   The WPS version that ran.
+
+``vtable``
+   The Vtable read: its ``name``, ``source`` path and ``md5``, and for a
+   request's own Vtable, ``copy``.
+
+``input_data``
+   The path of the input data's manifest.
+
+``inputs``
+   The GRIB files read, each with its ``path``, ``size`` and ``md5``, from the
+   manifest.
+
+``start``, ``stop`` and ``step_hours``
+   The first and last valid times, as ``YYYY-MM-DDTHH:MM:SSZ``, and the hours
+   between them.
+
+``outputs``
+   The intermediate files, each with its ``path``, ``valid_time`` and
+   ``fields``: each field's name, such as ``TT``, with its levels, in Pa for
+   pressure levels, and as WPS numbers the others, such as ``200100`` for the
+   surface.
+
+Deployment Example
+------------------
+
+This example stages the GFS data of a 24-hour limited-area run in an
+experiment directory, with the :doc:`input_data`, and runs ``ungrib`` on it,
+with WPS built in the experiment. Both agents run their tasks locally.
+``chiltepin.experiment.Experiment`` names the experiment's paths, and makes
+none of them:
+
+.. code-block:: python
+
+   import asyncio
+
+   from chiltepin import AgentRuntime, Workflow
+   from chiltepin.agents.data import InputDataAgent
+   from chiltepin.agents.wps import WPSAgent
+   from chiltepin.experiment import Experiment
+
+
+   async def main():
+       experiment = Experiment("my-experiment")
+       cycle = "2024060112"
+       controller_config = {"agent-executor": {"provider": "localhost"}}
+       local = {"provider": "localhost"}
+       workflow = Workflow(controller_config, run_dir="controller-runinfo")
+       with workflow:
+           runtime = AgentRuntime(workflow)
+           async with await runtime.manager() as manager:
+               data = await manager.launch(
+                   InputDataAgent,
+                   executor="agent-executor",
+                   agent_workflow_config={"service": local},
+                   agent_workflow_run_dir="data-agent-runinfo",
+               )
+               wps = await manager.launch(
+                   WPSAgent,
+                   executor="agent-executor",
+                   agent_workflow_config={"service": local, "compute": local},
+                   agent_workflow_run_dir="wps-agent-runinfo",
+               )
+               await data.fetch_input_data(
+                   {
+                       "yyyymmddhh": cycle,
+                       "ics_or_lbcs": "both",
+                       "forecast_length": 24,
+                       "lbc_interval_hours": 6,
+                       "grid": "1p00",
+                       "output_path": str(experiment.root),
+                   }
+               )
+               run = await wps.run_ungrib(
+                   {
+                       "input_data": str(experiment.input_data(cycle)),
+                       "run_dir": str(experiment.step(cycle, "ungrib")),
+                       "wps_dir": str(experiment.tools / "wps"),
+                   }
+               )
+               for output in run["outputs"]:
+                   print(output["path"], sorted(output["fields"]))
+
+
+   asyncio.run(main())
