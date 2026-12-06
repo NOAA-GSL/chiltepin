@@ -12,6 +12,7 @@ import litellm
 import pytest
 from pydantic import ValidationError
 
+from chiltepin.agents import _llm
 from chiltepin.agents.mpas import _mesh_prompt as prompt
 from chiltepin.agents.mpas._mesh_prompt import MeshPromptResponse
 
@@ -284,7 +285,7 @@ def model(monkeypatch):
 
     fake = Fake()
     monkeypatch.setattr(litellm, "completion", fake.completion)
-    monkeypatch.setattr(prompt.time, "sleep", fake.sleeps.append)
+    monkeypatch.setattr(_llm.time, "sleep", fake.sleeps.append)
     monkeypatch.setattr(litellm, "suppress_debug_info", False)
     return fake
 
