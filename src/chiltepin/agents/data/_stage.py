@@ -107,14 +107,22 @@ def download_once(
     dict
         ``{"bytes": the bytes written}`` once the server has sent the rest of
         the file, ``{"missing": status}`` if it does not have it, or
-        ``{"error": why, "retry": bool, "bytes": the bytes written}``.
+        ``{"error": why, "retry": bool, "bytes": the bytes written}``, each
+        with ``"resumed"``, whether a part was resumed with a range request.
     """
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if size is not None and have > size:
         os.remove(part)
         have = 0
     if size is not None and have == size:
-        return {"bytes": 0}
+        return {"bytes": 0, "resumed": False}
+    answer = _get(url, part, have, timeout, user_agent)
+    answer["resumed"] = bool(have)
+    return answer
+
+
+def _get(url: str, part: str, have: int, timeout: float, user_agent: str) -> Dict:
+    """Ask for a file, from byte ``have`` on, and write it to ``part``."""
     headers = {"User-Agent": user_agent}
     if have:
         headers["Range"] = f"bytes={have}-"
@@ -192,9 +200,12 @@ def download(
     resumed = False
     restarted = False
     failures = 0
+    # The most of the file a part has held, which an attempt must pass to
+    # count as progress: a server that ignores the range starts it again
+    furthest = 0
     for _ in range(MAX_ATTEMPTS):
-        resumed = resumed or os.path.exists(part)
         answer = download_once(url, part, size, timeout, user_agent)
+        resumed = resumed or answer.get("resumed", False)
         written += answer.get("bytes", 0)
         if "missing" in answer:
             return {
@@ -208,12 +219,14 @@ def download(
             os.remove(part)
             if restarted or not resumed:
                 return {"error": f"the download is wrong: {wrong}", "bytes": written}
-            restarted, resumed, failures = True, False, 0
+            restarted, resumed, failures, furthest = True, False, 0, 0
             continue
         if not answer["retry"]:
             return {"error": answer["error"], "bytes": written}
-        # Only attempts that got nothing more count toward the limit
-        failures = 0 if answer["bytes"] else failures + 1
+        # Only attempts that got no further count toward the limit
+        held = os.path.getsize(part) if os.path.exists(part) else 0
+        failures = 0 if held > furthest else failures + 1
+        furthest = max(furthest, held)
         if failures >= attempts:
             return {"error": answer["error"], "bytes": written}
         time.sleep(wait * 2 ** max(failures - 1, 0))

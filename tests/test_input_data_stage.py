@@ -313,6 +313,29 @@ def test_a_slow_link_that_makes_progress_keeps_going(tmp_path, server):
     assert len(server.gets("/a/f000")) == 8
 
 
+def test_a_server_that_starts_again_each_time_is_not_progress(tmp_path, server):
+    # It ignores the range and is cut off at the same place each time
+    server.files["/a/f000"] = grib(8000)
+    server.cut["/a/f000"] = [1000, 10]
+    server.ignore_range.add("/a/f000")
+    staged = stage_one(plan_file(tmp_path, server))
+    assert staged["errors"]["a"].startswith("the transfer was cut off after")
+    # The first attempt gets 1000 bytes, and the next three get no further
+    assert len(server.gets("/a/f000")) == 4
+
+
+def test_a_part_dropped_as_too_long_is_not_a_resumed_download(tmp_path, server):
+    server.files["/a/f000"] = grib(1000)
+    server.wrong["/a/f000"] = grib(1000, b"y")
+    file = plan_file(tmp_path, server)
+    os.makedirs(os.path.dirname(file["path"]))
+    open(file["path"] + ".part", "wb").write(b"z" * 1500)
+    staged = stage_one(file)
+    # Downloaded from the start, and wrong, so not downloaded again
+    assert "the download is wrong" in staged["errors"]["a"]
+    assert len(server.gets("/a/f000")) == 1
+
+
 def test_a_download_cut_off_too_often_stops(tmp_path, server, monkeypatch):
     monkeypatch.setattr(_stage, "MAX_ATTEMPTS", 4)
     server.files["/a/f000"] = grib(8000)

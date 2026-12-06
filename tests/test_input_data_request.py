@@ -221,6 +221,11 @@ def test_a_store_of_a_request_s_own_that_is_wrong_is_refused(store, message):
         plan(stores=stores)
 
 
+def test_an_at_sign_past_a_url_s_host_is_fine():
+    stores = [{"url": "https://host.example?for=me@example.org"}]
+    assert plan(stores=stores)["stores"][0]["url"] == stores[0]["url"]
+
+
 def test_a_request_with_too_many_files_is_refused():
     # 980 12-hourly runs, each with 49 files
     with pytest.raises(ValueError, match="needs 48020 files, more than the 10000"):
