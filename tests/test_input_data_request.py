@@ -57,6 +57,7 @@ def test_a_run_s_initial_and_boundary_conditions():
         "forecast_hour": 0,
         "valid_time": "2024-06-01T12:00:00Z",
         "name": "gfs.t12z.pgrb2.0p25.f000",
+        "format": "grib2",
         "path": "/stage/2024060112/ics/gfs.t12z.pgrb2.0p25.f000",
         "candidates": [
             {
@@ -133,6 +134,98 @@ def test_names_are_matched_in_any_case():
     assert result["stores"] == ["nomads", "aws"]
 
 
+def test_stores_of_a_request_s_own():
+    result = plan(
+        grid="1p00",
+        ics_or_lbcs="ics",
+        stores=[
+            {"name": "mirror", "url": "https://mirror.example/gfs/{yyyymmdd}/{hh}/"},
+            "aws",
+            {
+                "path": "~/archive/{yyyy}/{yyyymmddhh}",
+                "file_names": ["gfs.{yyyymmddhh}.f{fcst_hr:03d}.grb2"],
+            },
+        ],
+    )
+    home = os.path.expanduser("~")
+    assert result["stores"] == [
+        {
+            "name": "mirror",
+            "url": "https://mirror.example/gfs/{yyyymmdd}/{hh}",
+            "file_names": ["gfs.t{hh}z.pgrb2.1p00.f{fcst_hr:03d}"],
+        },
+        "aws",
+        {
+            "name": "store 3",
+            "path": f"{home}/archive/{{yyyy}}/{{yyyymmddhh}}",
+            "file_names": ["gfs.{yyyymmddhh}.f{fcst_hr:03d}.grb2"],
+        },
+    ]
+    (cycle,) = result["cycles"]
+    # A store of a request's own is never skipped
+    assert cycle["skipped"] == {}
+    (ics,) = cycle["files"]
+    # Staged under the catalog's name, wherever it comes from
+    assert ics["path"] == "/stage/2024060112/ics/gfs.t12z.pgrb2.1p00.f000"
+    assert ics["candidates"] == [
+        {
+            "store": "mirror",
+            "url": "https://mirror.example/gfs/20240601/12/gfs.t12z.pgrb2.1p00.f000",
+        },
+        {
+            "store": "aws",
+            "url": f"{AWS}/gfs.20240601/12/atmos/gfs.t12z.pgrb2.1p00.f000",
+        },
+        {
+            "store": "store 3",
+            "source_path": f"{home}/archive/2024/2024060112/gfs.2024060112.f000.grb2",
+        },
+    ]
+    # A store of its own may have a cycle no catalog store has
+    old = plan(
+        yyyymmddhh="2019060100",
+        ics_or_lbcs="ics",
+        stores=[{"path": "/data/{yyyymmdd}"}, "aws"],
+    )
+    assert old["cycles"][0]["skipped"] == {"aws": "aws has no files of 2019060100"}
+    assert old["cycles"][0]["files"][0]["candidates"] == [
+        {"store": "store 1", "source_path": "/data/20190601/gfs.t00z.pgrb2.0p25.f000"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("store", "message"),
+    [
+        ({"url": "https://x", "colour": "red"}, "Store 1 has unknown keys: colour"),
+        ({"name": "x"}, "needs one of url and path"),
+        ({"url": "https://x", "path": "/x"}, "needs one of url and path"),
+        ({"url": "ftp://x/{yyyymmdd}"}, "url must start with http:// or https://"),
+        ({"url": "https://x/{member}"}, "Store 1 url uses {member}"),
+        ({"url": "https://me:secret@x/gfs"}, "must not hold a user name or password"),
+        ({"path": "data/{yyyymmdd}"}, "path must be absolute"),
+        ({"path": "/x", "name": " "}, "name must be a non-empty string"),
+        ({"path": "/x", "name": 3}, "name must be a non-empty string"),
+        ({"path": "/x", "file_names": "gfs"}, "file_names must be a list of 1 file"),
+        ({"path": "/x", "file_names": ["a", "b"]}, "file_names must be a list of 1"),
+        ({"path": "/x", "file_names": ["{nope}"]}, "Store 1 file name uses {nope}"),
+        ({"path": "/x", "file_names": ["a/b"]}, "must not hold a /"),
+        (
+            {"path": "/x", "name": "AWS"},
+            r"names a store more than once: \['AWS', 'aws'\]",
+        ),
+    ],
+)
+def test_a_store_of_a_request_s_own_that_is_wrong_is_refused(store, message):
+    stores = [store, "aws"] if store.get("name") == "AWS" else [store]
+    with pytest.raises(ValueError, match=message):
+        plan(stores=stores)
+
+
+def test_an_at_sign_past_a_url_s_host_is_fine():
+    stores = [{"url": "https://host.example?for=me@example.org"}]
+    assert plan(stores=stores)["stores"][0]["url"] == stores[0]["url"]
+
+
 def test_a_request_with_too_many_files_is_refused():
     # 980 12-hourly runs, each with 49 files
     with pytest.raises(ValueError, match="needs 48020 files, more than the 10000"):
@@ -199,7 +292,7 @@ def test_a_relative_output_path_is_made_absolute(monkeypatch, tmp_path):
         ({"output_path": " "}, "needs output_path"),
         ({"stores": []}, "stores must be a non-empty list"),
         ({"stores": "aws"}, "stores must be a non-empty list"),
-        ({"stores": ["hpss"]}, "GFS has no store 'hpss'. Its stores: aws, nomads"),
+        ({"stores": ["hpss"]}, "GFS has no store 'hpss'. Its stores: aws, nomads. A"),
         ({"stores": [1]}, "GFS has no store 1"),
         ({"stores": ["aws", "AWS"]}, "more than once"),
         ({"yyyymmddhh": "20240601"}, "yyyymmddhh: '20240601' is not a time"),

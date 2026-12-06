@@ -202,3 +202,180 @@ def test_the_task_finds_the_files_as_the_http_module_does(monkeypatch, behavior)
     )
     assert result == ["found"]
     find.assert_called_once_with([[{"store": "a"}]], 5.0, "x", 2)
+
+
+# Fetching, with both tasks stood in
+
+
+def stand_in_staging(monkeypatch, behavior, statuses=None, error=None):
+    """Replace the staging task, answering each file with a status in turn."""
+    calls = []
+
+    def stage(cycles, header, overwrite, timeout, user_agent, connections, **kwargs):
+        calls.append(
+            (cycles, header, overwrite, timeout, user_agent, connections, kwargs)
+        )
+        if error is not None:
+            return done_future(error=error)
+        wanted = list(statuses or [])
+        runs = []
+        for cycle in cycles:
+            files = []
+            for file in cycle["files"]:
+                status = wanted.pop(0) if wanted else "downloaded"
+                if status == "failed":
+                    files.append(
+                        {
+                            "status": "failed",
+                            "errors": {"aws": "HTTP 401 No"},
+                            "bytes": 7,
+                        }
+                    )
+                else:
+                    files.append(
+                        {
+                            "status": status,
+                            "store": "aws",
+                            "url": f"https://aws/{file['name']}",
+                            "size": 100,
+                            "md5": "m",
+                            "bytes": 0 if status == "reused" else 100,
+                        }
+                    )
+            directory = cycle["files"][0]["path"].rsplit("/", 2)[0]
+            runs.append({"manifest": f"{directory}/manifest.json", "files": files})
+        return done_future(runs)
+
+    monkeypatch.setattr(behavior, "_stage_files", Mock(side_effect=stage))
+    return calls
+
+
+async def test_a_request_s_files_are_staged_on_service(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    calls = stand_in_staging(monkeypatch, behavior, ["downloaded", "reused"])
+    result = await behavior.fetch_input_data(REQUEST)
+    ((cycles, header, overwrite, timeout, user_agent, connections, kwargs),) = calls
+    assert kwargs == {"executor": ["service"]} and overwrite is False
+    assert (timeout, user_agent, connections) == (60.0, behavior.user_agent, 4)
+    # The manifests record the request as checked, not its counts
+    assert header["grid"] == "1p00" and "cycles" not in header and "files" not in header
+    # The stores' answers went along to the staging
+    assert cycles[0]["files"][0]["size"] == 100
+    (cycle,) = result["cycles"]
+    assert cycle["manifest"] == "/stage/2024060112/manifest.json"
+    first = cycle["files"][0]
+    assert {key: first[key] for key in ("status", "store", "url", "size", "md5")} == {
+        "status": "downloaded",
+        "store": "aws",
+        "url": "https://aws/gfs.t12z.pgrb2.1p00.f000",
+        "size": 100,
+        "md5": "m",
+    }
+    assert "etag" not in first and "bytes" not in first
+    assert [file["status"] for file in cycle["files"]] == [
+        "downloaded",
+        "reused",
+        "downloaded",
+    ]
+    assert (result["downloaded"], result["copied"], result["reused"]) == (2, 0, 1)
+    assert result["bytes_staged"] == 200
+    assert result["complete"] is True and result["unavailable"] == []
+
+
+async def test_staging_again_from_scratch(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    calls = stand_in_staging(monkeypatch, behavior)
+    await behavior.fetch_input_data(REQUEST, overwrite=True)
+    assert calls[0][2] is True
+
+
+async def test_files_that_cannot_be_staged_fail_the_request(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    stand_in_staging(monkeypatch, behavior, ["downloaded", "failed", "failed"])
+    with pytest.raises(RuntimeError) as info:
+        await behavior.fetch_input_data(REQUEST)
+    message = str(info.value)
+    assert message.startswith("2 of 3 files could not be staged (")
+    assert "gfs.t12z.pgrb2.1p00.f006: aws: HTTP 401 No" in message
+    assert "The others are staged" in message
+    assert "/stage/2024060112/manifest.json" in message
+    assert "Ask again to stage only what is missing" in message
+
+
+async def test_the_manifests_of_the_runs_that_failed_are_named(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    # Five runs of one file each, the last four failing
+    stand_in_staging(monkeypatch, behavior, ["downloaded"] + ["failed"] * 4)
+    request = {key: value for key, value in REQUEST.items() if key != "yyyymmddhh"}
+    request.update(
+        ics_or_lbcs="ics",
+        first_cycle="2024060100",
+        last_cycle="2024060200",
+        cycle_frequency_hours=6,
+    )
+    with pytest.raises(RuntimeError) as info:
+        await behavior.fetch_input_data(request)
+    message = str(info.value)
+    assert "/stage/2024060100/manifest.json" not in message
+    assert (
+        "/stage/2024060106/manifest.json, /stage/2024060112/manifest.json, "
+        "/stage/2024060118/manifest.json, ..." in message
+    )
+
+
+async def test_many_files_that_cannot_be_staged_are_counted(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    stand_in_staging(monkeypatch, behavior, ["failed"] * 5)
+    request = {**REQUEST, "forecast_length": 24}
+    with pytest.raises(RuntimeError, match=r"5 of 5 files .*, and 2 more\)"):
+        await behavior.fetch_input_data(request)
+
+
+async def test_an_incomplete_request_may_be_allowed(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    stand_in_staging(monkeypatch, behavior, ["downloaded", "failed", "downloaded"])
+    result = await behavior.fetch_input_data(REQUEST, allow_incomplete=True)
+    assert result["complete"] is False
+    assert result["unavailable"] == [
+        {
+            "path": "/stage/2024060112/lbcs/gfs.t12z.pgrb2.1p00.f006",
+            "errors": {"aws": "HTTP 401 No"},
+        }
+    ]
+    failed = result["cycles"][0]["files"][1]
+    assert failed["status"] == "failed" and "store" not in failed
+    assert result["bytes_staged"] == 207
+
+
+async def test_staging_that_cannot_run_fails_the_request(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    stand_in_staging(monkeypatch, behavior, error=OSError("worker lost"))
+    with pytest.raises(RuntimeError, match="Staging the files failed: worker lost"):
+        await behavior.fetch_input_data(REQUEST)
+
+
+async def test_fetching_needs_service_and_checks_its_arguments(monkeypatch, behavior):
+    finding = stand_in_stores(monkeypatch, behavior)
+    calls = stand_in_staging(monkeypatch, behavior)
+    for name in ("overwrite", "allow_incomplete"):
+        with pytest.raises(ValueError, match=f"{name} must be True or False"):
+            await behavior.fetch_input_data(REQUEST, **{name: "yes"})
+    with pytest.raises(ValueError, match="needs output_path"):
+        await behavior.fetch_input_data({**REQUEST, "output_path": None})
+    monkeypatch.setattr(
+        _InputDataBehavior, "_configured_resources", staticmethod(lambda: set())
+    )
+    with pytest.raises(RuntimeError, match="Fetching input data needs the resource"):
+        await behavior.fetch_input_data(REQUEST)
+    finding.assert_not_called()
+    assert calls == []
+
+
+def test_the_task_stages_as_the_stage_module_does(monkeypatch, behavior):
+    stage = Mock(return_value=["staged"])
+    monkeypatch.setattr(module._stage, "stage", stage)
+    result = _InputDataBehavior._stage_files.func(
+        behavior, [{"cycle": "c"}], {"h": 1}, True, 5.0, "x", 2
+    )
+    assert result == ["staged"]
+    stage.assert_called_once_with([{"cycle": "c"}], {"h": 1}, True, 5.0, "x", 2)

@@ -4,15 +4,19 @@
 A request names a source, the run's cycles, whether it needs initial or
 boundary conditions or both, and where they are staged. ``plan()`` checks it
 against the catalog and lists every file, with where it is staged and the URL
-of each store that may have it, without reaching any store. It imports only the
-standard library and chiltepin's own modules, so the agent process can run it.
+or path of each store that may have it, without reaching any store. A request's
+stores are the catalog's, by name, or its own, with a URL or a path template.
+It imports only the standard library and chiltepin's own modules, so the agent
+process can run it.
 """
 
 import datetime as dt
 import os
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
 from chiltepin.agents.data._catalog import (
+    check_template,
     fill,
     format_cycle,
     kept,
@@ -42,6 +46,8 @@ _RANGE_KEYS = ("first_cycle", "last_cycle", "cycle_frequency_hours")
 MAX_CYCLES = 1000
 # And more files than this, more than any run needs
 MAX_FILES = 10000
+# The keys of a store a request gives itself
+STORE_KEYS = frozenset(("name", "url", "path", "file_names"))
 
 
 def plan(
@@ -59,9 +65,11 @@ def plan(
         list with, for each cycle of the run, its ``cycle``, the
         ``source_cycle`` its files come from, ``files`` and ``skipped``, the
         stores not tried and why. Each file has its ``role`` (``"ics"`` or
-        ``"lbcs"``), ``forecast_hour``, ``valid_time``, ``name``, the ``path``
-        it is staged at, and ``candidates``, the ``store`` and ``url`` of each
-        store that may have it, in the order they are tried.
+        ``"lbcs"``), ``forecast_hour``, ``valid_time``, ``name``, ``format``,
+        such as ``"grib2"``, the ``path`` it is staged at, and
+        ``candidates``, the ``store`` and the ``url``, or for a store on disk
+        the ``source_path``, of each store that may have it, in the order they
+        are tried.
 
     Raises
     ------
@@ -110,7 +118,7 @@ def plan(
     for role in roles:
         _check_hours(name, grid_name, grid, role, hours[role])
     output = _output_path(request.get("output_path"))
-    stores = _stores(name, source, request.get("stores"))
+    stores = _stores(name, source, grid, request.get("stores"))
 
     runs = _cycles(request)
     count = len(runs) * sum(len(hours[role]) for role in roles) * len(grid["files"])
@@ -223,24 +231,97 @@ def _output_path(value: Any) -> str:
     return os.path.abspath(os.path.expanduser(value))
 
 
-def _stores(name: str, source: Dict[str, Any], value: Any) -> List[str]:
-    """Return the stores to try, in order: those a request names, or the catalog's."""
+def _stores(
+    name: str, source: Dict[str, Any], grid: Dict[str, Any], value: Any
+) -> List[Any]:
+    """Return the stores to try, in order: those a request gives, or the catalog's.
+
+    Each is the name of one of the catalog's stores, or a store the request
+    gives itself, as a dict with a ``url`` or a ``path`` template, its
+    ``name`` and its ``file_names``.
+    """
     if value is None:
         return list(source["stores"])
     if not isinstance(value, list) or not value:
         raise ValueError(
-            f"stores must be a non-empty list of store names, got {value!r}"
+            "stores must be a non-empty list of the catalog's store names, or "
+            f"stores with a url or path, got {value!r}"
         )
     known = ", ".join(source["stores"])
-    stores = []
-    for wanted in value:
+    stores: List[Any] = []
+    for number, wanted in enumerate(value, 1):
+        if isinstance(wanted, dict):
+            stores.append(_own_store(wanted, number, grid))
+            continue
         store = _named(wanted, source["stores"])
         if store is None:
-            raise ValueError(f"{name} has no store {wanted!r}. Its stores: {known}")
+            raise ValueError(
+                f"{name} has no store {wanted!r}. Its stores: {known}. A store "
+                "of your own is a dict with a url or a path."
+            )
         stores.append(store)
-    if len(set(stores)) != len(stores):
-        raise ValueError(f"stores names a store more than once: {value!r}")
+    names = [store if isinstance(store, str) else store["name"] for store in stores]
+    if len({name.lower() for name in names}) != len(names):
+        raise ValueError(f"stores names a store more than once: {names}")
     return stores
+
+
+def _own_store(store: Dict[str, Any], number: int, grid: Dict[str, Any]) -> Dict:
+    """Return a store a request gives itself, checked, with its defaults.
+
+    It has a ``url``, starting with ``http://`` or ``https://``, or an
+    absolute ``path``, of the directory of a cycle's files, as a template. Its
+    ``file_names`` are templates of the names of a forecast hour's files, one
+    for each the catalog has, by default the catalog's. It is named
+    ``store <number>`` unless it gives a ``name``.
+    """
+    where = f"Store {number}"
+    unknown = sorted(str(key) for key in store if key not in STORE_KEYS)
+    if unknown:
+        raise ValueError(
+            f"{where} has unknown keys: {', '.join(unknown)}. A store has "
+            f"{', '.join(sorted(STORE_KEYS))}"
+        )
+    kinds = [kind for kind in ("url", "path") if kind in store]
+    if len(kinds) != 1:
+        raise ValueError(
+            f"{where} needs one of url and path, the directory of its files"
+        )
+    kind = kinds[0]
+    template = store[kind]
+    check_template(template, f"{where} {kind}")
+    if kind == "url":
+        if not template.startswith(("http://", "https://")):
+            raise ValueError(f"{where} url must start with http:// or https://")
+        parts = urllib.parse.urlsplit(template)
+        if parts.username is not None or parts.password is not None:
+            raise ValueError(
+                f"{where} url must not hold a user name or password, which would "
+                "be recorded in the result and the manifests"
+            )
+        place = template.rstrip("/")
+    else:
+        place = os.path.expanduser(template)
+        if not os.path.isabs(place):
+            raise ValueError(
+                f"{where} path must be absolute, since it is read on the "
+                f"service resource, got {template!r}"
+            )
+        place = os.path.normpath(place)
+    label = store.get("name", f"store {number}")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError(f"{where} name must be a non-empty string, got {label!r}")
+    names = store.get("file_names", grid["files"])
+    if not isinstance(names, list) or len(names) != len(grid["files"]):
+        raise ValueError(
+            f"{where} file_names must be a list of {len(grid['files'])} file "
+            f"name templates, one for each file of a forecast hour, got {names!r}"
+        )
+    for template in names:
+        check_template(template, f"{where} file name")
+        if "/" in template:
+            raise ValueError(f"{where} file name {template!r} must not hold a /")
+    return {"name": label.strip(), kind: place, "file_names": list(names)}
 
 
 def _named(value: Any, names: Dict[str, Any]) -> Optional[str]:
@@ -310,14 +391,26 @@ def _cycle_files(
     hours: Dict[str, List[int]],
     grid: Dict[str, Any],
     source: Dict[str, Any],
-    stores: List[str],
+    stores: List[Any],
     output: str,
     now: dt.datetime,
 ) -> Dict[str, Any]:
     """Return the files of one cycle, and the stores that cannot have them."""
-    places: Dict[str, str] = {}
+    # For each store that may have the cycle, its kind, the template of the
+    # directory of its files, and those of its file names
+    places: Dict[str, tuple] = {}
     skipped: Dict[str, str] = {}
     for store in stores:
+        if isinstance(store, dict):
+            if "url" in store:
+                places[store["name"]] = ("url", store["url"], store["file_names"])
+            else:
+                places[store["name"]] = (
+                    "source_path",
+                    store["path"],
+                    store["file_names"],
+                )
+            continue
         spec = source["stores"][store]
         place = location(spec, source_cycle)
         if place is None:
@@ -325,12 +418,12 @@ def _cycle_files(
         elif not kept(spec, source_cycle, now):
             skipped[store] = f"{store} keeps only the last {spec['keeps_days']} days"
         else:
-            places[store] = place
+            places[store] = ("url", place, grid["files"])
     files = []
     for role in roles:
         directory = os.path.join(output, format_cycle(cycle), role)
         for hour in hours[role]:
-            for template in grid["files"]:
+            for index, template in enumerate(grid["files"]):
                 name = fill(template, source_cycle, hour)
                 files.append(
                     {
@@ -340,13 +433,17 @@ def _cycle_files(
                             source_cycle + dt.timedelta(hours=hour)
                         ).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "name": name,
+                        "format": source["format"],
                         "path": os.path.join(directory, name),
                         "candidates": [
                             {
                                 "store": store,
-                                "url": f"{fill(url, source_cycle, hour)}/{name}",
+                                kind: (
+                                    f"{fill(place, source_cycle, hour)}/"
+                                    f"{fill(names[index], source_cycle, hour)}"
+                                ),
                             }
-                            for store, url in places.items()
+                            for store, (kind, place, names) in places.items()
                         ],
                     }
                 )

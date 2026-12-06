@@ -131,3 +131,42 @@ def launch_mesh_agent(config_file, mesh_test_directory):
                 )
 
     return launch
+
+
+@pytest.fixture(scope="module")
+def launch_input_data_agent(config_file, mesh_test_directory):
+    """Return a function that launches an InputDataAgent with the platform's service.
+
+    Each launch has its own run directories, named after its ``tag``, in
+    ``mesh_test_directory``. Extra keyword arguments are passed to the agent.
+    """
+    import chiltepin.configure
+    from chiltepin import AgentRuntime, Workflow
+    from chiltepin.agents.data import InputDataAgent
+
+    directory = mesh_test_directory
+
+    @asynccontextmanager
+    async def launch(tag, **agent_kwargs):
+        platform = chiltepin.configure.parse_file(config_file)
+        src = Path(__file__).parent.parent.resolve() / "src"
+        service = dict(platform["service"])
+        service["environment"] = list(service.get("environment", [])) + [
+            f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
+        ]
+        workflow = Workflow(
+            {"agent-executor": {"provider": "localhost"}},
+            run_dir=str(directory / f"runinfo-{tag}"),
+        )
+        with workflow:
+            runtime = AgentRuntime(workflow)
+            async with await runtime.manager() as manager:
+                yield await manager.launch(
+                    InputDataAgent,
+                    executor="agent-executor",
+                    kwargs=agent_kwargs,
+                    agent_workflow_config={"service": service},
+                    agent_workflow_run_dir=str(directory / f"agent-runinfo-{tag}"),
+                )
+
+    return launch

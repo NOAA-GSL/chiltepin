@@ -4,6 +4,7 @@
 import asyncio
 import datetime as dt
 import logging
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import parsl
@@ -11,7 +12,7 @@ from parsl.errors import NoDataFlowKernelError
 
 import chiltepin
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents.data import _catalog, _http, _request
+from chiltepin.agents.data import _catalog, _http, _request, _stage
 from chiltepin.tasks import python_task
 
 logger = logging.getLogger(__name__)
@@ -20,11 +21,12 @@ PROJECT_URL = "https://github.com/NOAA-GSL/chiltepin"
 
 
 class _InputDataBehavior:
-    """Input data behavior: requests for a run's data, and where its files are.
+    """Input data behavior: requests for a run's data, and staging its files.
 
     ``resolve_input_data()`` checks a request against the catalog of sources,
     lists the files of every cycle, with where each is staged, and finds which
-    store has each one, on the ``service`` resource.
+    store has each one, on the ``service`` resource. ``fetch_input_data()``
+    also stages them there.
     """
 
     def __init__(self, connections: int = 4, timeout_seconds: float = 60.0):
@@ -115,70 +117,30 @@ class _InputDataBehavior:
         """Find which store has each file, on ``service``, as ``_http.find()`` does."""
         return _http.find(candidates, timeout, user_agent, connections)
 
-    @agent_action
-    async def resolve_input_data(
-        self, request: Dict[str, Any], check: bool = True
-    ) -> Dict[str, Any]:
-        """Return the files a request for a run's input data needs, without fetching them.
+    @python_task
+    def _stage_files(
+        self,
+        cycles: List[Dict[str, Any]],
+        header: Dict[str, Any],
+        overwrite: bool,
+        timeout: float,
+        user_agent: str,
+        connections: int,
+    ) -> List[Dict[str, Any]]:
+        """Stage every run's files, on ``service``, as ``_stage.stage()`` does."""
+        return _stage.stage(cycles, header, overwrite, timeout, user_agent, connections)
 
-        Parameters
-        ----------
-        request : dict
-            What data to find:
+    async def _ask_stores(self, result: Dict[str, Any]) -> None:
+        """Ask the stores which has each file of a plan, on ``service``.
 
-            * ``source``: the model the data comes from, by default ``"GFS"``
-            * ``grid``: the source's grid, such as ``"1p00"``, by default the
-              source's finest
-            * ``yyyymmddhh``: the run's initialization time, such as
-              ``"2024060112"``, or for several runs, ``first_cycle``,
-              ``last_cycle`` and ``cycle_frequency_hours``
-            * ``ics_or_lbcs``: ``"ics"``, ``"lbcs"`` or ``"both"``, required
-            * ``forecast_length``: the run's length in hours, needed for
-              boundary conditions
-            * ``lbc_interval_hours``: hours between boundary conditions, needed
-              for them. The first is one interval after the start.
-            * ``time_offset_hours``: how many hours before the run's
-              initialization the source's cycle is, by default 0
-            * ``output_path``: the directory the data is staged under, in
-              ``<yyyymmddhh>/ics`` and ``<yyyymmddhh>/lbcs``
-            * ``stores``: the stores to try, in order, by default all the
-              source's, in the catalog's order
-        check : bool, optional
-            Whether to ask the stores which of them has each file, on the
-            ``service`` resource, by default True. Without it, only the
-            candidate URLs are listed.
-
-        Returns
-        -------
-        dict
-            The request as checked, with its defaults, and ``cycles``, for each
-            run its ``cycle``, the ``source_cycle`` its files come from, the
-            stores ``skipped`` and why, and its ``files``. Each file has its
-            ``role``, ``forecast_hour``, ``valid_time``, ``name``, the ``path``
-            it is staged at, and its ``candidates``, the ``store`` and ``url``
-            of each store that may have it. With ``check``, each file also has
-            the ``store``, ``url``, ``size`` and ``etag`` of the first store
-            that has it, or ``missing``, the stores without it, and
-            ``errors``, the stores that could not say, and the result has
-            ``files``, the number of files, ``bytes``, their total size,
-            ``unavailable``, the files no store was found to have, and
-            ``complete``, whether every file was found.
+        Each file gets the answer of ``_http.find()``, and ``result`` gets
+        ``files``, ``bytes``, ``unavailable`` and ``complete``.
 
         Raises
         ------
-        ValueError
-            If the request is invalid, or does not fit its source, such as a
-            forecast hour its grid does not have or a cycle that has not run.
         RuntimeError
-            If ``check`` is set and the ``service`` resource is not defined,
-            or the stores cannot be asked.
+            If the task cannot run.
         """
-        if not isinstance(check, bool):
-            raise ValueError(f"check must be True or False, got {check!r}")
-        result = _request.plan(request, self.catalog, self._now())
-        if not check:
-            return result
-        self._require_resources("Checking the stores", "service")
         files = [file for cycle in result["cycles"] for file in cycle["files"]]
         future = self._find_files(
             [file["candidates"] for file in files],
@@ -208,6 +170,208 @@ class _InputDataBehavior:
             unavailable=unavailable,
             complete=not unavailable,
         )
+
+    @agent_action
+    async def resolve_input_data(
+        self, request: Dict[str, Any], check: bool = True
+    ) -> Dict[str, Any]:
+        """Return the files a request for a run's input data needs, without fetching them.
+
+        Parameters
+        ----------
+        request : dict
+            What data to find:
+
+            * ``source``: the model the data comes from, by default ``"GFS"``
+            * ``grid``: the source's grid, such as ``"1p00"``, by default the
+              source's finest
+            * ``yyyymmddhh``: the run's initialization time, such as
+              ``"2024060112"``, or for several runs, ``first_cycle``,
+              ``last_cycle`` and ``cycle_frequency_hours``
+            * ``ics_or_lbcs``: ``"ics"``, ``"lbcs"`` or ``"both"``, required
+            * ``forecast_length``: the run's length in hours, needed for
+              boundary conditions
+            * ``lbc_interval_hours``: hours between boundary conditions, needed
+              for them. The first is one interval after the start.
+            * ``time_offset_hours``: how many hours before the run's
+              initialization the source's cycle is, by default 0
+            * ``output_path``: the directory the data is staged under, in
+              ``<yyyymmddhh>/ics`` and ``<yyyymmddhh>/lbcs``
+            * ``stores``: the stores to try, in order, by default all the
+              source's, in the catalog's order. Each is the name of one of
+              the catalog's, or a store of your own: a dict with a ``url``,
+              starting with ``http://`` or ``https://``, or an absolute
+              ``path``, of the directory of a cycle's files, as a template,
+              and optionally its ``name`` and ``file_names``, templates of
+              the names of a forecast hour's files, by default the
+              catalog's.
+        check : bool, optional
+            Whether to ask the stores which of them has each file, on the
+            ``service`` resource, by default True. Without it, only the
+            candidate URLs are listed.
+
+        Returns
+        -------
+        dict
+            The request as checked, with its defaults, and ``cycles``, for each
+            run its ``cycle``, the ``source_cycle`` its files come from, the
+            stores ``skipped`` and why, and its ``files``. Each file has its
+            ``role``, ``forecast_hour``, ``valid_time``, ``name``, ``format``,
+            the ``path`` it is staged at, and its ``candidates``, the
+            ``store`` and the ``url``, or ``source_path`` on disk, of each
+            store that may have it. With ``check``, each file also has the
+            ``store``, ``url`` or ``source_path``, ``size`` and ``etag`` of
+            the first store that has it, or ``missing``, the stores without
+            it, and
+            ``errors``, the stores that could not say, and the result has
+            ``files``, the number of files, ``bytes``, their total size,
+            ``unavailable``, the files no store was found to have, and
+            ``complete``, whether every file was found.
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, or does not fit its source, such as a
+            forecast hour its grid does not have or a cycle that has not run.
+        RuntimeError
+            If ``check`` is set and the ``service`` resource is not defined,
+            or the stores cannot be asked.
+        """
+        if not isinstance(check, bool):
+            raise ValueError(f"check must be True or False, got {check!r}")
+        result = _request.plan(request, self.catalog, self._now())
+        if not check:
+            return result
+        self._require_resources("Checking the stores", "service")
+        await self._ask_stores(result)
+        return result
+
+    @agent_action
+    async def fetch_input_data(
+        self,
+        request: Dict[str, Any],
+        overwrite: bool = False,
+        allow_incomplete: bool = False,
+    ) -> Dict[str, Any]:
+        """Stage the files a request for a run's input data needs.
+
+        The request is resolved as ``resolve_input_data()`` resolves it, and
+        each file is downloaded, or copied from a store on disk, on the
+        ``service`` resource, into its path. A file is written beside its path
+        and renamed into it once it is complete and checked: its size is the
+        store's, its MD5 is the one an AWS ETag gives, and a GRIB2 file starts
+        with ``GRIB`` and ends with ``7777``. A download that is cut off is
+        resumed. A file that fails at one store is taken from the next that
+        has it. Each run's directory gets a ``manifest.json``, written last,
+        that lists its files.
+
+        Parameters
+        ----------
+        request : dict
+            What data to stage, as for ``resolve_input_data()``
+        overwrite : bool, optional
+            Whether to stage files again that are already staged, by default
+            False. Without it, a staged file of its store's size, or of the
+            size its run's manifest records if no store has it now, that
+            passes its format's check is kept.
+        allow_incomplete : bool, optional
+            Whether to return when some files cannot be staged, by default
+            False, which raises after staging the others.
+
+        Returns
+        -------
+        dict
+            As ``resolve_input_data()`` returns, with, for each file, its
+            ``status``, ``"downloaded"``, ``"copied"``, ``"reused"`` or
+            ``"failed"``, its ``store``, ``url`` or ``source_path``, ``size``
+            and ``md5``, the MD5 checked, or None, or, if it failed, its
+            ``errors``, by store. Each run has its ``manifest``, the path of
+            its ``manifest.json``. The result has ``downloaded``, ``copied``
+            and ``reused``, how many files were, ``bytes_staged``, the bytes
+            downloaded or copied now, ``unavailable``, the ``path`` and
+            ``errors`` of each file that failed, and ``complete``.
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, as for ``resolve_input_data()``, or
+            ``overwrite`` or ``allow_incomplete`` is not True or False.
+        RuntimeError
+            If the ``service`` resource is not defined, a task cannot run, or
+            without ``allow_incomplete``, a file cannot be staged. The files
+            that could be are staged then, and listed in the manifests.
+        """
+        for name, value in (
+            ("overwrite", overwrite),
+            ("allow_incomplete", allow_incomplete),
+        ):
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be True or False, got {value!r}")
+        result = _request.plan(request, self.catalog, self._now())
+        self._require_resources("Fetching input data", "service")
+        await self._ask_stores(result)
+        header = {
+            key: value
+            for key, value in result.items()
+            if key not in ("cycles", "files", "bytes", "unavailable", "complete")
+        }
+        future = self._stage_files(
+            result["cycles"],
+            header,
+            overwrite,
+            self.timeout_seconds,
+            self.user_agent,
+            self.connections,
+            executor=["service"],
+        )
+        try:
+            staged = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Staging the files failed: {e}") from e
+
+        counts = {"downloaded": 0, "copied": 0, "reused": 0, "failed": 0}
+        unavailable = []
+        total = 0
+        for cycle, run in zip(result["cycles"], staged):
+            cycle["manifest"] = run["manifest"]
+            for file, answer in zip(cycle["files"], run["files"]):
+                # What the stores were found to have is replaced by what was
+                # staged, from where
+                for key in ("store", "url", "source_path", "etag", "missing", "errors"):
+                    file.pop(key, None)
+                total += answer.pop("bytes")
+                file.update(answer)
+                counts[answer["status"]] += 1
+                if answer["status"] == "failed":
+                    unavailable.append(
+                        {"path": file["path"], "errors": answer["errors"]}
+                    )
+        result.update(
+            downloaded=counts["downloaded"],
+            copied=counts["copied"],
+            reused=counts["reused"],
+            bytes_staged=total,
+            unavailable=unavailable,
+            complete=not unavailable,
+        )
+        if unavailable and not allow_incomplete:
+            shown = "; ".join(
+                f"{Path(file['path']).name}: "
+                + ", ".join(f"{store}: {why}" for store, why in file["errors"].items())
+                for file in unavailable[:3]
+            )
+            more = f", and {len(unavailable) - 3} more" if len(unavailable) > 3 else ""
+            failing = [
+                cycle["manifest"]
+                for cycle in result["cycles"]
+                if any(file["status"] == "failed" for file in cycle["files"])
+            ]
+            manifests = ", ".join(failing[:3]) + (", ..." if len(failing) > 3 else "")
+            raise RuntimeError(
+                f"{len(unavailable)} of {result['files']} files could not be staged "
+                f"({shown}{more}). The others are staged, and the manifests list "
+                f"them all: {manifests}. Ask again to stage only what is missing."
+            )
         return result
 
 
@@ -217,7 +381,8 @@ class InputDataAgent(_InputDataBehavior):
 
     It knows the sources in its catalog, starting with GFS, and the stores
     that have their files, such as NOAA's data on Amazon Web Services and
-    NCEP's NOMADS server.
+    NCEP's NOMADS server, and takes stores of its callers' own, by URL or
+    path.
 
     Parameters
     ----------
