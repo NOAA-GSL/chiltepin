@@ -97,6 +97,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Asks the stores which has each file with HEAD requests on the `service` resource, and
     takes each file from the first store that has it, telling a store that cannot answer from
     one without the file, and no longer asking a store that fails for 3 files in a row
+  - `fetch_input_data` stages the files on the `service` resource: each is downloaded or
+    copied to a `.part` file, resumed if it is cut off, checked against its store's size and
+    MD5 and as GRIB2, and renamed into place. Files already staged are kept, a file that fails
+    at one store is taken from the next, and each run gets a `manifest.json` of its files. A
+    request that cannot stage every file stages the others and raises, unless it allows that
+  - A request's `stores` can include its own, with a `url` or a `path` template, whose files
+    are copied
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

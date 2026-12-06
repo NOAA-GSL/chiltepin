@@ -238,6 +238,44 @@ def test_a_store_that_answers_again_is_asked_again(server):
     assert len(server["requests"]) == 5
 
 
+def test_a_file_on_disk_is_found_by_looking(tmp_path, server):
+    there = tmp_path / "f000"
+    there.write_bytes(b"x" * 12)
+    assert _http.on_disk(str(there)) == {"size": 12, "etag": None}
+    assert _http.on_disk(str(tmp_path / "none")) == {"missing": "not found"}
+    assert _http.on_disk(str(tmp_path)) == {"missing": "not a regular file"}
+    # A file in a directory that cannot be read is an error, not missing
+    (tmp_path / "file").write_text("x")
+    answer = _http.on_disk(str(tmp_path / "file" / "f000"))
+    assert answer == {"error": "NotADirectoryError: Not a directory", "retry": False}
+    server["answers"]["https://web/f0"] = [{}]
+    found = _http.find(
+        [
+            [{"store": "disk", "source_path": str(there)}],
+            [
+                {"store": "disk", "source_path": str(tmp_path / "file" / "f0")},
+                {"store": "web", "url": "https://web/f0"},
+            ],
+        ],
+        5,
+        "x",
+        2,
+    )
+    assert found[0] == {
+        "store": "disk",
+        "source_path": str(there),
+        "size": 12,
+        "etag": None,
+    }
+    # The disk store could not say, so the next store is asked
+    assert found[1] == {
+        "store": "web",
+        "url": "https://web/f0",
+        "size": None,
+        "etag": None,
+    }
+
+
 def test_no_files_need_no_requests(server):
     assert _http.find([], 5, "x", 4) == []
     assert server["requests"] == []

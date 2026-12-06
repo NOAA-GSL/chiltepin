@@ -6,6 +6,8 @@
 # request against.
 #
 # Each source has:
+#   format:        the format of its files, which a download is checked as:
+#                  grib2, or none, which is not checked
 #   cycles:        the hours of the day, in UTC, that the source runs at
 #   default_grid:  the grid used when a request names none
 #   grids:         for each grid, the forecast hours it has, as [first, last,
@@ -24,6 +26,7 @@
 
 GFS:
   description: NCEP Global Forecast System
+  format: grib2
   cycles: [0, 6, 12, 18]
   default_grid: 0p25
   grids:

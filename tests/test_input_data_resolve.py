@@ -7,8 +7,6 @@ NCEP's NOMADS server. Only HEAD requests are sent, so nothing is downloaded.
 """
 
 import datetime as dt
-from contextlib import asynccontextmanager
-from pathlib import Path
 
 import pytest
 
@@ -16,41 +14,6 @@ import pytest
 ONE_STEP = (
     int((dt.datetime(2024, 6, 1, 12) - dt.datetime(2021, 3, 1)).total_seconds()) // 3600
 )
-
-
-@pytest.fixture(scope="module")
-def launch_input_data_agent(config_file, mesh_test_directory):
-    """Return a function that launches an InputDataAgent with the platform's service."""
-    import chiltepin.configure
-    from chiltepin import AgentRuntime, Workflow
-    from chiltepin.agents.data import InputDataAgent
-
-    directory = mesh_test_directory
-
-    @asynccontextmanager
-    async def launch(tag, **agent_kwargs):
-        platform = chiltepin.configure.parse_file(config_file)
-        src = Path(__file__).parent.parent.resolve() / "src"
-        service = dict(platform["service"])
-        service["environment"] = list(service.get("environment", [])) + [
-            f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
-        ]
-        workflow = Workflow(
-            {"agent-executor": {"provider": "localhost"}},
-            run_dir=str(directory / f"runinfo-{tag}"),
-        )
-        with workflow:
-            runtime = AgentRuntime(workflow)
-            async with await runtime.manager() as manager:
-                yield await manager.launch(
-                    InputDataAgent,
-                    executor="agent-executor",
-                    kwargs=agent_kwargs,
-                    agent_workflow_config={"service": service},
-                    agent_workflow_run_dir=str(directory / f"agent-runinfo-{tag}"),
-                )
-
-    return launch
 
 
 @pytest.mark.asyncio

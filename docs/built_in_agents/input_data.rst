@@ -6,8 +6,10 @@ needs: the initial conditions (ICs) it starts from and the lateral boundary
 conditions (LBCs) a limited-area run needs, from a source model such as GFS.
 A request names the run's initialization time, or a range of them, what data
 it needs and where to stage it. The agent checks the request against its
-catalog of sources, lists every file with where it is staged, and asks the
-stores that may have each file which of them does.
+catalog of sources, lists every file with where it is staged, asks the stores
+that may have each file which of them does, and can then stage the files:
+download or copy each one, check it, and list them in a manifest for the
+steps that read them.
 
 For the API reference, see :doc:`../api/agents/input_data`.
 
@@ -21,12 +23,18 @@ Requirements
   ``service`` resource to the stores: NOAA's data on Amazon Web Services
   (``noaa-gfs-bdp-pds.s3.amazonaws.com``) and NCEP's NOMADS server
   (``nomads.ncep.noaa.gov``).
+* To stage files, write access to ``output_path`` on the ``service``
+  resource, and enough space there, which ``resolve_input_data`` reports as
+  ``bytes`` before anything is staged.
 
 Launch Arguments
 ----------------
 
 ``connections``
-   Most requests to stores at once, from 1 to 32, by default 4.
+   Most requests to stores, and downloads, at once, from 1 to 32, by default
+   4. On a slow link, one or two downloads may use all of it, and more do not
+   finish sooner. On an HPC system, more may, since a store limits each
+   connection.
 
 ``timeout_seconds``
    How long to wait for a store to answer, by default 60 seconds. A store that
@@ -41,8 +49,11 @@ Agent Configuration
 The agent workflow configuration must contain this resource:
 
 ``service``
-   Runs the tasks that reach the stores. Its tasks import chiltepin, and need
-   internet access to the stores.
+   Runs the tasks that reach the stores and stage the files. Its tasks import
+   chiltepin, and need internet access to the stores, write access to
+   ``output_path``, and read access to the paths of stores on disk. The steps
+   that read the files, such as ``ungrib``, must see ``output_path`` at the
+   same path.
 
 For local execution:
 
@@ -133,6 +144,29 @@ last 10 days, and GFS on AWS starts with the 2021-01-01 00Z cycle. GFS on AWS
 is under ``atmos/`` from GFS v16's first cycle, 2021-03-22 12Z, and the agent
 uses the layout of each cycle's time.
 
+A request can also have stores of its own, such as a mirror or an archive on
+disk, in ``stores``, before, after or in place of the catalog's:
+
+.. code-block:: yaml
+
+   stores:
+     - name: archive
+       path: /data/gfs/{yyyy}/{yyyymmddhh}
+       file_names: ["gfs.{yyyymmddhh}.f{fcst_hr:03d}.grib2"]
+     - aws
+     - url: https://mirror.example.org/gfs.{yyyymmdd}/{hh}
+
+A store of your own has a ``url``, starting with ``http://`` or
+``https://``, or a ``path``, absolute or starting with ``~``, of the directory
+a cycle's files are in. It may have ``file_names``, the names of a forecast
+hour's files there, one for each file the catalog's grid has, by default the
+catalog's names. Its templates use the catalog's names, filled with the
+source's cycle and forecast hour, and its ``name`` is ``store <n>`` unless it
+gives one. Files are staged under the catalog's names wherever they come from.
+A path is read on the ``service`` resource, and a file there is copied, not
+linked, so the staged data does not depend on the archive. A store of your
+own is never skipped, since the agent does not know which cycles it has.
+
 A store that answers 404 or 410 does not have the file. A store that cannot
 say, because it times out, fails, or refuses with another answer such as the
 403 of a server that blocks a client, is reported with its error, so a slow or
@@ -150,13 +184,15 @@ Actions
    request as checked, with its defaults, and ``cycles``, for each run its
    ``cycle``, the ``source_cycle`` its files come from, ``skipped``, the stores
    not tried and why, and ``files``. Each file has its ``role`` (``"ics"`` or
-   ``"lbcs"``), ``forecast_hour``, ``valid_time``, ``name``, the ``path`` it
-   is staged at, and its ``candidates``, the ``store`` and ``url`` of each
-   store that may have it, in order.
+   ``"lbcs"``), ``forecast_hour``, ``valid_time``, ``name``, ``format``, such as
+   ``"grib2"``, the ``path`` it is staged at, and its ``candidates``, the
+   ``store`` and the ``url``, or the ``source_path`` of a store on disk, of
+   each store that may have it, in order.
 
    With ``check``, the stores are asked on the ``service`` resource, with HEAD
-   requests, which download nothing. Each file then also has the ``store``,
-   ``url``, ``size`` in bytes and ``etag`` of the first store that has it, or
+   requests, which download nothing, or by looking on disk. Each file then also
+   has the ``store``, ``url`` or ``source_path``, ``size`` in bytes and
+   ``etag`` of the first store that has it, or
    ``missing``, the stores without it, and ``errors``, the stores that could
    not say and why. The result also has ``files``, the number of files,
    ``bytes``, their total size, ``unavailable``, the ``path``, ``missing`` and
@@ -167,6 +203,94 @@ Actions
    An invalid request raises ``ValueError`` before any store is asked. A
    missing ``service`` resource, or a task that fails, raises
    ``RuntimeError``.
+
+``fetch_input_data(request, overwrite=False, allow_incomplete=False)``
+   Stages the files a request needs, on the ``service`` resource, as described
+   in `Staging`_. The request is resolved, and its stores asked, as
+   ``resolve_input_data`` does. The result is ``resolve_input_data``'s, where
+   each file also has its ``status``: ``"downloaded"``, ``"copied"``,
+   ``"reused"`` or ``"failed"``. A file that was staged has the ``store`` and
+   ``url`` or ``source_path`` it came from, its ``size``, and ``md5``, the MD5
+   it was checked against, or ``null``. One that failed has ``errors``, by
+   store. Each run has its ``manifest``, the path of its ``manifest.json``.
+   The result has ``downloaded``, ``copied`` and ``reused``, how many files
+   were, ``bytes_staged``, the bytes downloaded or copied now, ``unavailable``,
+   the ``path`` and ``errors`` of each file that failed, and ``complete``.
+
+   ``overwrite`` stages every file again, even one already staged.
+
+   If a file cannot be staged, the others are staged, the manifests written,
+   and then ``RuntimeError`` is raised, naming the files and why, so a
+   workflow stops before a step that needs them. Asked again, only the files
+   that are missing are staged. With ``allow_incomplete``, the result is
+   returned instead, with ``complete`` false.
+
+   An invalid request, or an ``overwrite`` or ``allow_incomplete`` that is not
+   ``True`` or ``False``, raises ``ValueError`` before any store is asked.
+
+Staging
+-------
+
+Each file is staged on its own, at most ``connections`` at once:
+
+* It is written to ``<path>.part``, and renamed to its path only when it is
+  complete and checked, so a file at its path is always whole.
+* It is checked to have the size its store gives, the MD5 its store gives, if
+  it gives one, and, for GRIB2, to start with ``GRIB`` and end with ``7777``.
+  AWS gives each file's MD5 as its ETag, and NOMADS gives none.
+* A download that is cut off is resumed from where it stopped, with an HTTP
+  range request, up to three times, after 2 and then 4 seconds. A ``.part``
+  left by an earlier request that stopped is resumed too. A server that sends
+  the whole file again is fine.
+* A download that is complete but fails its checks is downloaded again from
+  the start, once.
+* If a file cannot be staged from its store, it is tried at the next store
+  that has it.
+* A file already staged is kept if it has its store's size, or, if no store
+  has it now, as when NOMADS has dropped its cycle, the size its manifest
+  records, and passes its format's check. Its MD5 is not read again, since
+  that reads every file.
+
+Each run's directory gets ``manifest.json``, written last, and whole or not
+at all. It has the request as checked, the run's ``cycle`` and
+``source_cycle``, ``complete``, and its ``files``, each with its ``role``,
+``forecast_hour``, ``valid_time``, ``name``, ``format``, ``path``,
+``status``, and where it came from and its ``size`` and ``md5``, or the
+``errors`` that kept it from being staged:
+
+.. code-block:: json
+
+   {
+     "source": "GFS",
+     "grid": "1p00",
+     "ics_or_lbcs": "both",
+     "time_offset_hours": 0,
+     "output_path": "/path/to/stage",
+     "stores": ["aws", "nomads"],
+     "forecast_length": 6,
+     "lbc_interval_hours": 6,
+     "cycle": "2024060112",
+     "source_cycle": "2024060112",
+     "complete": true,
+     "files": [
+       {
+         "role": "ics",
+         "forecast_hour": 0,
+         "valid_time": "2024-06-01T12:00:00Z",
+         "name": "gfs.t12z.pgrb2.1p00.f000",
+         "format": "grib2",
+         "path": "/path/to/stage/2024060112/ics/gfs.t12z.pgrb2.1p00.f000",
+         "status": "downloaded",
+         "store": "aws",
+         "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20240601/12/atmos/gfs.t12z.pgrb2.1p00.f000",
+         "size": 42614917,
+         "md5": "adc8e061a8822c63c44e5d3e779dfdad"
+       }
+     ]
+   }
+
+Two requests staging into the same directory at once may write the same
+``.part`` files, so stage each run's data with one request at a time.
 
 The catalog
 -----------
@@ -210,8 +334,8 @@ The catalog has GFS, in GRIB2, on these grids, from these stores:
 Deployment Example
 ------------------
 
-This example launches the agent and its tasks locally, and lists a day's GFS
-data for a 24-hour limited-area run:
+This example launches the agent and its tasks locally, lists the GFS data of
+a 24-hour limited-area run, and stages it:
 
 .. code-block:: python
 
@@ -234,18 +358,19 @@ data for a 24-hour limited-area run:
                    agent_workflow_config=agent_config,
                    agent_workflow_run_dir="data-agent-runinfo",
                )
-               plan = await data.resolve_input_data(
-                   {
-                       "yyyymmddhh": "2024060112",
-                       "ics_or_lbcs": "both",
-                       "forecast_length": 24,
-                       "lbc_interval_hours": 6,
-                       "grid": "1p00",
-                       "output_path": "gfs-data",
-                   }
-               )
+               request = {
+                   "yyyymmddhh": "2024060112",
+                   "ics_or_lbcs": "both",
+                   "forecast_length": 24,
+                   "lbc_interval_hours": 6,
+                   "grid": "1p00",
+                   "output_path": "gfs-data",
+               }
+               plan = await data.resolve_input_data(request)
                print(plan["files"], "files,", plan["bytes"], "bytes")
                for file in plan["cycles"][0]["files"]:
                    print(file["path"], file["store"], file["url"])
+               staged = await data.fetch_input_data(request)
+               print(staged["cycles"][0]["manifest"])
 
    asyncio.run(main())

@@ -221,17 +221,22 @@ Input Data Agent Tests
 ----------------------
 
 The input data agent's tests run without ``--config``, with the stores stood
-in, except the last:
+in, except the last two:
 
 * ``test_input_data_catalog.py`` - The catalog of sources, grids and stores
 * ``test_input_data_request.py`` - Checking requests, and the files each one
   needs
 * ``test_input_data_http.py`` - Asking stores for files with HEAD requests
+* ``test_input_data_stage.py`` - Staging files, against an HTTP server the
+  test runs on this machine, which can cut transfers off and send wrong bytes
 * ``test_input_data_agent.py`` - The agent's actions
 * ``test_input_data_resolve.py`` - Real requests, resolved by a launched agent,
   which runs only with ``--config``. Its ``service`` resource sends HEAD
   requests to NOAA's data on Amazon Web Services and to NOMADS, and downloads
   nothing.
+* ``test_input_data_fetch.py`` - Real files, staged by a launched agent, which
+  runs only with ``--config``. Its ``service`` resource downloads two 1 degree
+  GFS files from Amazon Web Services, about 90 MB.
 
 Docker Container Testing
 ------------------------

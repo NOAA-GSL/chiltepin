@@ -159,6 +159,7 @@ def _source(name: str, source: Dict[str, Any]) -> Dict[str, Any]:
         }
     return {
         "description": source.get("description", name),
+        "format": source.get("format"),
         "cycles": sorted(source["cycles"]),
         "default_grid": source["default_grid"],
         "grids": grids,
