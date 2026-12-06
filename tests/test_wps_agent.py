@@ -414,6 +414,44 @@ async def test_requests_that_are_not_ones_are_refused(behavior):
         await behavior.run_ungrib({}, overwrite="yes")
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"valid_time": "2024-06-01T18:30:00Z"}, "ungrib reads files whole hours"),
+        ({"cycle": "June 1"}, "its cycle, 'June 1', is not YYYYMMDDHH"),
+    ],
+)
+async def test_input_data_ungrib_cannot_read_is_refused_before_wps_is_built(
+    monkeypatch, behavior, tmp_path, change, message
+):
+    request = request_of(tmp_path)
+    path = Path(request["input_data"])
+    manifest = json.loads(path.read_text())
+    if "valid_time" in change:
+        manifest["files"][1].update(change)
+    else:
+        manifest.update(change)
+    path.write_text(json.dumps(manifest))
+    builds = stand_in_builds(monkeypatch, behavior, request["wps_dir"])
+    calls = stand_in_ungrib(monkeypatch, behavior)
+    with pytest.raises(ValueError, match=message):
+        await behavior.run_ungrib(request)
+    assert builds == [] and calls == []
+
+
+async def test_a_record_that_is_not_one_is_run_again(monkeypatch, behavior, tmp_path):
+    request = request_of(tmp_path)
+    installed(request["wps_dir"])
+    calls = stand_in_ungrib(monkeypatch, behavior)
+    made = await behavior.run_ungrib(request)
+    record = Path(request["run_dir"]) / "ungrib.json"
+    kept = {key: made[key] for key in json.loads(record.read_text())}
+    for broken in ("{not json", "[]", json.dumps({**kept, "outputs": ["FILE"]})):
+        record.write_text(broken)
+        assert (await behavior.run_ungrib(request))["reused"] is False
+    assert len(calls) == 4
+
+
 async def test_input_data_that_is_not_all_there_is_refused(
     monkeypatch, behavior, tmp_path
 ):
@@ -603,6 +641,27 @@ def test_the_task_replaces_an_earlier_run(fake_uwtools, behavior, tmp_path):
     (run / "old").write_text("from before")
     _WPSBehavior._run_ungrib.func(behavior, *args)
     assert not (run / "old").exists() and (run / "ungrib.json").is_file()
+    assert sorted(os.listdir(run.parent)) == ["ungrib"]
+
+
+def test_a_run_that_cannot_take_the_run_dir_s_place_leaves_the_earlier_one(
+    monkeypatch, fake_uwtools, behavior, tmp_path
+):
+    args = task_arguments(tmp_path)
+    run = Path(args[2])
+    run.mkdir(parents=True)
+    (run / "old").write_text("from before")
+    rename = Path.rename
+
+    def fail_into_place(self, target):
+        if self.name.startswith(".ungrib.new-") and Path(target) == run:
+            raise OSError("no room")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_into_place)
+    answer = _WPSBehavior._run_ungrib.func(behavior, *args)
+    assert answer == {"error": "OSError: no room"}
+    assert (run / "old").read_text() == "from before"
     assert sorted(os.listdir(run.parent)) == ["ungrib"]
 
 

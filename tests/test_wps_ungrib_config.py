@@ -71,6 +71,7 @@ def test_a_manifest_s_files_by_valid_time(tmp_path):
         (manifest({"path": "/x", "status": "reused"}), "has no valid_time or path"),
         (manifest(entry(0, valid_time="June 1")), "has no valid_time or path"),
         (manifest(entry(0), entry(0, "ics")), "two files of one valid time"),
+        (manifest(entry(0), cycle="2024-06-01"), "its cycle, '2024-06-01', is not"),
     ],
 )
 def test_a_manifest_that_cannot_be_ungribbed_is_refused(tmp_path, data, message):

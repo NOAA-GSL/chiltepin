@@ -349,7 +349,12 @@ class _WPSBehavior:
             if final.exists():
                 old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:8]}")
                 final.rename(old)
-                build.rename(final)
+                try:
+                    build.rename(final)
+                except OSError:
+                    # Put the earlier run back, so run_dir is as it was
+                    old.rename(final)
+                    raise
                 shutil.rmtree(old, ignore_errors=True)
             else:
                 build.rename(final)
@@ -445,6 +450,7 @@ class _WPSBehavior:
         custom = request.get("vtable")
         custom_vtable = None if custom is None else self._path(custom, "vtable")
         manifest = _ungrib.read_input(str(input_data))
+        step_hours = _ungrib.interval_hours(manifest["times"])
         missing = [path for path in manifest["paths"] if not os.path.isfile(path)]
         if missing:
             raise ValueError(
@@ -491,7 +497,7 @@ class _WPSBehavior:
             "inputs": inputs,
             "start": manifest["times"][0].strftime("%Y-%m-%dT%H:%M:%SZ"),
             "stop": manifest["times"][-1].strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "step_hours": _ungrib.interval_hours(manifest["times"]),
+            "step_hours": step_hours,
             "outputs": [
                 {"path": path, "valid_time": time.strftime("%Y-%m-%dT%H:%M:%SZ")}
                 for path, time in zip(
@@ -547,9 +553,12 @@ class _WPSBehavior:
         if any(record.get(key) != wanted[key] for key in same if key != "vtable"):
             return None
         outputs = record.get("outputs")
-        if not isinstance(outputs, list) or [o.get("path") for o in outputs] != [
-            o["path"] for o in wanted["outputs"]
-        ]:
+        if (
+            not isinstance(outputs, list)
+            or not all(isinstance(o, dict) for o in outputs)
+            or [o.get("path") for o in outputs]
+            != [o["path"] for o in wanted["outputs"]]
+        ):
             return None
         if not all(os.path.isfile(o["path"]) for o in outputs):
             return None

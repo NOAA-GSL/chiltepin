@@ -17,7 +17,8 @@ Requirements
   needs no extra.
 * Authentication via ``chiltepin login`` before launching the agent.
 * Network access to the Academy Exchange from the agent, and from the
-  ``service`` resource to GitHub, for WPS's source.
+  ``service`` resource to GitHub, for WPS's source, which it downloads with
+  ``wget`` and unpacks with ``tar``, recording its ``sha256sum``.
 * On the ``compute`` resource: CMake 3.20 or newer, ``make``, and gcc and
   gfortran on Linux x86_64, for which WPS's ``configure_new`` has a serial
   build. WPS brings its own zlib, libpng and JasPer, so no GRIB libraries are
@@ -78,11 +79,12 @@ Actions
 
    An invalid request, input data that is not all staged or not evenly spaced
    in whole hours, a source with no Vtable when the request gives none, or a
-   GRIB file or Vtable that is not there, raises ``ValueError`` before
-   anything runs. A ``run_dir`` that holds something other than a run of
-   ``ungrib`` raises ``FileExistsError``. A missing resource, a failed build,
-   or a run of ``ungrib`` that fails raises ``RuntimeError``, with the end of
-   ``ungrib``'s log.
+   GRIB file or the request's Vtable that is not there, raises ``ValueError``
+   before WPS is built or anything runs. A ``run_dir`` that holds something
+   other than a run of ``ungrib`` raises ``FileExistsError``. A WPS build that
+   lacks the source's Vtable raises ``ValueError``. A missing resource, a
+   failed build, or a run of ``ungrib`` that fails raises ``RuntimeError``,
+   the last with the end of ``ungrib``'s log.
 
 Building WPS
 ------------
@@ -131,9 +133,11 @@ same whole number of hours apart.
 which takes ``run_dir``'s place once every intermediate file is there. A run
 that fails is removed and leaves ``run_dir`` as it was.
 
-A run that read the same files, by their paths, sizes and MD5s, with the same
-Vtable, by its MD5, and WPS version, whose intermediate files are all there,
-is reused, unless ``overwrite`` is true.
+A run that read the same files, by the paths, sizes and MD5s the manifest
+lists, with the same Vtable, by its name, path and MD5, and the same WPS
+version, whose intermediate files are all there, is reused, unless
+``overwrite`` is true. A file replaced at the same path and size, where its
+store gave no MD5, is not told apart.
 
 Vtables
 ~~~~~~~
