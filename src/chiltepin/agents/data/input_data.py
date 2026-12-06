@@ -12,12 +12,19 @@ from parsl.errors import NoDataFlowKernelError
 
 import chiltepin
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents.data import _catalog, _http, _request, _stage
+from chiltepin.agents.data import _answer, _catalog, _http, _request, _stage
 from chiltepin.tasks import python_task
 
 logger = logging.getLogger(__name__)
 
 PROJECT_URL = "https://github.com/NOAA-GSL/chiltepin"
+# The longest prompt read, in characters
+MAX_PROMPT = 4000
+# The keys a request with a prompt has besides the request's own
+PROMPT_KEYS = ("prompt", "model", "reasoning_effort")
+# What the model is checked with, before a request with a prompt has its own
+# output_path
+_PLACEHOLDER_PATH = "/input-data"
 
 
 class _InputDataBehavior:
@@ -118,6 +125,202 @@ class _InputDataBehavior:
         return _http.find(candidates, timeout, user_agent, connections)
 
     @python_task
+    def _read_prompt(
+        self,
+        prompt: str,
+        model: str,
+        reasoning_effort: Optional[str],
+        correction: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        """Read a prompt with the model, on ``service``, as ``_prompt.read()`` does.
+
+        Returns ``{"answer": ...}``, or ``{"error": ...}``, since the exception
+        does not cross the executor as it is raised, with ``"missing": True``
+        if the ``llm`` extra is not installed there.
+        """
+        try:
+            from chiltepin.agents.data import _prompt
+        except ImportError as e:
+            return {
+                "error": f"{e}. Install chiltepin[llm] in the environment of the "
+                "service resource",
+                "missing": True,
+            }
+        earlier = None if correction is None else (correction[0], correction[1])
+        try:
+            return {"answer": _prompt.read(prompt, model, reasoning_effort, earlier)}
+        except RuntimeError as e:
+            return {"error": str(e)}
+
+    async def _ask_model(
+        self,
+        prompt: str,
+        model: str,
+        reasoning_effort: Optional[str],
+        correction: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        """Return the model's answer to a prompt, read on ``service``.
+
+        Raises
+        ------
+        RuntimeError
+            If the task cannot run, the ``llm`` extra is missing, or the model
+            cannot be reached or gives no valid answer.
+        """
+        future = self._read_prompt(
+            prompt, model, reasoning_effort, correction, executor=["service"]
+        )
+        try:
+            read = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"Reading the prompt failed: {e}") from e
+        if "error" in read:
+            raise RuntimeError(f"Reading the prompt failed: {read['error']}")
+        return read["answer"]
+
+    async def _request_from_prompt(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Return the request a request with a prompt makes, planned.
+
+        The model reads the prompt, the request is made from its answer, with
+        the caller's keys, and planned as any request is. If it cannot be, the
+        model is told why and asked once more.
+
+        Returns
+        -------
+        dict
+            ``{"request": the request made, "defaults": the defaults it took,
+            by key, with why, "plan": its plan}``
+
+        Raises
+        ------
+        ValueError
+            If the prompt, model or reasoning effort is invalid, or the
+            request the model's answers make cannot be made.
+        RuntimeError
+            If the ``service`` resource is not defined, or the model cannot be
+            read, as ``_ask_model()`` raises.
+        """
+        prompt = request.get("prompt")
+        model = request.get("model")
+        effort = request.get("reasoning_effort")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be a non-empty string")
+        if len(prompt) > MAX_PROMPT:
+            raise ValueError(
+                f"prompt has {len(prompt)} characters, more than the {MAX_PROMPT} "
+                "one may have"
+            )
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(
+                "A request with a prompt needs model, a litellm model string such "
+                "as 'bedrock/us.anthropic.claude-sonnet-5-5'"
+            )
+        if effort is not None and (not isinstance(effort, str) or not effort.strip()):
+            raise ValueError(f"reasoning_effort must be a string, got {effort!r}")
+        given = {key: value for key, value in request.items() if key not in PROMPT_KEYS}
+        unknown = sorted(str(key) for key in given if key not in _request.REQUEST_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unknown request keys: {', '.join(unknown)}. A request with a "
+                f"prompt has {', '.join(PROMPT_KEYS)} and the request's keys"
+            )
+        # A request made only to be read has no output_path, which is needed
+        # to plan it
+        planned = {"output_path": _PLACEHOLDER_PATH, **given}
+        self._require_resources("Reading a prompt", "service")
+        now = self._now()
+        answer = await self._ask_model(prompt, model, effort)
+        try:
+            made, defaults = _answer.request_of(answer, planned, now)
+            plan = _request.plan(made, self.catalog, now)
+        except ValueError as e:
+            reason = str(e)
+            answer = await self._ask_model(prompt, model, effort, [answer, reason])
+            try:
+                made, defaults = _answer.request_of(answer, planned, now)
+                plan = _request.plan(made, self.catalog, now)
+            except ValueError as again:
+                raise ValueError(
+                    f"The prompt cannot be made into a request: {again}"
+                ) from None
+        if "output_path" not in given:
+            del made["output_path"]
+        return {"request": made, "defaults": defaults, "plan": plan}
+
+    @agent_action
+    async def input_data_request_from_prompt(
+        self, prompt: str, model: str, reasoning_effort: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return the request for a run's input data a prompt describes.
+
+        An LLM reads the prompt on the ``service`` resource, such as "data to
+        initialize a 48 hour limited-area forecast at 12Z yesterday", and says
+        what it asks for and when, in words: a date, a number of days from
+        today or a weekday, an hour and a time zone. The agent works out the
+        times, from its current time, and checks the request as
+        ``resolve_input_data()`` does. A request that cannot be made is told
+        to the model, which is asked once more.
+
+        Parameters
+        ----------
+        prompt : str
+            What data a run needs, at most 4000 characters
+        model : str
+            The litellm model string, such as
+            ``"bedrock/us.anthropic.claude-sonnet-5-5"``. The model's
+            credentials must be in the environment of the ``service``
+            resource.
+        reasoning_effort : str, optional
+            How much the model reasons before answering, passed to litellm,
+            such as ``"none"`` to turn reasoning off for Ollama's Qwen models.
+            By default the model's own setting is used.
+
+        Returns
+        -------
+        dict
+            ``{"request": the request, without output_path, which
+            resolve_input_data() and fetch_input_data() take once it has one,
+            "defaults": what the prompt did not say and was given, by key,
+            with why}``
+
+        Raises
+        ------
+        ValueError
+            If an argument is invalid, or the model's answers make no request
+            that can be made, such as for a cycle that has not run.
+        RuntimeError
+            If the ``service`` resource is not defined, the ``llm`` extra is
+            not installed there, or the model cannot be reached or gives no
+            valid answer.
+        """
+        made = await self._request_from_prompt(
+            {"prompt": prompt, "model": model, "reasoning_effort": reasoning_effort}
+        )
+        return {"request": made["request"], "defaults": made["defaults"]}
+
+    async def _planned(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a request's plan, reading its prompt first if it has one.
+
+        A plan from a prompt also has the ``request`` it made and its
+        ``defaults``.
+        """
+        if isinstance(request, dict) and "prompt" in request:
+            # Checked before the model is asked, since the model is checked
+            # with a placeholder in its place
+            if "output_path" not in request:
+                raise ValueError(
+                    "The request needs output_path, the directory to stage the "
+                    "data in, with its prompt"
+                )
+            made = await self._request_from_prompt(request)
+            return {
+                **made["plan"],
+                "request": made["request"],
+                "defaults": made["defaults"],
+            }
+        return _request.plan(request, self.catalog, self._now())
+
+    @python_task
     def _stage_files(
         self,
         cycles: List[Dict[str, Any]],
@@ -206,6 +409,11 @@ class _InputDataBehavior:
               and optionally its ``name`` and ``file_names``, templates of
               the names of a forecast hour's files, by default the
               catalog's.
+
+            Or it has a ``prompt``, its ``model`` and optionally its
+            ``reasoning_effort``, as ``input_data_request_from_prompt()``
+            reads them, with ``output_path`` and any of the keys above, which
+            replace what the model reads.
         check : bool, optional
             Whether to ask the stores which of them has each file, on the
             ``service`` resource, by default True. Without it, only the
@@ -227,7 +435,9 @@ class _InputDataBehavior:
             ``errors``, the stores that could not say, and the result has
             ``files``, the number of files, ``bytes``, their total size,
             ``unavailable``, the files no store was found to have, and
-            ``complete``, whether every file was found.
+            ``complete``, whether every file was found. A request with a
+            prompt also has ``request``, the request it was made into, and
+            ``defaults``, as ``input_data_request_from_prompt()`` returns them.
 
         Raises
         ------
@@ -241,7 +451,7 @@ class _InputDataBehavior:
         """
         if not isinstance(check, bool):
             raise ValueError(f"check must be True or False, got {check!r}")
-        result = _request.plan(request, self.catalog, self._now())
+        result = await self._planned(request)
         if not check:
             return result
         self._require_resources("Checking the stores", "service")
@@ -309,13 +519,22 @@ class _InputDataBehavior:
         ):
             if not isinstance(value, bool):
                 raise ValueError(f"{name} must be True or False, got {value!r}")
-        result = _request.plan(request, self.catalog, self._now())
+        result = await self._planned(request)
         self._require_resources("Fetching input data", "service")
         await self._ask_stores(result)
         header = {
             key: value
             for key, value in result.items()
-            if key not in ("cycles", "files", "bytes", "unavailable", "complete")
+            if key
+            not in (
+                "cycles",
+                "files",
+                "bytes",
+                "unavailable",
+                "complete",
+                "request",
+                "defaults",
+            )
         }
         future = self._stage_files(
             result["cycles"],

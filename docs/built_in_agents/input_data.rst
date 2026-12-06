@@ -10,7 +10,9 @@ it needs and where to stage it. The agent checks the request against its
 catalog of sources, lists every file with where it is staged, asks the stores
 that may have each file which of them does, and can then stage the files:
 download or copy each one, check it, and list them in a manifest for the
-steps that read them.
+steps that read them. A request can also be a prompt, such as "data to
+initialize a 48 hour limited-area forecast at 12Z yesterday", read by an LLM,
+as described in `Requests from Prompts`_.
 
 For the API reference, see :doc:`../api/agents/input_data`.
 
@@ -24,6 +26,17 @@ Requirements
   ``service`` resource to the stores: NOAA's data on Amazon Web Services
   (``noaa-gfs-bdp-pds``, ``noaa-hrrr-bdp-pds`` and ``noaa-rap-pds``, each
   ``.s3.amazonaws.com``) and NCEP's NOMADS server (``nomads.ncep.noaa.gov``).
+* For requests from prompts, the ``llm`` extra on the ``service`` resource,
+  where prompts are read, network access there to the model's provider, and
+  the model's credentials in its environment, as for the MPAS mesh agent's
+  prompts:
+
+  .. code-block:: console
+
+     $ pip install "chiltepin[llm]"
+
+  A prompt that names a time zone other than UTC needs the time zone database,
+  which Linux systems have, and the ``tzdata`` package gives others.
 * To stage files, write access to ``output_path`` on the ``service``
   resource, and enough space there, which ``resolve_input_data`` reports as
   ``bytes`` before anything is staged.
@@ -242,6 +255,78 @@ Actions
 
    An invalid request, or an ``overwrite`` or ``allow_incomplete`` that is not
    ``True`` or ``False``, raises ``ValueError`` before any store is asked.
+
+``input_data_request_from_prompt(prompt, model, reasoning_effort=None)``
+   Returns the request a prompt describes, without asking the stores, as
+   ``{"request": ..., "defaults": ...}``, as described in
+   `Requests from Prompts`_. The request has no ``output_path``: add one to
+   pass it to ``resolve_input_data`` or ``fetch_input_data``. An invalid
+   argument, or a prompt the model's answers make no request of, raises
+   ``ValueError``. A missing ``service`` resource or ``llm`` extra, or a model
+   that cannot be reached or gives no valid answer, raises ``RuntimeError``.
+
+Requests from Prompts
+---------------------
+
+A request can be a prompt instead, with the model that reads it:
+
+.. code-block:: python
+
+   result = await data.fetch_input_data(
+       {
+           "prompt": "RAP data for a 12 hour limited-area forecast starting at "
+           "06Z yesterday, with boundaries every 3 hours, on the awip32 grid",
+           "model": "bedrock/us.anthropic.claude-sonnet-5-5",
+           "output_path": "/path/to/stage",
+       }
+   )
+   result["request"]   # The request the prompt became
+   result["defaults"]  # What the prompt did not say, and what it was given
+
+``resolve_input_data`` and ``fetch_input_data`` both take one, with
+``output_path`` and optionally ``reasoning_effort``, as for the MPAS mesh
+agent's prompts. Any of a request's own keys given with the prompt, such as
+``stores`` or ``ics_or_lbcs``, replace what the model reads.
+``input_data_request_from_prompt`` only reads a prompt.
+
+The model reads the prompt on the ``service`` resource, and says what it asks
+for: the source, grid or product, whether the run needs ICs, LBCs or both, its
+length, the interval between LBCs, the offset, and when it starts. It does not
+compute dates. It copies the day as the prompt says it, in one of these forms:
+
+* ``today``, ``yesterday``, ``tomorrow``, or ``the day before yesterday``
+* ``N days ago`` or ``in N days``, with N in digits or a word up to ten
+* a date, as ``YYYY-MM-DD``
+* ``last``, ``this`` or ``next`` and a weekday, such as ``last tuesday``: the
+  latest before today, the one in today's week, which starts on Monday, or
+  the first after today. A weekday alone is the last.
+
+and the hour, in the time zone the prompt names, by its IANA name, such as
+``America/Denver`` for "Mountain time", or UTC if it names none. The agent
+works out the day from its current time, in that time zone, so "6 am
+Mountain time yesterday" is yesterday in Denver, and the hour in UTC. A time
+that is not on a UTC hour, as in a time zone a half hour from UTC, is refused.
+Several runs, such as "every 12 hours from June 1 to June 3", are a first and
+a last day and hour, and the hours between them.
+
+What the prompt does not say is given a default, and the result's
+``defaults`` says which and why:
+
+* ICs and LBCs, ``both``, if it does not say whether the run is global or
+  limited-area
+* LBCs every 6 hours, if it asks for them without saying how often
+* hour 00, if it names no hour
+* daily runs, if it asks for several without saying how often
+
+Then the request is checked as any request is. One that cannot be made, such
+as a 24-hour RAP run from 12Z, whose forecasts end at hour 21, is told to the
+model, which is asked once more, and can then give a ``time_offset_hours`` of
+3, for the 09Z cycle. If its second answer cannot be made either, the prompt
+is refused with the reason. "Tomorrow" is refused as a cycle that has not run
+yet.
+
+A model on a CPU can take minutes to read a prompt, so it may take up to 5
+minutes to answer.
 
 Staging
 -------

@@ -379,3 +379,209 @@ def test_the_task_stages_as_the_stage_module_does(monkeypatch, behavior):
     )
     assert result == ["staged"]
     stage.assert_called_once_with([{"cycle": "c"}], {"h": 1}, True, 5.0, "x", 2)
+
+
+# Prompts, with the task that reads them stood in
+
+
+def answer_of(**fields):
+    """Return a model's answer, as the task returns it, with the rest null."""
+    answer = {
+        key: None
+        for key in (
+            "source",
+            "grid",
+            "ics_or_lbcs",
+            "forecast_length",
+            "lbc_interval_hours",
+            "time_offset_hours",
+            "timezone",
+            "last_day",
+            "last_hour",
+            "cycle_frequency_hours",
+        )
+    }
+    return {**answer, "start_day": "yesterday", "start_hour": 12, **fields}
+
+
+def stand_in_model(monkeypatch, behavior, *answers):
+    """Replace the task reading prompts, giving each answer in turn."""
+    calls = []
+    left = list(answers)
+
+    def read(prompt, model, reasoning_effort, correction=None, **kwargs):
+        calls.append((prompt, model, reasoning_effort, correction, kwargs))
+        answer = left.pop(0)
+        if isinstance(answer, BaseException):
+            return done_future(error=answer)
+        if "error" in answer:
+            return done_future(answer)
+        return done_future({"answer": answer})
+
+    monkeypatch.setattr(behavior, "_read_prompt", Mock(side_effect=read))
+    return calls
+
+
+PROMPT = {"prompt": "GFS for yesterday at 12Z", "model": "bedrock/m"}
+
+
+async def test_a_prompt_is_made_into_a_request(monkeypatch, behavior):
+    calls = stand_in_model(
+        monkeypatch, behavior, answer_of(grid="1p00", forecast_length=24)
+    )
+    result = await behavior.input_data_request_from_prompt(
+        "GFS for yesterday at 12Z", "bedrock/m", reasoning_effort="none"
+    )
+    # NOW is 2024-06-05 12Z, so yesterday at 12Z is 2024060412
+    assert result["request"] == {
+        "grid": "1p00",
+        "forecast_length": 24,
+        "yyyymmddhh": "2024060412",
+        "ics_or_lbcs": "both",
+        "lbc_interval_hours": 6,
+    }
+    assert set(result["defaults"]) == {"ics_or_lbcs", "lbc_interval_hours"}
+    ((prompt, model, effort, correction, kwargs),) = calls
+    assert (prompt, model, effort, correction) == (
+        "GFS for yesterday at 12Z",
+        "bedrock/m",
+        "none",
+        None,
+    )
+    assert kwargs == {"executor": ["service"]}
+
+
+async def test_a_request_that_cannot_be_made_is_told_to_the_model(
+    monkeypatch, behavior
+):
+    wrong = answer_of(source="RAP", ics_or_lbcs="lbcs", forecast_length=24)
+    fixed = {**wrong, "time_offset_hours": 3, "lbc_interval_hours": 3}
+    calls = stand_in_model(monkeypatch, behavior, wrong, fixed)
+    result = await behavior.input_data_request_from_prompt("24 h of RAP", "m")
+    assert result["request"]["time_offset_hours"] == 3
+    earlier, reason = calls[1][3]
+    assert earlier == wrong
+    assert "its forecasts from 12Z end at hour 21" in reason
+
+
+async def test_a_prompt_that_stays_wrong_is_refused(monkeypatch, behavior):
+    future = answer_of(ics_or_lbcs="ics", start_day="tomorrow", start_hour=0)
+    stand_in_model(monkeypatch, behavior, future, future)
+    with pytest.raises(ValueError) as info:
+        await behavior.input_data_request_from_prompt("tomorrow", "m")
+    assert str(info.value) == (
+        "The prompt cannot be made into a request: The GFS cycle 2024060600 "
+        "has not run yet"
+    )
+    # A time zone that is not one is told to the model too
+    bad = answer_of(
+        ics_or_lbcs="ics",
+        start_hour=6,
+        timezone="Mountain",
+    )
+    stand_in_model(monkeypatch, behavior, bad, bad)
+    with pytest.raises(ValueError, match="'Mountain' is not a time zone"):
+        await behavior.input_data_request_from_prompt("6 am Mountain", "m")
+
+
+async def test_a_model_that_cannot_be_read_is_reported(monkeypatch, behavior):
+    stand_in_model(monkeypatch, behavior, {"error": "The LLM request failed: x"})
+    with pytest.raises(RuntimeError, match="Reading the prompt failed: The LLM"):
+        await behavior.input_data_request_from_prompt("GFS", "m")
+    stand_in_model(monkeypatch, behavior, OSError("worker lost"))
+    with pytest.raises(RuntimeError, match="Reading the prompt failed: worker lost"):
+        await behavior.input_data_request_from_prompt("GFS", "m")
+
+
+@pytest.mark.parametrize(
+    ("request_", "message"),
+    [
+        ({"prompt": " ", "model": "m"}, "prompt must be a non-empty string"),
+        ({"prompt": 7, "model": "m"}, "prompt must be a non-empty string"),
+        ({"prompt": "x" * 4001, "model": "m"}, "4001 characters, more than the 4000"),
+        ({"prompt": "GFS"}, "needs model, a litellm model string"),
+        ({"prompt": "GFS", "model": "m", "reasoning_effort": 3}, "reasoning_effort"),
+        ({"prompt": "GFS", "model": "m", "colour": "red"}, "Unknown request keys"),
+    ],
+)
+async def test_invalid_prompts_are_refused_before_the_model(
+    monkeypatch, behavior, request_, message
+):
+    calls = stand_in_model(monkeypatch, behavior)
+    with pytest.raises(ValueError, match=message):
+        await behavior.resolve_input_data({**request_, "output_path": "/stage"})
+    assert calls == []
+
+
+async def test_reading_a_prompt_needs_service(monkeypatch, behavior):
+    calls = stand_in_model(monkeypatch, behavior)
+    monkeypatch.setattr(
+        _InputDataBehavior, "_configured_resources", staticmethod(lambda: set())
+    )
+    with pytest.raises(RuntimeError, match="Reading a prompt needs the resource"):
+        await behavior.input_data_request_from_prompt("GFS", "m")
+    assert calls == []
+
+
+async def test_a_request_with_a_prompt_is_resolved(monkeypatch, behavior):
+    stand_in_model(monkeypatch, behavior, answer_of(grid="1p00", ics_or_lbcs="ics"))
+    stand_in_stores(monkeypatch, behavior)
+    # The caller's keys replace the model's
+    result = await behavior.resolve_input_data(
+        {**PROMPT, "output_path": "/stage", "stores": ["aws"]}
+    )
+    assert result["request"] == {
+        "grid": "1p00",
+        "ics_or_lbcs": "ics",
+        "yyyymmddhh": "2024060412",
+        "output_path": "/stage",
+        "stores": ["aws"],
+    }
+    assert result["defaults"] == {}
+    assert result["stores"] == ["aws"] and result["complete"] is True
+    (file,) = result["cycles"][0]["files"]
+    assert file["path"] == "/stage/2024060412/ics/gfs.t12z.pgrb2.1p00.f000"
+
+
+async def test_a_request_with_a_prompt_is_fetched(monkeypatch, behavior):
+    stand_in_model(monkeypatch, behavior, answer_of(grid="1p00", ics_or_lbcs="ics"))
+    stand_in_stores(monkeypatch, behavior)
+    calls = stand_in_staging(monkeypatch, behavior)
+    result = await behavior.fetch_input_data({**PROMPT, "output_path": "/stage"})
+    assert result["downloaded"] == 1 and result["request"]["yyyymmddhh"] == "2024060412"
+    # The manifests record the request as checked, without the prompt's keys
+    header = calls[0][1]
+    assert "request" not in header and "defaults" not in header
+
+
+async def test_a_request_with_a_prompt_needs_its_output_path(monkeypatch, behavior):
+    calls = stand_in_model(monkeypatch, behavior)
+    with pytest.raises(ValueError, match="needs output_path, the directory"):
+        await behavior.resolve_input_data(PROMPT)
+    assert calls == []
+
+
+def test_the_task_reads_the_prompt_with_the_model(monkeypatch, behavior):
+    from chiltepin.agents.data import _prompt
+
+    read = Mock(return_value={"source": "GFS"})
+    monkeypatch.setattr(_prompt, "read", read)
+    task = _InputDataBehavior._read_prompt.func
+    assert task(behavior, "GFS", "m", None) == {"answer": {"source": "GFS"}}
+    read.assert_called_once_with("GFS", "m", None, None)
+    task(behavior, "GFS", "m", "low", [{"a": 1}, "why"])
+    assert read.call_args.args == ("GFS", "m", "low", ({"a": 1}, "why"))
+    read.side_effect = RuntimeError("The LLM request failed: no")
+    assert task(behavior, "GFS", "m", None) == {"error": "The LLM request failed: no"}
+
+
+def test_the_task_says_the_llm_extra_is_missing(monkeypatch, behavior):
+    import sys
+
+    import chiltepin.agents.data as package
+
+    # As if pydantic were not installed, so the module cannot be imported
+    monkeypatch.setitem(sys.modules, "chiltepin.agents.data._prompt", None)
+    monkeypatch.delattr(package, "_prompt", raising=False)
+    result = _InputDataBehavior._read_prompt.func(behavior, "GFS", "m", None)
+    assert result["missing"] is True and "Install chiltepin[llm]" in result["error"]

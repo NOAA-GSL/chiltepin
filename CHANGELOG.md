@@ -107,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - HRRR (`wrfprs`, `wrfnat`) and RAP (`wrfnat`, `awp130pgrb`, `awip32`), from AWS and NOMADS.
     The catalog's forecast hours can depend on the hour of a cycle, as HRRR's and RAP's
     longer runs four times a day do, and a request is checked against its cycles' hours
+  - Reads a request from a prompt, such as "data to initialize a 48 hour limited-area forecast
+    at 12Z yesterday", with `input_data_request_from_prompt`, or a `prompt` in a request to
+    `resolve_input_data` or `fetch_input_data`. An LLM copies the day as the prompt says it,
+    such as "yesterday" or "last tuesday", and the agent works out the time, in the time zone
+    the prompt names. What the prompt does not say is given a default, which the result
+    reports, and a request that cannot be made is told to the model, which is asked once more
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra
