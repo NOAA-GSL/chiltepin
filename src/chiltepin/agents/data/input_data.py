@@ -361,7 +361,12 @@ class _InputDataBehavior:
                 for file in unavailable[:3]
             )
             more = f", and {len(unavailable) - 3} more" if len(unavailable) > 3 else ""
-            manifests = ", ".join(cycle["manifest"] for cycle in result["cycles"][:3])
+            failing = [
+                cycle["manifest"]
+                for cycle in result["cycles"]
+                if any(file["status"] == "failed" for file in cycle["files"])
+            ]
+            manifests = ", ".join(failing[:3]) + (", ..." if len(failing) > 3 else "")
             raise RuntimeError(
                 f"{len(unavailable)} of {result['files']} files could not be staged "
                 f"({shown}{more}). The others are staged, and the manifests list "

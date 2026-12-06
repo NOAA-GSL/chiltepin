@@ -30,6 +30,8 @@ PART = ".part"
 MANIFEST = "manifest.json"
 # How much of a file is read or written at once
 CHUNK = 1 << 20
+# The most times a download is tried, however much each gets of it
+MAX_ATTEMPTS = 50
 _MD5 = re.compile(r"[0-9a-f]{32}")
 
 
@@ -92,8 +94,13 @@ def problem(
     return None
 
 
-def download_once(url: str, part: str, timeout: float, user_agent: str) -> Dict:
+def download_once(
+    url: str, part: str, size: Optional[int], timeout: float, user_agent: str
+) -> Dict:
     """Download a file to ``part`` once, resuming what ``part`` already has.
+
+    A part of the file's ``size`` is complete, so nothing is asked for. One
+    longer than it is not the file's, and is started again.
 
     Returns
     -------
@@ -103,6 +110,11 @@ def download_once(url: str, part: str, timeout: float, user_agent: str) -> Dict:
         ``{"error": why, "retry": bool, "bytes": the bytes written}``.
     """
     have = os.path.getsize(part) if os.path.exists(part) else 0
+    if size is not None and have > size:
+        os.remove(part)
+        have = 0
+    if size is not None and have == size:
+        return {"bytes": 0}
     headers = {"User-Agent": user_agent}
     if have:
         headers["Range"] = f"bytes={have}-"
@@ -128,7 +140,8 @@ def download_once(url: str, part: str, timeout: float, user_agent: str) -> Dict:
         return {"bytes": written}
     except urllib.error.HTTPError as e:
         if e.code == 416:
-            # The part holds the whole file, or more than it: start again
+            # The part holds the whole file, or more than it, and the store
+            # gave no size to tell which: start again
             os.remove(part)
             return {"error": "HTTP 416 the range asked for", "retry": True, "bytes": 0}
         if e.code in _http.MISSING_STATUSES:
@@ -162,8 +175,12 @@ def download(
 ) -> Dict[str, Any]:
     """Download a file to ``part``, resuming and trying again, and check it.
 
-    A file that is complete but fails its checks is downloaded again from the
-    start, once more at most.
+    A download is tried again while it may succeed, up to ``attempts`` times
+    in a row without getting any more of the file, so a slow link that is cut
+    off often but makes progress each time finishes. It is tried at most
+    ``MAX_ATTEMPTS`` times in all. A file that is complete but fails its
+    checks after it was resumed is downloaded again from the start, once,
+    since the part it was resumed from may have been another's.
 
     Returns
     -------
@@ -172,11 +189,12 @@ def download(
         and passes its checks, or ``{"error": why, "bytes": ...}``.
     """
     written = 0
+    resumed = False
     restarted = False
-    attempt = 0
-    while True:
-        attempt += 1
-        answer = download_once(url, part, timeout, user_agent)
+    failures = 0
+    for _ in range(MAX_ATTEMPTS):
+        resumed = resumed or os.path.exists(part)
+        answer = download_once(url, part, size, timeout, user_agent)
         written += answer.get("bytes", 0)
         if "missing" in answer:
             return {
@@ -188,13 +206,18 @@ def download(
             if wrong is None:
                 return {"bytes": written}
             os.remove(part)
-            if restarted:
+            if restarted or not resumed:
                 return {"error": f"the download is wrong: {wrong}", "bytes": written}
-            restarted = True
+            restarted, resumed, failures = True, False, 0
             continue
-        if not answer["retry"] or attempt >= attempts:
+        if not answer["retry"]:
             return {"error": answer["error"], "bytes": written}
-        time.sleep(wait * 2 ** (attempt - 1))
+        # Only attempts that got nothing more count toward the limit
+        failures = 0 if answer["bytes"] else failures + 1
+        if failures >= attempts:
+            return {"error": answer["error"], "bytes": written}
+        time.sleep(wait * 2 ** max(failures - 1, 0))
+    return {"error": f"it was cut off {MAX_ATTEMPTS} times", "bytes": written}
 
 
 def copy(
@@ -210,6 +233,8 @@ def copy(
     try:
         shutil.copyfile(source, part)
     except OSError as e:
+        if os.path.exists(part):
+            os.remove(part)
         return {"error": f"copying it failed: {type(e).__name__}: {e.strerror}"}
     wrong = problem(part, size, None, file_format)
     if wrong is not None:
@@ -219,11 +244,11 @@ def copy(
 
 
 def read_manifest(directory: str) -> Dict[str, Dict[str, Any]]:
-    """Return a run's manifest's files by name, or nothing if it has none to read."""
+    """Return a run's manifest's files by path, or nothing if it has none to read."""
     try:
         with open(os.path.join(directory, MANIFEST)) as stream:
             manifest = json.load(stream)
-        return {entry["name"]: entry for entry in manifest["files"]}
+        return {entry["path"]: entry for entry in manifest["files"]}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -250,7 +275,9 @@ def reusable(
 
     It is complete if it has the size its store gives or, when no store
     answered, the size its run's manifest records, and passes its format's
-    check. Its MD5 is not read again, which would read every file.
+    check. Its MD5 is not read again, which would read every file, so it has
+    the MD5 its manifest records it was checked against when it was staged,
+    if it is that file, of that size, from that store, or None.
     """
     path = file["path"]
     if not os.path.isfile(path):
@@ -262,22 +289,43 @@ def reusable(
         return None
     if format_problem(path, file["format"]) is not None:
         return None
-    if "store" in file:
-        where = {
-            key: file[key] for key in ("store", "url", "source_path") if key in file
-        }
-        md5 = etag_md5(file.get("etag"))
-    else:
-        where = {
-            key: recorded[key]
-            for key in ("store", "url", "source_path")
-            if key in recorded
-        }
-        md5 = recorded.get("md5")
+    keys = ("store", "url", "source_path")
+    source = file if "store" in file else recorded
+    where = {key: source[key] for key in keys if key in source}
+    md5 = None
+    if recorded is not None and recorded.get("size") == size:
+        if all(recorded.get(key) == where.get(key) for key in keys):
+            md5 = recorded.get("md5")
     return {"status": "reused", **where, "size": size, "md5": md5, "bytes": 0}
 
 
 def stage_file(
+    file: Dict[str, Any],
+    recorded: Optional[Dict[str, Any]],
+    overwrite: bool,
+    timeout: float,
+    user_agent: str,
+    attempts: int = 3,
+    wait: float = 2.0,
+) -> Dict[str, Any]:
+    """Stage one file, as ``_stage_one()`` does, failing it on an OSError.
+
+    An error staging one file, such as a full disk, fails that file, not the
+    whole request, so the others are staged and the manifest written.
+    """
+    try:
+        return _stage_one(
+            file, recorded, overwrite, timeout, user_agent, attempts, wait
+        )
+    except OSError as e:
+        return {
+            "status": "failed",
+            "errors": {"staging": f"{type(e).__name__}: {e.strerror or e}"},
+            "bytes": 0,
+        }
+
+
+def _stage_one(
     file: Dict[str, Any],
     recorded: Optional[Dict[str, Any]],
     overwrite: bool,
@@ -305,16 +353,9 @@ def stage_file(
         kept = reusable(file, recorded)
         if kept is not None:
             return kept
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if overwrite and os.path.exists(part):
-            os.remove(part)
-    except OSError as e:
-        return {
-            "status": "failed",
-            "errors": {"staging": f"{type(e).__name__}: {e.strerror}"},
-            "bytes": 0,
-        }
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if overwrite and os.path.exists(part):
+        os.remove(part)
 
     # The stores that do not have it, or could not say, are not tried
     errors = {store: "the store does not have it" for store in file.get("missing", [])}
@@ -399,7 +440,10 @@ def stage(
 
     ``cycles`` are the runs of ``resolve_input_data()``'s result, checked.
     ``header`` is the request as checked, recorded in each manifest. At most
-    ``connections`` files are staged at once.
+    ``connections`` files are staged at once. A run's manifest keeps the
+    entries an earlier request wrote for files this one does not ask for, such
+    as its initial conditions when this one asks only for boundaries, so it
+    lists every file staged in the run's directory.
 
     Returns
     -------
@@ -407,16 +451,17 @@ def stage(
         For each run, ``{"manifest": its path, "files": what
         ``stage_file()`` returned for each of its files}``.
     """
+    recorded = []
     work = []
     for number, cycle in enumerate(cycles):
-        directory = os.path.dirname(os.path.dirname(cycle["files"][0]["path"]))
-        recorded = read_manifest(directory)
+        entries = read_manifest(_run_directory(cycle))
+        recorded.append(entries)
         for file in cycle["files"]:
-            work.append((number, file, recorded.get(file["name"])))
+            work.append((number, file, entries.get(file["path"])))
 
     def one(item):
-        _, file, recorded = item
-        return stage_file(file, recorded, overwrite, timeout, user_agent)
+        _, file, entry = item
+        return stage_file(file, entry, overwrite, timeout, user_agent)
 
     workers = max(1, min(connections, len(work)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -425,32 +470,38 @@ def stage(
     results = []
     for number, cycle in enumerate(cycles):
         answers = [answer for (n, _, _), answer in zip(work, staged) if n == number]
-        directory = os.path.dirname(os.path.dirname(cycle["files"][0]["path"]))
-        entries = []
+        entries = dict(recorded[number])
         for file, answer in zip(cycle["files"], answers):
-            entry = {
-                key: file[key]
-                for key in (
-                    "role",
-                    "forecast_hour",
-                    "valid_time",
-                    "name",
-                    "format",
-                    "path",
-                )
-            }
+            entry = {key: file[key] for key in _ENTRY_KEYS}
+            entry["source_cycle"] = cycle["source_cycle"]
             entry.update(
                 {key: value for key, value in answer.items() if key != "bytes"}
             )
-            entries.append(entry)
+            entries[file["path"]] = entry
+        listed = sorted(
+            entries.values(),
+            key=lambda entry: (
+                entry.get("role") != "ics",
+                entry.get("forecast_hour", 0),
+                entry["path"],
+            ),
+        )
         manifest = {
             **header,
             "cycle": cycle["cycle"],
             "source_cycle": cycle["source_cycle"],
-            "complete": all(entry["status"] != "failed" for entry in entries),
-            "files": entries,
+            "complete": all(entry.get("status") != "failed" for entry in listed),
+            "files": listed,
         }
-        results.append(
-            {"manifest": write_manifest(directory, manifest), "files": answers}
-        )
+        path = write_manifest(_run_directory(cycle), manifest)
+        results.append({"manifest": path, "files": answers})
     return results
+
+
+# What a manifest records of each file, besides how it was staged
+_ENTRY_KEYS = ("role", "forecast_hour", "valid_time", "name", "format", "path")
+
+
+def _run_directory(cycle: Dict[str, Any]) -> str:
+    """Return the directory of a run: that of its roles' directories."""
+    return os.path.dirname(os.path.dirname(cycle["files"][0]["path"]))

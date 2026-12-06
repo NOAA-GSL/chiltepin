@@ -302,6 +302,27 @@ async def test_files_that_cannot_be_staged_fail_the_request(monkeypatch, behavio
     assert "Ask again to stage only what is missing" in message
 
 
+async def test_the_manifests_of_the_runs_that_failed_are_named(monkeypatch, behavior):
+    stand_in_stores(monkeypatch, behavior)
+    # Five runs of one file each, the last four failing
+    stand_in_staging(monkeypatch, behavior, ["downloaded"] + ["failed"] * 4)
+    request = {key: value for key, value in REQUEST.items() if key != "yyyymmddhh"}
+    request.update(
+        ics_or_lbcs="ics",
+        first_cycle="2024060100",
+        last_cycle="2024060200",
+        cycle_frequency_hours=6,
+    )
+    with pytest.raises(RuntimeError) as info:
+        await behavior.fetch_input_data(request)
+    message = str(info.value)
+    assert "/stage/2024060100/manifest.json" not in message
+    assert (
+        "/stage/2024060106/manifest.json, /stage/2024060112/manifest.json, "
+        "/stage/2024060118/manifest.json, ..." in message
+    )
+
+
 async def test_many_files_that_cannot_be_staged_are_counted(monkeypatch, behavior):
     stand_in_stores(monkeypatch, behavior)
     stand_in_staging(monkeypatch, behavior, ["failed"] * 5)

@@ -201,6 +201,7 @@ def test_stores_of_a_request_s_own():
         ({"url": "https://x", "path": "/x"}, "needs one of url and path"),
         ({"url": "ftp://x/{yyyymmdd}"}, "url must start with http:// or https://"),
         ({"url": "https://x/{member}"}, "Store 1 url uses {member}"),
+        ({"url": "https://me:secret@x/gfs"}, "must not hold a user name or password"),
         ({"path": "data/{yyyymmdd}"}, "path must be absolute"),
         ({"path": "/x", "name": " "}, "name must be a non-empty string"),
         ({"path": "/x", "name": 3}, "name must be a non-empty string"),

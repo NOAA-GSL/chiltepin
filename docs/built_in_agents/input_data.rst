@@ -163,16 +163,19 @@ hour's files there, one for each file the catalog's grid has, by default the
 catalog's names. Its templates use the catalog's names, filled with the
 source's cycle and forecast hour, and its ``name`` is ``store <n>`` unless it
 gives one. Files are staged under the catalog's names wherever they come from.
-A path is read on the ``service`` resource, and a file there is copied, not
-linked, so the staged data does not depend on the archive. A store of your
-own is never skipped, since the agent does not know which cycles it has.
+A path starting with ``~`` is made absolute on the agent, and is read on the
+``service`` resource, and a file there is copied, not linked, so the staged
+data does not depend on the archive. A URL may not hold a user name or
+password, since URLs are recorded in the result and the manifests. A store of
+your own is never skipped, since the agent does not know which cycles it has.
 
 A store that answers 404 or 410 does not have the file. A store that cannot
 say, because it times out, fails, or refuses with another answer such as the
 403 of a server that blocks a client, is reported with its error, so a slow or
 blocked store is not taken for one without the file. A store that cannot say
 for 3 files in a row is not asked about the rest of the request's files, so a
-store that is down costs only those files' retries. Some older cycles on AWS
+store that is down costs only those files' retries. Such a store is not
+tried for the download either. Some older cycles on AWS
 lack hours the grid has now, such as the 0.25 degree grid's hourly files
 before March 2021, and these are found to be missing.
 
@@ -211,8 +214,8 @@ Actions
    each file also has its ``status``: ``"downloaded"``, ``"copied"``,
    ``"reused"`` or ``"failed"``. A file that was staged has the ``store`` and
    ``url`` or ``source_path`` it came from, its ``size``, and ``md5``, the MD5
-   it was checked against, or ``null``. One that failed has ``errors``, by
-   store. Each run has its ``manifest``, the path of its ``manifest.json``.
+   it was checked against when it was downloaded, or ``null``. One that failed
+   has ``errors``, by store. Each run has its ``manifest``, the path of its ``manifest.json``.
    The result has ``downloaded``, ``copied`` and ``reused``, how many files
    were, ``bytes_staged``, the bytes downloaded or copied now, ``unavailable``,
    the ``path`` and ``errors`` of each file that failed, and ``complete``.
@@ -220,8 +223,9 @@ Actions
    ``overwrite`` stages every file again, even one already staged.
 
    If a file cannot be staged, the others are staged, the manifests written,
-   and then ``RuntimeError`` is raised, naming the files and why, so a
-   workflow stops before a step that needs them. Asked again, only the files
+   and then ``RuntimeError`` is raised, naming the files and why and the
+   manifests of the runs they are in, so a workflow stops before a step that
+   needs them. Asked again, only the files
    that are missing are staged. With ``allow_incomplete``, the result is
    returned instead, with ``complete`` false.
 
@@ -234,27 +238,37 @@ Staging
 Each file is staged on its own, at most ``connections`` at once:
 
 * It is written to ``<path>.part``, and renamed to its path only when it is
-  complete and checked, so a file at its path is always whole.
+  complete and checked, so a file the agent puts at its path is whole.
 * It is checked to have the size its store gives, the MD5 its store gives, if
   it gives one, and, for GRIB2, to start with ``GRIB`` and end with ``7777``.
   AWS gives each file's MD5 as its ETag, and NOMADS gives none.
 * A download that is cut off is resumed from where it stopped, with an HTTP
-  range request, up to three times, after 2 and then 4 seconds. A ``.part``
-  left by an earlier request that stopped is resumed too. A server that sends
-  the whole file again is fine.
-* A download that is complete but fails its checks is downloaded again from
-  the start, once.
+  range request. One that fails is tried again after 2 and then 4 seconds,
+  and fails after 3 attempts in a row that get no more of the file, so a slow
+  link that is cut off often but makes progress each time finishes. A
+  download is tried at most 50 times in all. A ``.part`` left by an earlier
+  request that stopped is resumed too, and one already of the store's size is
+  not downloaded again. A server that sends the whole file again is fine.
+* A download that was resumed, and is complete but fails its checks, is
+  downloaded again from the start, once, since its ``.part`` may have been of
+  another file. One that was not resumed fails.
 * If a file cannot be staged from its store, it is tried at the next store
   that has it.
 * A file already staged is kept if it has its store's size, or, if no store
   has it now, as when NOMADS has dropped its cycle, the size its manifest
   records, and passes its format's check. Its MD5 is not read again, since
-  that reads every file.
+  that reads every file, so its ``md5`` is the one its manifest records it was
+  checked against, if the manifest has it from the same store, or ``null``.
+* An error staging one file, such as a full disk, fails that file. The others
+  are staged, and the manifests written.
 
 Each run's directory gets ``manifest.json``, written last, and whole or not
-at all. It has the request as checked, the run's ``cycle`` and
-``source_cycle``, ``complete``, and its ``files``, each with its ``role``,
-``forecast_hour``, ``valid_time``, ``name``, ``format``, ``path``,
+at all. It lists every file staged in the directory: a request keeps the
+entries an earlier one wrote for files it does not ask for, such as the ICs
+when it asks only for LBCs. It has the latest request as checked, the run's
+``cycle`` and ``source_cycle``, ``complete``, whether no file listed failed,
+and its ``files``, ICs first, each with its ``role``, ``forecast_hour``,
+``valid_time``, ``name``, ``format``, ``path``, ``source_cycle``,
 ``status``, and where it came from and its ``size`` and ``md5``, or the
 ``errors`` that kept it from being staged:
 
@@ -280,6 +294,7 @@ at all. It has the request as checked, the run's ``cycle`` and
          "name": "gfs.t12z.pgrb2.1p00.f000",
          "format": "grib2",
          "path": "/path/to/stage/2024060112/ics/gfs.t12z.pgrb2.1p00.f000",
+         "source_cycle": "2024060112",
          "status": "downloaded",
          "store": "aws",
          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20240601/12/atmos/gfs.t12z.pgrb2.1p00.f000",

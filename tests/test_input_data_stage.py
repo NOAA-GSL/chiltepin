@@ -257,17 +257,69 @@ def test_a_part_that_is_too_long_is_started_again(tmp_path, server):
     os.makedirs(os.path.dirname(file["path"]))
     open(file["path"] + ".part", "wb").write(b"z" * 1500)
     assert stage_one(file)["status"] == "downloaded"
-    assert [r[2] for r in server.gets("/a/f000")] == ["bytes=1500-", None]
+    # Known to be too long, so not resumed
+    assert [r[2] for r in server.gets("/a/f000")] == [None]
 
 
-def test_a_wrong_download_is_downloaded_again_once(tmp_path, server):
+def test_a_part_that_is_whole_is_not_asked_for_again(tmp_path, server):
+    server.files["/a/f000"] = grib(1000)
+    file = plan_file(tmp_path, server)
+    os.makedirs(os.path.dirname(file["path"]))
+    open(file["path"] + ".part", "wb").write(server.files["/a/f000"])
+    staged = stage_one(file)
+    assert staged["status"] == "downloaded" and staged["bytes"] == 0
+    assert server.gets("/a/f000") == []
+
+
+def test_a_part_that_is_whole_with_no_size_is_started_again(tmp_path, server):
+    # A store that gives no size answers the range past the end with 416
+    server.files["/a/f000"] = grib(1000)
+    file = plan_file(tmp_path, server, size=None)
+    os.makedirs(os.path.dirname(file["path"]))
+    open(file["path"] + ".part", "wb").write(server.files["/a/f000"])
+    assert stage_one(file)["status"] == "downloaded"
+    assert [r[2] for r in server.gets("/a/f000")] == ["bytes=1000-", None]
+
+
+def test_a_wrong_resumed_download_is_downloaded_again_once(tmp_path, server):
     body = grib(1000)
     server.files["/a/f000"] = body
-    server.wrong["/a/f000"] = grib(1000, b"y")
     file = plan_file(tmp_path, server)
-    assert stage_one(file)["status"] == "downloaded"
+    # A part of another file, such as one a store had before it changed
+    os.makedirs(os.path.dirname(file["path"]))
+    open(file["path"] + ".part", "wb").write(grib(1000, b"y")[:400])
+    staged = stage_one(file)
+    assert staged["status"] == "downloaded" and staged["bytes"] == 1600
     assert open(file["path"], "rb").read() == body
-    assert len(server.gets("/a/f000")) == 2
+    assert [r[2] for r in server.gets("/a/f000")] == ["bytes=400-", None]
+
+
+def test_a_wrong_download_from_the_start_is_not_downloaded_again(tmp_path, server):
+    server.files["/a/f000"] = grib(1000)
+    server.wrong["/a/f000"] = grib(1000, b"y")
+    staged = stage_one(plan_file(tmp_path, server))
+    assert staged["errors"] == {
+        "a": "the download is wrong: its MD5 is not the one the store gives"
+    }
+    assert len(server.gets("/a/f000")) == 1
+
+
+def test_a_slow_link_that_makes_progress_keeps_going(tmp_path, server):
+    # Cut off seven times, each after more of the file, beyond 3 attempts
+    server.files["/a/f000"] = grib(8000)
+    server.cut["/a/f000"] = [1000, 7]
+    staged = stage_one(plan_file(tmp_path, server))
+    assert staged["status"] == "downloaded"
+    assert len(server.gets("/a/f000")) == 8
+
+
+def test_a_download_cut_off_too_often_stops(tmp_path, server, monkeypatch):
+    monkeypatch.setattr(_stage, "MAX_ATTEMPTS", 4)
+    server.files["/a/f000"] = grib(8000)
+    server.cut["/a/f000"] = [1000, 7]
+    staged = stage_one(plan_file(tmp_path, server))
+    assert staged["errors"] == {"a": "it was cut off 4 times"}
+    assert staged["bytes"] == 4000
 
 
 def test_a_download_wrong_twice_fails(tmp_path, server):
@@ -425,14 +477,20 @@ def test_a_staged_file_is_kept(tmp_path, server):
     file = plan_file(tmp_path, server)
     assert stage_one(file)["status"] == "downloaded"
     md5 = hashlib.md5(server.files["/a/f000"]).hexdigest()
+    # Without a manifest, it is not known to have been checked
     assert stage_one(file) == {
         "status": "reused",
         "store": "a",
         "url": f"{server.url}/a/f000",
         "size": 300,
-        "md5": md5,
+        "md5": None,
         "bytes": 0,
     }
+    # With its manifest's entry, it has the MD5 it was checked against
+    recorded = {"store": "a", "url": f"{server.url}/a/f000", "size": 300, "md5": md5}
+    assert stage_one(file, recorded)["md5"] == md5
+    # Unless the entry is of another store's file
+    assert stage_one(file, {**recorded, "store": "b"})["md5"] is None
     assert len(server.gets("/a/f000")) == 1
     # One of another size, or cut off, is staged again
     with open(file["path"], "ab") as stream:
@@ -466,6 +524,42 @@ def test_a_staged_file_no_store_has_now_is_kept_as_its_manifest_records(
     assert stage_one(gone, {**recorded, "size": 301})["status"] == "failed"
 
 
+def test_a_copy_that_fails_leaves_no_part(tmp_path, monkeypatch):
+    def fail(source, destination):
+        open(destination, "wb").write(b"GRIB")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_stage.shutil, "copyfile", fail)
+    part = tmp_path / "f.part"
+    assert _stage.copy(str(tmp_path / "src"), str(part), 10, "grib2") == {
+        "error": "copying it failed: OSError: No space left on device"
+    }
+    assert not part.exists()
+
+
+def test_an_error_staging_a_file_fails_only_that_file(tmp_path, server, monkeypatch):
+    server.files["/a/f000"] = grib(100)
+
+    def full(source, destination):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_stage.os, "replace", full)
+    assert stage_one(plan_file(tmp_path, server)) == {
+        "status": "failed",
+        "errors": {"staging": "OSError: No space left on device"},
+        "bytes": 0,
+    }
+
+    def bare(source, destination):
+        raise OSError("disk gone")
+
+    # One without a strerror says what it is
+    monkeypatch.setattr(_stage.os, "replace", bare)
+    assert stage_one(plan_file(tmp_path, server))["errors"] == {
+        "staging": "OSError: disk gone"
+    }
+
+
 def test_a_directory_that_cannot_be_made_fails_the_file(tmp_path, server):
     server.files["/a/f000"] = grib(100)
     blocker = tmp_path / "2024060112"
@@ -478,13 +572,13 @@ def test_a_directory_that_cannot_be_made_fails_the_file(tmp_path, server):
 
 
 def test_manifests_are_written_whole_and_read_back(tmp_path):
-    manifest = {"cycle": "2024060112", "files": [{"name": "a", "size": 1}]}
+    manifest = {"cycle": "2024060112", "files": [{"path": "/r/a", "size": 1}]}
     path = _stage.write_manifest(str(tmp_path / "run"), manifest)
     assert path == str(tmp_path / "run" / "manifest.json")
     assert json.loads(open(path).read()) == manifest
     assert sorted(os.listdir(tmp_path / "run")) == ["manifest.json"]
     assert _stage.read_manifest(str(tmp_path / "run")) == {
-        "a": {"name": "a", "size": 1}
+        "/r/a": {"path": "/r/a", "size": 1}
     }
     # A manifest that is missing or cannot be read has nothing
     assert _stage.read_manifest(str(tmp_path / "none")) == {}
@@ -530,6 +624,7 @@ def test_every_run_is_staged_and_has_a_manifest(tmp_path, server):
         "name",
         "format",
         "path",
+        "source_cycle",
         "status",
         "store",
         "url",
@@ -540,6 +635,39 @@ def test_every_run_is_staged_and_has_a_manifest(tmp_path, server):
     assert later["complete"] is False
     assert later["files"][0]["status"] == "failed"
     assert later["files"][0]["errors"] == {"a": "the store does not have it"}
-    # Staged again, the files are kept, as the manifest records them
+    # Staged again, the files are kept, with the MD5 the manifest records
     again = _stage.stage([first], {"source": "GFS"}, False, 5, "test", 2)
     assert [answer["status"] for answer in again[0]["files"]] == ["reused"] * 2
+    assert again[0]["files"][0]["md5"] == entry["md5"]
+    assert entry["md5"] is not None
+
+
+def test_a_run_s_manifest_keeps_what_another_request_staged(tmp_path, server):
+    for hour in ("f000", "f006"):
+        server.files[f"/a/{hour}"] = grib(100)
+    ics = plan_file(tmp_path, server, "f000")
+    lbc = plan_file(tmp_path, server, "f006")
+    lbc.update(role="lbcs", forecast_hour=6)
+    lbc["path"] = str(tmp_path / "2024060112" / "lbcs" / "f006")
+    run = {"cycle": "2024060112", "source_cycle": "2024060112"}
+    # The boundaries first, then the initial conditions, in two requests
+    _stage.stage([{**run, "files": [lbc]}], {"ics_or_lbcs": "lbcs"}, False, 5, "t", 2)
+    (result,) = _stage.stage(
+        [{**run, "files": [ics]}], {"ics_or_lbcs": "ics"}, False, 5, "t", 2
+    )
+    manifest = json.loads(open(result["manifest"]).read())
+    # Both are listed, the initial conditions first, as the last request wrote it
+    assert [entry["path"] for entry in manifest["files"]] == [ics["path"], lbc["path"]]
+    assert manifest["ics_or_lbcs"] == "ics" and manifest["complete"] is True
+    # The answer is of this request's files alone
+    assert len(result["files"]) == 1
+    # A file of the same name in each role's directory is listed twice
+    twin = plan_file(tmp_path, server, "f006")
+    twin["path"] = str(tmp_path / "2024060112" / "ics" / "f006")
+    (result,) = _stage.stage([{**run, "files": [twin]}], {}, False, 5, "t", 2)
+    manifest = json.loads(open(result["manifest"]).read())
+    assert [entry["path"] for entry in manifest["files"]] == [
+        ics["path"],
+        twin["path"],
+        lbc["path"],
+    ]

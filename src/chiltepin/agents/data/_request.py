@@ -292,6 +292,11 @@ def _own_store(store: Dict[str, Any], number: int, grid: Dict[str, Any]) -> Dict
     if kind == "url":
         if not template.startswith(("http://", "https://")):
             raise ValueError(f"{where} url must start with http:// or https://")
+        if "@" in template.split("/", 3)[2]:
+            raise ValueError(
+                f"{where} url must not hold a user name or password, which would "
+                "be recorded in the result and the manifests"
+            )
         place = template.rstrip("/")
     else:
         place = os.path.expanduser(template)
