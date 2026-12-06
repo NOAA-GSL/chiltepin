@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Start a local model for the MPAS mesh agent's prompt test, on the Slurm
-# cluster's frontend, where the compute nodes running the agent's tasks can
-# reach it. No credentials are needed.
+# Start a local model for the prompt tests of the MPAS mesh agent and the input
+# data agent, on the Slurm cluster's frontend, where the compute nodes running
+# the agents' tasks can reach it. No credentials are needed.
 #
 # usage: start-ollama.sh DIR MODEL VERSION SHA256 [PYTHON [REASONING]]
 #
@@ -13,15 +13,17 @@
 #   VERSION    the Ollama release, such as 0.40.16
 #   SHA256     that release's checksum for ollama-linux-amd64.tar.zst
 #   PYTHON     optionally, a Python with chiltepin[llm], which reads a first
-#              prompt as the agent does
+#              prompt as each agent does
 #   REASONING  the reasoning effort it reads it with, as the test does, by
 #              default none
 #
 # The model is copied as "chiltepin-test" at temperature 0, so its answers
 # repeat, and loaded before the test, which then needs no time to load it.
-# With PYTHON, a prompt is read as the agent reads one, so the agent's
-# instructions, which every prompt starts with, are already processed and kept
-# by Ollama, and the test's first prompt is not slower than its timeout.
+# With PYTHON, a prompt is read as each agent reads one, so each agent's
+# instructions, which its prompts start with, are already processed and kept
+# by Ollama, and its test's first prompt is not slower than its timeout. Ollama
+# keeps them in a slot each, and answers a prompt from the slot that starts as
+# it does, so neither agent's prompts throw the other's away.
 # DIR/ollama.env sets OLLAMA_API_BASE for the tasks that call it.
 set -euo pipefail
 
@@ -43,9 +45,10 @@ if [ ! -x bin/ollama ]; then
     rm ollama.tar.zst
 fi
 
-# Listen on every interface, so the compute nodes reach the frontend. One
-# request at a time, with the model kept loaded until the server stops.
-OLLAMA_MODELS="$dir/models" OLLAMA_HOST=0.0.0.0:11434 OLLAMA_NUM_PARALLEL=1 \
+# Listen on every interface, so the compute nodes reach the frontend. Two
+# slots, one for each agent's instructions, with the model kept loaded until
+# the server stops.
+OLLAMA_MODELS="$dir/models" OLLAMA_HOST=0.0.0.0:11434 OLLAMA_NUM_PARALLEL=2 \
     OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_KEEP_ALIVE=-1 \
     setsid nohup bin/ollama serve > serve.log 2>&1 < /dev/null &
 for _ in $(seq 60); do
@@ -66,8 +69,8 @@ curl -sf "$api/api/generate" \
     > /dev/null
 echo "Loaded the model in $((SECONDS - start)) s"
 if [ -n "$python" ]; then
+    # A failure here is not the tests', which report their own
     start=$SECONDS
-    # A failure here is not the test's, which reports its own
     if OLLAMA_API_BASE="http://$api" "$python" -c '
 import sys
 from chiltepin.agents.mpas._mesh_prompt import ask
@@ -75,9 +78,22 @@ reasoning = None if sys.argv[1] == "default" else sys.argv[1]
 print(ask("A global 120 km mesh", "ollama_chat/chiltepin-test", timeout=1800,
           reasoning_effort=reasoning).model_dump_json())
 ' "$reasoning"; then
-        echo "Read a first prompt in $((SECONDS - start)) s"
+        echo "Read a first mesh prompt in $((SECONDS - start)) s"
     else
-        echo "Reading a first prompt failed after $((SECONDS - start)) s" >&2
+        echo "Reading a first mesh prompt failed after $((SECONDS - start)) s" >&2
+    fi
+    start=$SECONDS
+    if OLLAMA_API_BASE="http://$api" "$python" -c '
+import sys
+from chiltepin.agents.data import _prompt
+_prompt.TIMEOUT = 1800
+reasoning = None if sys.argv[1] == "default" else sys.argv[1]
+print(_prompt.read("GFS for a global run at 12Z yesterday",
+                   "ollama_chat/chiltepin-test", reasoning))
+' "$reasoning"; then
+        echo "Read a first input data prompt in $((SECONDS - start)) s"
+    else
+        echo "Reading a first input data prompt failed after $((SECONDS - start)) s" >&2
     fi
 fi
 
