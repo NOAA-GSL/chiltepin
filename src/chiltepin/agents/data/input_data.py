@@ -518,7 +518,7 @@ class _InputDataBehavior:
         store's, its MD5 is the one an AWS ETag gives, and a GRIB2 file starts
         with ``GRIB`` and ends with ``7777``. A download that is cut off is
         resumed. A file that fails at one store is taken from the next that
-        has it. Each run's directory gets a ``manifest.json``, written last,
+        has it. Each run's directory gets an ``input_data.json``, written last,
         that lists its files.
 
         Parameters
@@ -542,7 +542,7 @@ class _InputDataBehavior:
             ``"failed"``, its ``store``, ``url`` or ``source_path``, ``size``
             and ``md5``, the MD5 checked, or None, or, if it failed, its
             ``errors``, by store. Each run has its ``manifest``, the path of
-            its ``manifest.json``. The result has ``downloaded``, ``copied``
+            its ``input_data.json``. The result has ``downloaded``, ``copied``
             and ``reused``, how many files were, ``bytes_staged``, the bytes
             downloaded or copied now, ``unavailable``, the ``path`` and
             ``errors`` of each file that failed, and ``complete``.

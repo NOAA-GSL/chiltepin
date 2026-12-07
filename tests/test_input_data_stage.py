@@ -597,15 +597,15 @@ def test_a_directory_that_cannot_be_made_fails_the_file(tmp_path, server):
 def test_manifests_are_written_whole_and_read_back(tmp_path):
     manifest = {"cycle": "2024060112", "files": [{"path": "/r/a", "size": 1}]}
     path = _stage.write_manifest(str(tmp_path / "run"), manifest)
-    assert path == str(tmp_path / "run" / "manifest.json")
+    assert path == str(tmp_path / "run" / "input_data.json")
     assert json.loads(open(path).read()) == manifest
-    assert sorted(os.listdir(tmp_path / "run")) == ["manifest.json"]
+    assert sorted(os.listdir(tmp_path / "run")) == ["input_data.json"]
     assert _stage.read_manifest(str(tmp_path / "run")) == {
         "/r/a": {"path": "/r/a", "size": 1}
     }
     # A manifest that is missing or cannot be read has nothing
     assert _stage.read_manifest(str(tmp_path / "none")) == {}
-    (tmp_path / "run" / "manifest.json").write_text("{not json")
+    (tmp_path / "run" / "input_data.json").write_text("{not json")
     assert _stage.read_manifest(str(tmp_path / "run")) == {}
 
 
@@ -632,8 +632,8 @@ def test_every_run_is_staged_and_has_a_manifest(tmp_path, server):
     second = {"cycle": "2024060200", "source_cycle": "2024060200", "files": [lost]}
     results = _stage.stage([first, second], {"source": "GFS"}, False, 5, "test", 2)
     assert [run["manifest"] for run in results] == [
-        str(tmp_path / "2024060112" / "manifest.json"),
-        str(tmp_path / "2024060200" / "manifest.json"),
+        str(tmp_path / "2024060112" / "input_data.json"),
+        str(tmp_path / "2024060200" / "input_data.json"),
     ]
     assert [answer["status"] for answer in results[0]["files"]] == ["downloaded"] * 2
     manifest = json.loads(open(results[0]["manifest"]).read())

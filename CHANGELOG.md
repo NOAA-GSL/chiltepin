@@ -100,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `fetch_input_data` stages the files on the `service` resource: each is downloaded or
     copied to a `.part` file, resumed if it is cut off, checked against its store's size and
     MD5 and as GRIB2, and renamed into place. Files already staged are kept, a file that fails
-    at one store is taken from the next, and each run gets a `manifest.json` of its files. A
+    at one store is taken from the next, and each run gets an `input_data.json` of its files. A
     request that cannot stage every file stages the others and raises, unless it allows that
   - A request's `stores` can include its own, with a `url` or a `path` template, whose files
     are copied
@@ -113,6 +113,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     such as "yesterday" or "last tuesday", and the agent works out the time, in the time zone
     the prompt names. What the prompt does not say is given a default, which the result
     reports, and a request that cannot be made is told to the model, which is asked once more
+- **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
+  `ungrib` and runs it on the input data agent's files
+  - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
+    the `compute` resource, with WPS's CMake build and the GRIB libraries it bundles, in a
+    directory the caller gives, such as an experiment's own. CMake finds the compilers, from
+    `FC` and `CC` or `PATH`, and the agent gives WPS the flags it needs for the Fortran
+    compiler found (GNU, Intel oneAPI and Classic, NVHPC and PGI, and Cray), in place of
+    `configure_new`'s stanzas. `.installed` records the compilers
+  - `run_ungrib` reads a run's `input_data.json` and runs `ungrib` once, on its ICs and LBCs
+    together, through uwtools' ungrib driver, with WPS's Vtable for the source and grid or a
+    request's own, which is copied into the run. It runs in a new directory that replaces
+    `run_dir` only once every intermediate file is there
+  - Each run's `ungrib.json` records the WPS version, the Vtable and GRIB files it read, with
+    their MD5s, and the intermediate files it made. A run of the same files, Vtable and WPS
+    version is reused unless `overwrite=True`
+- **Experiment Directories**: `chiltepin.experiment.Experiment` names the paths of an
+  experiment directory, which a workflow's agents share: its tools, meshes, and each cycle's
+  input data and steps
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra
@@ -125,7 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `endpoint.login(interactive=False)`, never prompt for authentication, for CI
 - **Endpoint Status**: `endpoint.is_online()` says whether an endpoint is online to the
   Compute service
-- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.21.0`
+- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.21.0,<2.22`. 2.22 supports
+  only Python 3.11 and later, and its ungrib driver takes no cycle
 - **Test Dependencies**: The `test` extra declares `pillow` and `requests`, which the tests
   import directly. They were installed only as dependencies of matplotlib and globus-sdk
 

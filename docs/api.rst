@@ -62,6 +62,13 @@ Agent Runtime Module
    :members:
    :show-inheritance:
 
+Experiment Module
+-----------------
+
+.. automodule:: chiltepin.experiment
+   :members:
+   :show-inheritance:
+
 Data Module
 -----------
 

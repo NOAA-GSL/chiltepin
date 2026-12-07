@@ -7,7 +7,7 @@ ETag gives, if it gives one, and a GRIB2 file starts with ``GRIB`` and ends
 with ``7777``. A download that is cut off is resumed from where it stopped, with
 an HTTP range request. A file already staged, of the size its store gives or
 its run's manifest records, is kept. Each run's directory gets a
-``manifest.json`` of its files, written last. It imports only the standard
+``input_data.json`` of its files, written last. It imports only the standard
 library and chiltepin's own modules.
 """
 
@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from chiltepin.agents.data import _http
 
 PART = ".part"
-MANIFEST = "manifest.json"
+MANIFEST = "input_data.json"
 # How much of a file is read or written at once
 CHUNK = 1 << 20
 # The most times a download is tried, however much each gets of it

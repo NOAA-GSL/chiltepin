@@ -137,12 +137,14 @@ The test suite is organized into several files:
 * ``test_agents_package.py`` - Import and serialization compatibility for the agents package
 * ``test_endpoint.py`` - Tests for Globus Compute endpoint management (Linux only, except platform-check tests)
 * ``test_data.py`` - Tests for data handling utilities
+* ``test_experiment.py`` - Tests for the layout of an experiment directory
 * ``test_parsl_hello.py`` - Basic Parsl integration tests
 * ``test_parsl_mpi.py`` - MPI-enabled Parsl integration tests
 * ``test_globus_compute_hello.py`` - Basic Globus Compute integration tests (Linux only)
 * ``test_globus_compute_mpi.py`` - MPI-enabled Globus Compute integration tests (Linux only)
 * ``test_mpas_*.py`` - Tests for the MPAS mesh agent, as described below
 * ``test_input_data_*.py`` - Tests for the input data agent, as described below
+* ``test_wps_*.py`` - Tests for the WPS agent, as described below
 
 MPAS Mesh Agent Tests
 ---------------------
@@ -244,6 +246,23 @@ in, except the last three:
 * ``test_input_data_from_prompt.py`` - Real requests from prompts, read by a
   real LLM, which runs only with ``--config`` and ``CHILTEPIN_TEST_LLM_ENV``,
   as ``test_mpas_mesh_from_prompt.py`` does. It downloads nothing.
+
+WPS Agent Tests
+---------------
+
+The WPS agent's tests run without ``--config``, with WPS and ``ungrib`` stood
+in, except the last:
+
+* ``test_wps_ungrib_config.py`` - Reading input data manifests, choosing
+  Vtables, and uwtools' ungrib configuration
+* ``test_wps_agent.py`` - The agent's actions
+* ``test_wps_ungrib.py`` - A real build of WPS and runs of ``ungrib``, by a
+  launched agent, which runs only with ``--config``. A
+  launched input data agent's ``service`` resource downloads two 1 degree GFS
+  files from Amazon Web Services, about 90 MB, and WPS's source from GitHub.
+  The ``compute`` resource builds WPS, which needs CMake 3.20 or newer, and C,
+  C++ and Fortran compilers, with a Fortran compiler the agent has settings
+  for, and runs ``ungrib`` twice, the second time reusing the first run.
 
 Docker Container Testing
 ------------------------

@@ -239,7 +239,7 @@ Actions
    ``"reused"`` or ``"failed"``. A file that was staged has the ``store`` and
    ``url`` or ``source_path`` it came from, its ``size``, and ``md5``, the MD5
    it was checked against when it was downloaded, or ``null``. One that failed
-   has ``errors``, by store. Each run has its ``manifest``, the path of its ``manifest.json``.
+   has ``errors``, by store. Each run has its ``manifest``, the path of its ``input_data.json``.
    The result has ``downloaded``, ``copied`` and ``reused``, how many files
    were, ``bytes_staged``, the bytes downloaded or copied now, ``unavailable``,
    the ``path`` and ``errors`` of each file that failed, and ``complete``.
@@ -370,8 +370,9 @@ Each file is staged on its own, at most ``connections`` at once:
 * An error staging one file, such as a full disk, fails that file. The others
   are staged, and the manifests written.
 
-Each run's directory gets ``manifest.json``, written last, and whole or not
-at all. It lists every file staged in the directory: a request keeps the
+Each run's directory gets ``input_data.json``, written last, and whole or not
+at all. It is named after the agent, since the steps after it, such as
+``ungrib``, work in the same run directory and write their own. It lists every file staged in the directory: a request keeps the
 entries an earlier one wrote for files it does not ask for, such as the ICs
 when it asks only for LBCs. It has the latest request as checked, the run's
 ``cycle`` and ``source_cycle``, ``complete``, whether no file listed failed,

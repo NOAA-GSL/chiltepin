@@ -243,7 +243,7 @@ def stand_in_staging(monkeypatch, behavior, statuses=None, error=None):
                         }
                     )
             directory = cycle["files"][0]["path"].rsplit("/", 2)[0]
-            runs.append({"manifest": f"{directory}/manifest.json", "files": files})
+            runs.append({"manifest": f"{directory}/input_data.json", "files": files})
         return done_future(runs)
 
     monkeypatch.setattr(behavior, "_stage_files", Mock(side_effect=stage))
@@ -262,7 +262,7 @@ async def test_a_request_s_files_are_staged_on_service(monkeypatch, behavior):
     # The stores' answers went along to the staging
     assert cycles[0]["files"][0]["size"] == 100
     (cycle,) = result["cycles"]
-    assert cycle["manifest"] == "/stage/2024060112/manifest.json"
+    assert cycle["manifest"] == "/stage/2024060112/input_data.json"
     first = cycle["files"][0]
     assert {key: first[key] for key in ("status", "store", "url", "size", "md5")} == {
         "status": "downloaded",
@@ -298,7 +298,7 @@ async def test_files_that_cannot_be_staged_fail_the_request(monkeypatch, behavio
     assert message.startswith("2 of 3 files could not be staged (")
     assert "gfs.t12z.pgrb2.1p00.f006: aws: HTTP 401 No" in message
     assert "The others are staged" in message
-    assert "/stage/2024060112/manifest.json" in message
+    assert "/stage/2024060112/input_data.json" in message
     assert "Ask again to stage only what is missing" in message
 
 
@@ -316,10 +316,10 @@ async def test_the_manifests_of_the_runs_that_failed_are_named(monkeypatch, beha
     with pytest.raises(RuntimeError) as info:
         await behavior.fetch_input_data(request)
     message = str(info.value)
-    assert "/stage/2024060100/manifest.json" not in message
+    assert "/stage/2024060100/input_data.json" not in message
     assert (
-        "/stage/2024060106/manifest.json, /stage/2024060112/manifest.json, "
-        "/stage/2024060118/manifest.json, ..." in message
+        "/stage/2024060106/input_data.json, /stage/2024060112/input_data.json, "
+        "/stage/2024060118/input_data.json, ..." in message
     )
 
 
