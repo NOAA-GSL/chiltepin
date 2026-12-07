@@ -3,7 +3,6 @@
 
 import json
 import os
-import struct
 from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import Mock
@@ -312,7 +311,6 @@ def stand_in_ungrib(monkeypatch, behavior, answer=None, error=None):
         for output in made["outputs"]:
             Path(output["path"]).parent.mkdir(parents=True, exist_ok=True)
             Path(output["path"]).write_text("intermediate")
-            output["fields"] = {"TT": [100000.0]}
         Path(run_dir, "ungrib.json").write_text(json.dumps(made))
         return done_future(made)
 
@@ -591,42 +589,12 @@ async def test_an_ungrib_that_fails_is_reported(monkeypatch, behavior, tmp_path)
 # The task, with uwtools' driver stood in
 
 
-def intermediate(path, *names):
-    """Write an intermediate file with fields of these names, as ungrib does."""
-
-    def record(body):
-        return struct.pack(">i", len(body)) + body + struct.pack(">i", len(body))
-
-    parts = []
-    for name in names:
-        header = struct.pack(
-            ">24sf32s9s25s46sfiii",
-            b"2024",
-            0.0,
-            b"",
-            name.encode(),
-            b"",
-            b"",
-            1.0,
-            1,
-            1,
-            0,
-        )
-        parts += [
-            record(struct.pack(">i", 5)),
-            record(header),
-            record(b"proj"),
-            record(b"wind"),
-            record(b"data"),
-        ]
-    Path(path).write_bytes(b"".join(parts))
-
-
 class FakeUngrib:
     """Stand in for uwtools' Ungrib driver, which writes what a run would."""
 
     runs = []
     outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
+    content = b"intermediate"
     done = True
 
     def __init__(self, cycle, config):
@@ -636,7 +604,7 @@ class FakeUngrib:
         FakeUngrib.runs.append((self.cycle, self.config))
         rundir = Path(self.config["ungrib"]["rundir"])
         for name in FakeUngrib.outputs:
-            intermediate(rundir / name, "TT", "PSFC")
+            (rundir / name).write_bytes(FakeUngrib.content)
         (rundir / "Vtable").symlink_to(self.config["ungrib"]["vtable"])
         (rundir / "ungrib.log").write_text("Ungrib log\nthe end of it")
         if FakeUngrib.done:
@@ -649,6 +617,7 @@ def fake_uwtools(monkeypatch):
 
     FakeUngrib.runs = []
     FakeUngrib.outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
+    FakeUngrib.content = b"intermediate"
     FakeUngrib.done = True
     monkeypatch.setattr(uwtools.api.ungrib, "Ungrib", FakeUngrib)
     return FakeUngrib
@@ -685,7 +654,7 @@ def test_the_task_runs_ungrib_beside_the_run_dir(fake_uwtools, behavior, tmp_pat
     assert rundir.name.startswith(".ungrib.new-")
     run = tmp_path / "2024060112" / "ungrib"
     assert sorted(os.listdir(tmp_path / "2024060112")) == ["ungrib"]
-    assert record["outputs"][0]["fields"] == {"TT": [1.0], "PSFC": [1.0]}
+    assert "fields" not in record["outputs"][0]
     assert json.loads((run / "ungrib.json").read_text()) == record
     assert (run / "FILE:2024-06-01_18").is_file()
 
@@ -750,7 +719,16 @@ def test_a_run_that_makes_too_little_fails_and_leaves_nothing(
     fake_uwtools.outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
     fake_uwtools.done = False
     answer = _WPSBehavior._run_ungrib.func(behavior, *args)
-    assert answer["error"].startswith("ungrib made no its done file")
+    assert answer["error"].startswith("ungrib failed. The end of its log:")
+    # Or that writes empty files, as it does with a Vtable that matches nothing
+    fake_uwtools.done = True
+    fake_uwtools.content = b""
+    answer = _WPSBehavior._run_ungrib.func(behavior, *args)
+    assert answer["error"].startswith(
+        "ungrib made FILE:2024-06-01_12, FILE:2024-06-01_18 empty, as it does when "
+        "its Vtable matches none of the GRIB files' fields. The end of its log:"
+    )
+    assert os.listdir(tmp_path / "2024060112") == []
 
 
 def test_a_run_that_raises_is_an_error(monkeypatch, fake_uwtools, behavior, tmp_path):

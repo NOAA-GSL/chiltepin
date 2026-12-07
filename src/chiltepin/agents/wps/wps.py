@@ -42,7 +42,7 @@ class _WPSBehavior:
     ``install_wps()`` builds WPS's ungrib, without WRF, with WPS's CMake build,
     in a directory of an experiment's own. ``run_ungrib()`` runs it, through
     uwtools' ungrib driver, on the GRIB files the input data agent staged for a
-    run, and reports the fields of each intermediate file it writes.
+    run, and checks it made each intermediate file.
     """
 
     def __init__(self, wps_version: str = WPS_VERSION, build_jobs: int = 4):
@@ -353,8 +353,6 @@ class _WPSBehavior:
         """
         from uwtools.api.ungrib import Ungrib
 
-        from chiltepin.agents.wps import _intermediate
-
         final = Path(run_dir)
         build = final.with_name(f".{final.name}.new-{uuid.uuid4().hex[:8]}")
         build.mkdir(parents=True)
@@ -374,16 +372,27 @@ class _WPSBehavior:
             ).run()
             made = _ungrib.outputs(str(build), times)
             missing = [Path(path).name for path in made if not os.path.isfile(path)]
-            if missing or not (build / "runscript.ungrib.done").is_file():
+            empty = [
+                Path(path).name
+                for path in made
+                if os.path.isfile(path) and os.path.getsize(path) == 0
+            ]
+            problem = None
+            # uwtools writes the done file only if ungrib exits 0
+            if not (build / "runscript.ungrib.done").is_file():
+                problem = "ungrib failed"
+            elif missing:
+                problem = f"ungrib made no {', '.join(missing)}"
+            elif empty:
+                problem = (
+                    f"ungrib made {', '.join(empty)} empty, as it does when its "
+                    "Vtable matches none of the GRIB files' fields"
+                )
+            if problem is not None:
                 log = _ungrib.tail(str(build / "ungrib.log")) or _ungrib.tail(
                     str(build / "runscript.ungrib.out")
                 )
-                lacking = ", ".join(missing) or "its done file"
-                return {
-                    "error": f"ungrib made no {lacking}. The end of its log:\n{log}"
-                }
-            for output, path in zip(record["outputs"], made):
-                output["fields"] = _intermediate.summary(path)
+                return {"error": f"{problem}. The end of its log:\n{log}"}
             if custom_vtable is not None:
                 # uwtools links the Vtable by its absolute path, which moves
                 # with the directory, so the link is made relative
@@ -461,9 +470,8 @@ class _WPSBehavior:
             the ``vtable`` read, its ``name``, ``source`` path and ``md5``, the
             ``input_data`` manifest, the ``inputs``, each GRIB file's ``path``,
             ``size`` and ``md5``, the ``start``, ``stop`` and ``step_hours``,
-            and the ``outputs``, each intermediate file's ``path``,
-            ``valid_time`` and ``fields``, by name, with their levels. The
-            result also has ``run_dir``, ``record``, the path of
+            and the ``outputs``, each intermediate file's ``path`` and
+            ``valid_time``. The result also has ``run_dir``, ``record``, the path of
             ``ungrib.json``, and ``reused``.
 
         Raises

@@ -57,10 +57,6 @@ async def test_real_ungrib_of_gfs(
     ]
     for output in first["outputs"]:
         assert Path(output["path"]).stat().st_size > 0
-        fields = output["fields"]
-        # Temperature on pressure levels, and the surface
-        assert "TT" in fields and len(fields["TT"]) > 20
-        assert "PSFC" in fields and "PMSL" in fields
     record = json.loads((run / "ungrib.json").read_text())
     assert record["outputs"] == first["outputs"]
     installed = (experiment.tools / "wps" / "4.7.0" / ".installed").read_text()

@@ -126,8 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     request's own, which is copied into the run. It runs in a new directory that replaces
     `run_dir` only once every intermediate file is there
   - Each run's `ungrib.json` records the WPS version, the Vtable and GRIB files it read, with
-    their MD5s, and the fields and levels of each intermediate file. A run of the same files,
-    Vtable and WPS version is reused unless `overwrite=True`
+    their MD5s, and the intermediate files it made. A run of the same files, Vtable and WPS
+    version is reused unless `overwrite=True`
 - **Experiment Directories**: `chiltepin.experiment.Experiment` names the paths of an
   experiment directory, which a workflow's agents share: its tools, meshes, and each cycle's
   input data and steps

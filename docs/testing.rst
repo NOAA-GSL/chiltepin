@@ -253,7 +253,6 @@ WPS Agent Tests
 The WPS agent's tests run without ``--config``, with WPS and ``ungrib`` stood
 in, except the last:
 
-* ``test_wps_intermediate.py`` - Reading the fields of WPS intermediate files
 * ``test_wps_ungrib_config.py`` - Reading input data manifests, choosing
   Vtables, and uwtools' ungrib configuration
 * ``test_wps_agent.py`` - The agent's actions

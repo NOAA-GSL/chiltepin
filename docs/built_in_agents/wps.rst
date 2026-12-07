@@ -203,8 +203,10 @@ and writes one intermediate file for each time, ``FILE:YYYY-MM-DD_HH``, in
 same whole number of hours apart.
 
 ``ungrib`` runs in a new directory beside ``run_dir``, ``.<name>.new-<id>``,
-which takes ``run_dir``'s place once every intermediate file is there. A run
-that fails is removed and leaves ``run_dir`` as it was.
+which takes ``run_dir``'s place once it has succeeded: ``ungrib`` exited 0 and
+wrote every intermediate file, none of them empty. ``ungrib`` exits 0 even
+when its Vtable matches none of the GRIB files' fields, but then writes empty
+files. A run that fails is removed, and leaves ``run_dir`` as it was.
 
 A run that read the same files, by the paths, sizes and MD5s the manifest
 lists, with the same Vtable, by its name, path and MD5, and the same WPS
@@ -240,10 +242,9 @@ By default it is WPS's own for the input data's source and grid:
      - ``awp130pgrb``, ``awip32``
      - ``Vtable.RAP.pressure.ncep``
 
-These Vtables read what each product holds, and the record lists the fields
-each intermediate file has, so a later step can check for what it needs.
-Which fields a model needs depends on the model. For MPAS's initial
-conditions, which need soil fields:
+These Vtables read what each product holds. Which fields a model needs
+depends on the model, and the agent does not check for them. For MPAS's
+initial conditions, which need soil fields:
 
 * GFS and RAP ``wrfnat`` files give the soil fields.
 * ``Vtable.RAP.pressure.ncep`` has no soil fields, so HRRR ``wrfprs`` and
@@ -283,10 +284,7 @@ The record
    between them.
 
 ``outputs``
-   The intermediate files, each with its ``path``, ``valid_time`` and
-   ``fields``: each field's name, such as ``TT``, with its levels, in Pa for
-   pressure levels, and as WPS numbers the others, such as ``200100`` for the
-   surface.
+   The intermediate files, each with its ``path`` and ``valid_time``.
 
 Deployment Example
 ------------------
@@ -346,7 +344,7 @@ none of them:
                    }
                )
                for output in run["outputs"]:
-                   print(output["path"], sorted(output["fields"]))
+                   print(output["path"], output["valid_time"])
 
 
    asyncio.run(main())

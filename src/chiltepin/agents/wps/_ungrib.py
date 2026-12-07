@@ -14,8 +14,8 @@ import os
 from typing import Any, Dict, List, Optional
 
 # The Vtable WPS has for each source and grid, by the levels and fields the
-# grid's files hold. Pressure-level RAP and HRRR files read with
-# Vtable.RAP.pressure.ncep give no soil fields, since it has none.
+# grid's files hold. Vtable.RAP.pressure.ncep has no soil fields, so
+# pressure-level RAP and HRRR files read with it give none.
 DEFAULT_VTABLES = {
     ("GFS", "0p25"): "Vtable.GFS",
     ("GFS", "0p50"): "Vtable.GFS",
