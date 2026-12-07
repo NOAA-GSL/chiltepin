@@ -159,6 +159,24 @@ def test_each_compiler_s_settings_make_big_endian_files():
         ), path
 
 
+async def test_the_behavior_is_picklable_while_requests_wait():
+    """Task submission pickles the behavior while an install holds its lock."""
+    import asyncio
+    import pickle
+
+    behavior = _WPSBehavior(build_jobs=8)
+    lock = behavior._install_locks.setdefault("/exp/tools/wps/4.7.0", asyncio.Lock())
+    await lock.acquire()
+    waiter = asyncio.create_task(lock.acquire())
+    await asyncio.sleep(0.05)
+    restored = pickle.loads(pickle.dumps(behavior))
+    assert (restored.wps_version, restored.build_jobs) == ("4.7.0", 8)
+    assert restored._install_locks == {}
+    lock.release()
+    await waiter
+    lock.release()
+
+
 async def test_wps_is_built_on_service_and_compute(monkeypatch, behavior, tmp_path):
     wps_dir = tmp_path / "wps"
     calls = stand_in_builds(monkeypatch, behavior, wps_dir)

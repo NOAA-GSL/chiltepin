@@ -79,6 +79,21 @@ class _WPSBehavior:
         # Serializes the builds of each WPS directory
         self._install_locks: Dict[str, asyncio.Lock] = {}
 
+    def __getstate__(self) -> Dict[str, Any]:
+        """Return picklable state for task submission.
+
+        Task methods send ``self`` to workers. A lock with waiting requests cannot
+        be pickled, and workers do not need the locks.
+        """
+        state = self.__dict__.copy()
+        del state["_install_locks"]
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore state on a worker, with no locks."""
+        self.__dict__.update(state)
+        self._install_locks = {}
+
     # Resources
 
     @staticmethod
