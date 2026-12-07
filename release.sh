@@ -67,10 +67,6 @@ check_dependencies() {
         missing_deps+=("sphinx")
     fi
 
-    # Check for toml parsing (tomllib is built-in for Python 3.11+, otherwise need toml)
-    if ! python -c "import tomllib" 2>/dev/null && ! python -c "import toml" 2>/dev/null; then
-        missing_deps+=("toml or tomllib")
-    fi
 
     if [ ${#missing_deps[@]} -ne 0 ]; then
         log_error "Missing dependencies: ${missing_deps[*]}"

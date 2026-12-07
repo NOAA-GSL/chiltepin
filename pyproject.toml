@@ -95,7 +95,6 @@ docs = [
 release = [
     "build~=1.4.0",
     "twine~=6.2.0",
-    "toml; python_version < '3.11'",
 ]
 
 [project.scripts]
