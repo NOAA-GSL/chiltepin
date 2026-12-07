@@ -122,21 +122,27 @@ compiler:
    * - Compiler ID
      - Compiler
      - Fortran flags
+     - C flags
    * - ``GNU``
      - ``gfortran``
      - ``-O -fconvert=big-endian -frecord-marker=4``
+     -
    * - ``IntelLLVM``
      - ``ifx``
      - ``-convert big_endian``
+     - ``-w``
    * - ``Intel``
      - ``ifort``
      - ``-convert big_endian``
+     - ``-w``
    * - ``NVHPC``, ``PGI``
      - ``nvfortran``, ``pgf90``
      - ``-byteswapio -O``
+     - ``-O``
    * - ``Cray``
      - ``ftn``
      - ``-N255 -h byteswapio``
+     - ``-O2``
 
 Only ``GNU`` has been tested. Another Fortran compiler stops the build, with
 a message naming it and the supported ones. The settings are in

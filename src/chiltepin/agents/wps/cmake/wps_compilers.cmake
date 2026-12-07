@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Compiler settings for WPS's CMake build, given as CMAKE_PROJECT_INCLUDE so
-# CMake runs this after WPS's project(), once it has found the compilers.
+# CMake runs this at the end of WPS's project(). WPS enables its languages
+# before project(), so the compilers have been found by then.
 #
 # WPS's configure_new takes these settings from a stanza of
 # arch/configure.defaults, chosen by its description. Here they are chosen
@@ -12,6 +13,7 @@
 #   WPS_DEFINITIONS          the C preprocessor definitions WPS reads
 #   CHILTEPIN_WPS_FFLAGS     the Fortran flags, which make the intermediate
 #                            files big-endian, as WPS reads and writes them
+#   CHILTEPIN_WPS_CFLAGS     the stanza's C flags, if it has any
 #
 # The source form, free or fixed, is set by WPS for each target.
 
@@ -31,8 +33,10 @@ if(NOT CMAKE_Fortran_COMPILER_ID OR NOT EXISTS "${_chiltepin_wps_compiler}")
 endif()
 include("${_chiltepin_wps_compiler}")
 string(APPEND CMAKE_Fortran_FLAGS " ${CHILTEPIN_WPS_FFLAGS}")
+string(APPEND CMAKE_C_FLAGS " ${CHILTEPIN_WPS_CFLAGS}")
 message(STATUS "Chiltepin WPS settings for ${CMAKE_Fortran_COMPILER_ID}: "
-               "${CHILTEPIN_WPS_FFLAGS} ${WPS_DEFINITIONS}")
+               "Fortran ${CHILTEPIN_WPS_FFLAGS}, C ${CHILTEPIN_WPS_CFLAGS}, "
+               "definitions ${WPS_DEFINITIONS}")
 
 # WPS 4.7.0's g2 library includes jasper/jasper.h and png.h, but does not link
 # JasPer or libpng, so it gets neither's include directory. The libraries WPS
