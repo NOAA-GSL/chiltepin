@@ -338,7 +338,6 @@ class _WPSBehavior:
     def _run_ungrib(
         self,
         config: Dict[str, Any],
-        cycle: str,
         run_dir: str,
         custom_vtable: Optional[str],
         record: Dict[str, Any],
@@ -367,9 +366,7 @@ class _WPSBehavior:
                 dt.datetime.fromisoformat(output["valid_time"].rstrip("Z"))
                 for output in record["outputs"]
             ]
-            Ungrib(
-                cycle=dt.datetime.strptime(cycle, "%Y%m%d%H"), config={"ungrib": ungrib}
-            ).run()
+            Ungrib(config={"ungrib": ungrib}).run()
             made = _ungrib.outputs(str(build), times)
             missing = [Path(path).name for path in made if not os.path.isfile(path)]
             empty = [
@@ -571,7 +568,6 @@ class _WPSBehavior:
         config = _ungrib.config_of(manifest, str(run_dir), str(vtable), executable)
         future = self._run_ungrib(
             config,
-            manifest["cycle"],
             str(run_dir),
             None if custom_vtable is None else str(custom_vtable),
             record,

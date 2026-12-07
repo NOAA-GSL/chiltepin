@@ -34,7 +34,7 @@ def parse_cycle(text: str) -> dt.datetime:
     if not (isinstance(text, str) and len(text) == 10 and text.isdigit()):
         raise ValueError(f"{text!r} is not a time written as YYYYMMDDHH")
     try:
-        return dt.datetime.strptime(text, _CYCLE_FORMAT).replace(tzinfo=dt.timezone.utc)
+        return dt.datetime.strptime(text, _CYCLE_FORMAT).replace(tzinfo=dt.UTC)
     except ValueError:
         raise ValueError(f"{text!r} is not a real time written as YYYYMMDDHH") from None
 
@@ -81,7 +81,7 @@ def check_template(template: Any, where: str) -> None:
                 f"{where} uses {{{name}}}, but a template may only use {allowed}"
             )
     try:
-        fill(template, dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc), 0)
+        fill(template, dt.datetime(2000, 1, 1, tzinfo=dt.UTC), 0)
     except (ValueError, TypeError) as e:
         raise ValueError(f"{where} has an invalid format: {e}") from None
 

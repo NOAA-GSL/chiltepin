@@ -83,7 +83,7 @@ class _InputDataBehavior:
     @staticmethod
     def _now() -> dt.datetime:
         """Return the current UTC time, which tests may set."""
-        return dt.datetime.now(dt.timezone.utc)
+        return dt.datetime.now(dt.UTC)
 
     @staticmethod
     def _configured_resources() -> Optional[set]:

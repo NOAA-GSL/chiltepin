@@ -143,8 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `endpoint.login(interactive=False)`, never prompt for authentication, for CI
 - **Endpoint Status**: `endpoint.is_online()` says whether an endpoint is online to the
   Compute service
-- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.21.0,<2.22`. 2.22 supports
-  only Python 3.11 and later, and its ungrib driver takes no cycle
+- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.22.0`
 - **Test Dependencies**: The `test` extra declares `pillow` and `requests`, which the tests
   import directly. They were installed only as dependencies of matplotlib and globus-sdk
 
@@ -155,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes in one authorization, and keeps all tokens in the shared Compute-compatible token
   store. `data.transfer` and `data.delete` use that login without prompting.
   `endpoint.get_chiltepin_apps()` is replaced by `endpoint.get_chiltepin_app()`
-- **Python Versions**: Requires Python 3.10.12 or later, excluding 3.11.0 to 3.11.3
+- **Python Versions**: Requires Python 3.11.4 or later. Python 3.10 reached its end of life in
+  October 2026, and uwtools 2.22 no longer supports it
 - **Endpoint Start and Stop**: `endpoint.start()` also waits until the Compute service reports
   the endpoint online, within its timeout. `endpoint.stop()` raises `RuntimeError` if the
   endpoint's configuration cannot be loaded or it fails to stop

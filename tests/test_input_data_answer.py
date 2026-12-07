@@ -7,7 +7,7 @@ import pytest
 
 from chiltepin.agents.data import _answer as A
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 # A Wednesday afternoon
 NOW = dt.datetime(2024, 6, 5, 15, 30, tzinfo=UTC)
 TODAY = NOW.date()

@@ -42,8 +42,7 @@ def read_input(path: str) -> Dict[str, Any]:
     ------
     ValueError
         If it cannot be read, is not an input data manifest, has a file that
-        was not staged, or two files of one valid time, or its cycle is not
-        ``YYYYMMDDHH``.
+        was not staged, or two files of one valid time.
     """
     try:
         with open(path) as stream:
@@ -59,16 +58,9 @@ def read_input(path: str) -> Dict[str, Any]:
         raise ValueError(f"{path} is not an input data manifest: it lists no files")
     if not all(isinstance(entry, dict) for entry in files):
         raise ValueError(f"{path} is not an input data manifest: a file is not one")
-    for key in ("source", "grid", "cycle"):
+    for key in ("source", "grid"):
         if not isinstance(manifest.get(key), str):
             raise ValueError(f"{path} is not an input data manifest: it has no {key}")
-    try:
-        dt.datetime.strptime(manifest["cycle"], "%Y%m%d%H")
-    except ValueError:
-        raise ValueError(
-            f"{path} is not an input data manifest: its cycle, "
-            f"{manifest['cycle']!r}, is not YYYYMMDDHH"
-        ) from None
     failed = [entry.get("name") for entry in files if entry.get("status") == "failed"]
     if failed or manifest.get("complete") is False:
         raise ValueError(

@@ -8,7 +8,7 @@ import yaml
 
 from chiltepin.agents.data import _catalog as C
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def at(text):

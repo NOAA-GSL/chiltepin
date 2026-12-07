@@ -83,22 +83,12 @@ check_dependencies() {
 
 # Get version from pyproject.toml
 get_version() {
-    # Try tomllib (Python 3.11+)
+    # Read it with tomllib
     python <<'EOF' 2>/dev/null && return
 try:
     import tomllib
     with open('pyproject.toml', 'rb') as f:
         print(tomllib.load(f)['project']['version'])
-except Exception:
-    exit(1)
-EOF
-
-    # Try toml package (Python 3.10)
-    python <<'EOF' 2>/dev/null && return
-try:
-    import toml
-    with open('pyproject.toml', 'r') as f:
-        print(toml.load(f)['project']['version'])
 except Exception:
     exit(1)
 EOF

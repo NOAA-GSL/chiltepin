@@ -12,7 +12,7 @@ from chiltepin.agents.data import InputDataAgent, _http
 from chiltepin.agents.data import input_data as module
 from chiltepin.agents.data.input_data import _InputDataBehavior
 
-NOW = dt.datetime(2024, 6, 5, 12, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2024, 6, 5, 12, tzinfo=dt.UTC)
 REQUEST = {
     "yyyymmddhh": "2024060112",
     "ics_or_lbcs": "both",
@@ -98,8 +98,8 @@ def test_invalid_settings_are_refused(kwargs, message):
 
 def test_now_is_utc():
     now = _InputDataBehavior._now()
-    assert now.tzinfo is dt.timezone.utc
-    assert abs(now - dt.datetime.now(dt.timezone.utc)) < dt.timedelta(minutes=1)
+    assert now.tzinfo is dt.UTC
+    assert abs(now - dt.datetime.now(dt.UTC)) < dt.timedelta(minutes=1)
 
 
 async def test_a_request_is_resolved_without_asking_the_stores(monkeypatch, behavior):

@@ -49,7 +49,7 @@ def zone(name: Optional[str]) -> dt.tzinfo:
         If no time zone has the name.
     """
     if name is None or name.strip().upper() in ("UTC", "Z", "GMT", "ZULU"):
-        return dt.timezone.utc
+        return dt.UTC
     try:
         return ZoneInfo(name.strip())
     except (ZoneInfoNotFoundError, ValueError):
@@ -159,7 +159,7 @@ def moment(
     if hour is None:
         hour, taken = 0, "00, since the prompt does not say the hour"
     local = dt.datetime(date.year, date.month, date.day, int(hour), tzinfo=tz)
-    utc = local.astimezone(dt.timezone.utc)
+    utc = local.astimezone(dt.UTC)
     back = utc.astimezone(tz)
     shift = None
     if (back.date(), back.hour) != (date, int(hour)):
