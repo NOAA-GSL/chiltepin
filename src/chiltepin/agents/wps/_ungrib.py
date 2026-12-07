@@ -116,6 +116,18 @@ def interval_hours(times: List[dt.datetime]) -> int:
     return int(step.total_seconds() // 3600)
 
 
+def vtable_copy_name(name: str) -> str:
+    """Return the name a Vtable of a request's own is copied into a run as.
+
+    A name starting with ``Vtable.`` is kept, and others get that prefix, so
+    the copy cannot be one of the run's other files, such as ``namelist.wps``
+    or the ``Vtable`` link ungrib reads, which a bare ``Vtable`` would be.
+    """
+    if name in ("Vtable", "Vtable."):
+        return "Vtable.custom"
+    return name if name.startswith("Vtable.") else f"Vtable.{name}"
+
+
 def vtable_name(source: str, grid: str) -> Optional[str]:
     """Return the WPS Vtable for a source's grid, or None if there is none."""
     return DEFAULT_VTABLES.get((source, grid))

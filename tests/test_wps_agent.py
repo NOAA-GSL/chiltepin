@@ -430,7 +430,7 @@ async def test_a_run_whose_record_has_a_copy_of_its_vtable_is_reused(
     await behavior.run_ungrib(request)
     record = Path(request["run_dir"]) / "ungrib.json"
     kept = json.loads(record.read_text())
-    kept["vtable"]["copy"] = str(Path(request["run_dir"]) / "Vtable.Vtable.mine")
+    kept["vtable"]["copy"] = str(Path(request["run_dir"]) / "Vtable.mine")
     record.write_text(json.dumps(kept))
     assert (await behavior.run_ungrib(request))["reused"] is True
     assert len(calls) == 1
@@ -727,11 +727,11 @@ def test_the_task_copies_a_vtable_of_your_own(fake_uwtools, behavior, tmp_path):
     args = task_arguments(tmp_path, str(custom))
     record = _WPSBehavior._run_ungrib.func(behavior, *args)
     run = Path(args[2])
-    copy = run / "Vtable.Vtable.mine"
+    copy = run / "Vtable.mine"
     assert copy.read_text() == "my Vtable\n"
     assert record["vtable"]["copy"] == str(copy)
     # The run's Vtable is a link to its copy, which moved with it
-    assert os.readlink(run / "Vtable") == "Vtable.Vtable.mine"
+    assert os.readlink(run / "Vtable") == "Vtable.mine"
     assert (run / "Vtable").read_text() == "my Vtable\n"
 
 

@@ -253,8 +253,11 @@ conditions, which need soil fields:
 These products' files can still give lateral boundary conditions.
 
 A request's own Vtable, given as ``vtable``, is read in place of WPS's. It is
-copied into the run as ``Vtable.<name>``, so the run keeps the Vtable it read,
-and the record's ``vtable`` has ``copy``, the copy's path.
+copied into the run, so the run keeps the Vtable it read, and the record's
+``vtable`` has ``copy``, the copy's path. The copy keeps a name that starts
+with ``Vtable.``, such as ``Vtable.mine``. Any other name gets that prefix,
+so ``my_table`` is copied as ``Vtable.my_table``, and a bare ``Vtable``, the
+name of the link ungrib reads, as ``Vtable.custom``.
 
 The record
 ~~~~~~~~~~

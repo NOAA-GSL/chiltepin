@@ -87,6 +87,21 @@ def test_a_manifest_that_is_not_there_or_not_json(tmp_path):
         U.read_input(str(tmp_path / "bad.json"))
 
 
+@pytest.mark.parametrize(
+    ("name", "copy"),
+    [
+        ("Vtable.mine", "Vtable.mine"),
+        ("Vtable.GFS", "Vtable.GFS"),
+        ("my_table", "Vtable.my_table"),
+        ("namelist.wps", "Vtable.namelist.wps"),
+        ("Vtable", "Vtable.custom"),
+        ("Vtable.", "Vtable.custom"),
+    ],
+)
+def test_a_vtable_of_your_own_is_copied_by_its_name_or_with_vtable_first(name, copy):
+    assert U.vtable_copy_name(name) == copy
+
+
 def test_the_interval_is_whole_hours_and_even():
     hour = dt.timedelta(hours=1)
     start = dt.datetime(2024, 6, 1, 12)

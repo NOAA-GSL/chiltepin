@@ -362,7 +362,7 @@ class _WPSBehavior:
             ungrib = dict(config["ungrib"], rundir=str(build))
             if custom_vtable is not None:
                 # A copy, so the run keeps the Vtable it read
-                copy = build / f"Vtable.{Path(custom_vtable).name}"
+                copy = build / _ungrib.vtable_copy_name(Path(custom_vtable).name)
                 shutil.copyfile(custom_vtable, copy)
                 ungrib["vtable"] = str(copy)
             times = [
