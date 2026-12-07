@@ -258,12 +258,12 @@ in, except the last:
   Vtables, and uwtools' ungrib configuration
 * ``test_wps_agent.py`` - The agent's actions
 * ``test_wps_ungrib.py`` - A real build of WPS and runs of ``ungrib``, by a
-  launched agent, which runs only with ``--config`` on Linux x86_64. A
+  launched agent, which runs only with ``--config``. A
   launched input data agent's ``service`` resource downloads two 1 degree GFS
   files from Amazon Web Services, about 90 MB, and WPS's source from GitHub.
-  The ``compute`` resource builds WPS, which needs CMake 3.20 or newer, gcc
-  and gfortran, and runs ``ungrib`` twice, the second time reusing the first
-  run.
+  The ``compute`` resource builds WPS, which needs CMake 3.20 or newer, and C,
+  C++ and Fortran compilers, with a Fortran compiler the agent has settings
+  for, and runs ``ungrib`` twice, the second time reusing the first run.
 
 Docker Container Testing
 ------------------------

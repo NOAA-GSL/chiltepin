@@ -31,6 +31,9 @@ _VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+){1,2}")
 # The keys of a request to run ungrib
 REQUEST_KEYS = frozenset(("input_data", "run_dir", "wps_dir", "vtable"))
 RECORD = "ungrib.json"
+# The CMake compiler settings WPS is built with, in place of configure_new's
+CMAKE_SETTINGS = Path(__file__).with_name("cmake")
+_HEREDOC = "CHILTEPIN_CMAKE_EOF"
 
 
 class _WPSBehavior:
@@ -166,18 +169,37 @@ class _WPSBehavior:
             """
         )
 
+    @staticmethod
+    def _cmake_settings() -> str:
+        """Return shell lines that write the CMake compiler settings into ``$settings``.
+
+        They are the files of ``cmake/`` beside this module, written by the
+        build script itself, since the ``compute`` resource may not see this
+        module's files.
+        """
+        lines = ['mkdir -p "$settings/compilers"']
+        for path in sorted(CMAKE_SETTINGS.rglob("*.cmake")):
+            name = path.relative_to(CMAKE_SETTINGS).as_posix()
+            text = path.read_text()
+            # The heredoc's end must start a line
+            text = text if text.endswith("\n") else text + "\n"
+            lines.append(f"cat > \"$settings/{name}\" <<'{_HEREDOC}'\n{text}{_HEREDOC}")
+        return "\n".join(lines) + "\n"
+
     @bash_task
     def _build_wps(self, wps_dir: str) -> str:
         """Build ungrib with WPS's CMake build, on ``compute``, and install it.
 
         It is built without WRF, with the zlib, libpng and JasPer that WPS
-        holds, since its CMake build takes only JasPer 1.900, with gfortran's
-        serial build, which ``configure_new`` chooses by its description.
+        holds, since its CMake build takes only JasPer 1.900. CMake finds the
+        compilers, from ``FC`` and ``CC`` or on ``PATH``, and the settings in
+        ``cmake/`` beside this module give the flags WPS needs for the Fortran
+        compiler it found, in place of ``configure_new``'s stanzas.
         """
         version = self.wps_version
         source = f"{wps_dir}/src-{version}"
         prefix = f"{wps_dir}/{version}"
-        return textwrap.dedent(
+        start = textwrap.dedent(
             f"""\
             set -eu -o pipefail
             echo "Started build at $(date)"
@@ -188,25 +210,33 @@ class _WPSBehavior:
             rm -rf "$prefix"
             cd "$source"
             rm -rf _build
-            ./configure_new -p gfortran -x -d _build -i "$prefix" -- \\
+            # The compiler settings, which CMake reads after WPS's project()
+            settings="$source/chiltepin-cmake"
+            """
+        )
+        build = textwrap.dedent(
+            f"""\
+            cmake -S . -B _build -DCMAKE_INSTALL_PREFIX="$prefix" \\
+                -DCMAKE_PROJECT_INCLUDE="$settings/wps_compilers.cmake" \\
                 -DUSE_WRF=OFF -DBUILD_EXTERNALS=ON
-            # WPS 4.7.0's g2 library includes jasper/jasper.h without the
-            # include directory of the JasPer it found, so it builds only with
-            # JasPer on gcc's default path. The bundled JasPer is put there.
-            export CPATH="$prefix/grib2/include${{CPATH:+:$CPATH}}"
             cmake --build _build -j {self.build_jobs}
             cmake --install _build
-            # The Vtables ungrib reads, beside it
+            # The Vtables ungrib reads, beside it, and the settings it was built with
             mkdir -p "$prefix/share"
             cp -r ungrib/Variable_Tables "$prefix/share/"
+            cp -r "$settings" "$prefix/share/chiltepin-cmake"
             if [ ! -x "$prefix/bin/ungrib.exe" ] && [ ! -x "$prefix/bin/ungrib" ]; then
                 echo "The build installed no ungrib in $prefix/bin" >&2
                 ls -l "$prefix/bin" >&2 || true
                 exit 1
             fi
-            # Mark the install complete, with what it was built from
-            printf 'WPS %s\\nsha256 %s\\n' {shlex.quote(version)} \\
-                "$(cat "$source/../src-{version}.sha256")" > "$prefix/.installed"
+            # Mark the install complete, with what it was built from and with
+            {{
+                printf 'WPS %s\\nsha256 %s\\n' {shlex.quote(version)} \\
+                    "$(cat "$source/../src-{version}.sha256")"
+                cat _build/chiltepin-compilers.txt
+            }} > "$prefix/.installed.tmp"
+            mv "$prefix/.installed.tmp" "$prefix/.installed"
             # The source and build are no longer needed. A failed build keeps
             # them to debug.
             cd /
@@ -214,6 +244,7 @@ class _WPSBehavior:
             echo "Completed build at $(date)"
             """
         )
+        return start + self._cmake_settings() + build
 
     @agent_action
     async def install_wps(self, wps_dir: str) -> str:

@@ -111,6 +111,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 # The input data agent's catalog of sources and stores
 "chiltepin.agents.data" = ["catalog.yaml"]
+# The WPS agent's CMake settings for each Fortran compiler
+"chiltepin.agents.wps" = ["cmake/*.cmake", "cmake/compilers/*.cmake"]
 
 [tool.pytest.ini_options]
 addopts = [

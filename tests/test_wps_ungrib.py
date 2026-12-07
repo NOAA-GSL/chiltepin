@@ -4,23 +4,17 @@
 Runs only with ``--config=<platform config>``. The config's ``service``
 resource needs internet access to GitHub, for WPS's source, and to NOAA's data
 on Amazon Web Services, for two 1 degree GFS files, about 90 MB. Its
-``compute`` resource needs CMake 3.20 or newer, and C and Fortran compilers,
-gfortran on Linux x86_64, which WPS's CMake build of ungrib uses.
+``compute`` resource needs CMake 3.20 or newer, and C, C++ and Fortran
+compilers CMake finds, with a Fortran compiler the agent has settings for.
 """
 
 import json
 import os
-import platform
 from pathlib import Path
 
 import pytest
 
 from chiltepin.experiment import Experiment
-
-pytestmark = pytest.mark.skipif(
-    platform.machine() != "x86_64",
-    reason="WPS's configure_new has gfortran stanzas only for Linux x86_64",
-)
 
 
 @pytest.mark.asyncio
@@ -71,4 +65,8 @@ async def test_real_ungrib_of_gfs(
     assert record["outputs"] == first["outputs"]
     installed = (experiment.tools / "wps" / "4.7.0" / ".installed").read_text()
     assert installed.startswith("WPS 4.7.0\nsha256 ")
+    # With the compilers CMake found, and the settings they were built with
+    assert "\nfortran " in installed and "\nc " in installed
+    settings = experiment.tools / "wps" / "4.7.0" / "share" / "chiltepin-cmake"
+    assert (settings / "wps_compilers.cmake").is_file()
     assert os.access(first["vtable"]["source"], os.R_OK)

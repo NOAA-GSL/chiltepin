@@ -109,16 +109,54 @@ def test_the_download_script(behavior):
 
 def test_the_build_script(behavior):
     script = _WPSBehavior._build_wps.func(behavior, "/exp/tools/wps")
-    assert './configure_new -p gfortran -x -d _build -i "$prefix"' in script
+    # CMake finds the compilers, and the settings are chosen by the one it found
+    assert "./configure_new" not in script and "CPATH" not in script
+    assert 'cmake -S . -B _build -DCMAKE_INSTALL_PREFIX="$prefix"' in script
+    assert '-DCMAKE_PROJECT_INCLUDE="$settings/wps_compilers.cmake"' in script
     assert "-DUSE_WRF=OFF -DBUILD_EXTERNALS=ON" in script
-    assert 'export CPATH="$prefix/grib2/include${CPATH:+:$CPATH}"' in script
     assert "cmake --build _build -j 4" in script and "cmake --install _build" in script
     assert 'cp -r ungrib/Variable_Tables "$prefix/share/"' in script
+    assert 'cp -r "$settings" "$prefix/share/chiltepin-cmake"' in script
     assert "prefix=/exp/tools/wps/4.7.0" in script
-    # The install is marked complete last, with what it was built from
+    # The install is marked complete last, with what it was built from and with
+    assert "cat _build/chiltepin-compilers.txt" in script
     assert script.index(".installed") > script.index("cmake --install")
     quoted = _WPSBehavior._build_wps.func(behavior, "/exp dir/tools")
     assert "prefix='/exp dir/tools/4.7.0'" in quoted
+
+
+def test_the_build_script_writes_the_compiler_settings(behavior, tmp_path):
+    """The script's lines that write the settings make copies of the package's files."""
+    import subprocess
+
+    settings = tmp_path / "settings"
+    lines = _WPSBehavior._cmake_settings()
+    subprocess.run(["bash", "-euc", lines], env={"settings": str(settings)}, check=True)
+    package = sorted(
+        p.relative_to(module.CMAKE_SETTINGS) for p in module.CMAKE_SETTINGS.rglob("*")
+    )
+    written = sorted(p.relative_to(settings) for p in settings.rglob("*"))
+    assert written == package
+    for name in package:
+        if (module.CMAKE_SETTINGS / name).is_file():
+            assert (settings / name).read_text() == (
+                module.CMAKE_SETTINGS / name
+            ).read_text()
+    names = {p.stem for p in (settings / "compilers").iterdir()}
+    assert {"GNU", "IntelLLVM", "Intel", "NVHPC", "PGI", "Cray"} <= names
+    assert lines in _WPSBehavior._build_wps.func(behavior, "/exp/tools/wps")
+
+
+def test_each_compiler_s_settings_make_big_endian_files():
+    for path in (module.CMAKE_SETTINGS / "compilers").glob("*.cmake"):
+        text = path.read_text()
+        if path.stem == "PGI":
+            assert 'include("${CMAKE_CURRENT_LIST_DIR}/NVHPC.cmake")' in text
+            continue
+        assert 'set(WPS_DEFINITIONS "-D_UNDERSCORE -DBYTESWAP' in text, path
+        assert any(
+            flag in text for flag in ("big-endian", "big_endian", "byteswapio")
+        ), path
 
 
 async def test_wps_is_built_on_service_and_compute(monkeypatch, behavior, tmp_path):

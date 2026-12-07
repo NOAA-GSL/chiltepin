@@ -19,10 +19,10 @@ Requirements
 * Network access to the Academy Exchange from the agent, and from the
   ``service`` resource to GitHub, for WPS's source, which it downloads with
   ``wget`` and unpacks with ``tar``, recording its ``sha256sum``.
-* On the ``compute`` resource: CMake 3.20 or newer, ``make``, and gcc and
-  gfortran on Linux x86_64, for which WPS's ``configure_new`` has a serial
-  build. WPS brings its own zlib, libpng and JasPer, so no GRIB libraries are
-  needed.
+* On the ``compute`` resource: CMake 3.20 or newer, ``make``, and C, C++ and
+  Fortran compilers, with a Fortran compiler listed in `Compilers`_. WPS
+  compiles no C++, but its CMake build needs a C++ compiler. WPS brings its
+  own zlib, libpng and JasPer, so no GRIB libraries are needed.
 * The input data's files, and the directories WPS is built and ``ungrib`` run
   in, at the same paths on the agent and the ``compute`` resource.
 
@@ -89,16 +89,83 @@ Actions
 Building WPS
 ------------
 
-WPS is built with its CMake build, ``configure_new``, without WRF
-(``-DUSE_WRF=OFF``), with the zlib, libpng and JasPer it bundles
-(``-DBUILD_EXTERNALS=ON``). Its CMake build takes only JasPer 1.900, so a
-newer JasPer on the system is not used. WPS 4.7.0's ``g2`` library does not
-find the bundled JasPer's headers by itself, so the build puts them on gcc's
-path with ``CPATH``.
+WPS is built with its CMake build, without WRF (``-DUSE_WRF=OFF``), with the
+zlib, libpng and JasPer it bundles (``-DBUILD_EXTERNALS=ON``). Its CMake build
+takes only JasPer 1.900, so a newer JasPer on the system is not used.
+
+Compilers
+~~~~~~~~~
+
+CMake finds the compilers, as it does for any project: from ``FC`` and ``CC``
+(and ``CXX``) in the ``compute`` resource's environment, or by searching
+``PATH``. To build with Intel's compilers, for example, load their module in
+the resource's ``environment``, or set:
+
+.. code-block:: yaml
+
+   compute:
+     environment:
+       - "export FC=ifx CC=icx CXX=icpx"
+
+WPS needs flags CMake cannot work out: its intermediate files are big-endian,
+and its preprocessor needs definitions for each compiler. WPS's
+``configure_new`` takes these from a stanza of its ``arch/configure.defaults``,
+which it chooses by its description, or by asking, so it cannot run unattended
+without naming the compiler. The agent runs ``cmake`` itself instead, with a
+file of settings for each Fortran compiler, copied from WPS 4.7.0's stanza for
+it. CMake reads them, through ``CMAKE_PROJECT_INCLUDE``, once it has found the
+compiler:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Compiler ID
+     - Compiler
+     - Fortran flags
+   * - ``GNU``
+     - ``gfortran``
+     - ``-O -fconvert=big-endian -frecord-marker=4``
+   * - ``IntelLLVM``
+     - ``ifx``
+     - ``-convert big_endian``
+   * - ``Intel``
+     - ``ifort``
+     - ``-convert big_endian``
+   * - ``NVHPC``, ``PGI``
+     - ``nvfortran``, ``pgf90``
+     - ``-byteswapio -O``
+   * - ``Cray``
+     - ``ftn``
+     - ``-N255 -h byteswapio``
+
+Only ``GNU`` has been tested. Another Fortran compiler stops the build, with
+a message naming it and the supported ones. The settings are in
+``chiltepin/agents/wps/cmake``, and a new WPS release may need them updated
+from its stanzas.
+
+The same file also gives WPS 4.7.0's ``g2`` library the bundled JasPer's and
+libpng's headers, which it includes but, since it does not link them, does not
+find by itself.
+
+The install
+~~~~~~~~~~~
 
 WPS's Vtables are copied to ``wps_dir/<version>/share/Variable_Tables``, and
-``wps_dir/<version>/.installed``, written last, records the version and the
-SHA-256 of the source it was built from. An install without it is built again.
+the settings to ``wps_dir/<version>/share/chiltepin-cmake``.
+``wps_dir/<version>/.installed``, written last, records the version, the
+SHA-256 of the source it was built from, and the Fortran and C compilers
+CMake found, each with its ID, version and path:
+
+.. code-block:: text
+
+   WPS 4.7.0
+   sha256 <checksum>
+   fortran GNU 13.4.0 /usr/bin/gfortran
+   c GNU 13.4.0 /usr/bin/cc
+
+An install without ``.installed`` is built again. One that is there is
+reused, whichever compilers are found now, so to build with others, remove
+``wps_dir/<version>`` or use another ``wps_dir``.
 
 Each experiment can build its own WPS, in its tools directory, as in
 `Deployment Example`_, so the experiment keeps the WPS it was run with. The

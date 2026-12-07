@@ -117,7 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
     the `compute` resource, with WPS's CMake build and the GRIB libraries it bundles, in a
-    directory the caller gives, such as an experiment's own
+    directory the caller gives, such as an experiment's own. CMake finds the compilers, from
+    `FC` and `CC` or `PATH`, and the agent gives WPS the flags it needs for the Fortran
+    compiler found (GNU, Intel oneAPI and Classic, NVHPC and PGI, and Cray), in place of
+    `configure_new`'s stanzas. `.installed` records the compilers
   - `run_ungrib` reads a run's `input_data.json` and runs `ungrib` once, on its ICs and LBCs
     together, through uwtools' ungrib driver, with WPS's Vtable for the source and grid or a
     request's own, which is copied into the run. It runs in a new directory that replaces
