@@ -518,7 +518,7 @@ class _InputDataBehavior:
         store's, its MD5 is the one an AWS ETag gives, and a GRIB2 file starts
         with ``GRIB`` and ends with ``7777``. A download that is cut off is
         resumed. A file that fails at one store is taken from the next that
-        has it. Each run's directory gets a ``input_data.json``, written last,
+        has it. Each run's directory gets an ``input_data.json``, written last,
         that lists its files.
 
         Parameters

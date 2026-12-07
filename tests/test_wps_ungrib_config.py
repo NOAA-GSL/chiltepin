@@ -64,6 +64,7 @@ def test_a_manifest_s_files_by_valid_time(tmp_path):
     [
         ([], "it lists no files"),
         (manifest(), "it lists no files"),
+        (manifest("gfs.f000"), "a file is not one"),
         ({**manifest(entry(0)), "source": None}, "it has no source"),
         ({k: v for k, v in manifest(entry(0)).items() if k != "grid"}, "has no grid"),
         (manifest(entry(0), entry(6, status="failed")), "not all staged: gfs.f006"),

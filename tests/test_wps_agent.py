@@ -596,6 +596,7 @@ class FakeUngrib:
     outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
     content = b"intermediate"
     done = True
+    log = True
 
     def __init__(self, cycle, config):
         self.cycle, self.config = cycle, config
@@ -606,7 +607,9 @@ class FakeUngrib:
         for name in FakeUngrib.outputs:
             (rundir / name).write_bytes(FakeUngrib.content)
         (rundir / "Vtable").symlink_to(self.config["ungrib"]["vtable"])
-        (rundir / "ungrib.log").write_text("Ungrib log\nthe end of it")
+        if FakeUngrib.log:
+            (rundir / "ungrib.log").write_text("Ungrib log\nthe end of it")
+        (rundir / "runscript.ungrib.out").write_text("the run's output")
         if FakeUngrib.done:
             (rundir / "runscript.ungrib.done").write_text("")
 
@@ -619,6 +622,7 @@ def fake_uwtools(monkeypatch):
     FakeUngrib.outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
     FakeUngrib.content = b"intermediate"
     FakeUngrib.done = True
+    FakeUngrib.log = True
     monkeypatch.setattr(uwtools.api.ungrib, "Ungrib", FakeUngrib)
     return FakeUngrib
 
@@ -718,8 +722,10 @@ def test_a_run_that_makes_too_little_fails_and_leaves_nothing(
     # Or that is not done, with the end of its run's output if it has no log
     fake_uwtools.outputs = ("FILE:2024-06-01_12", "FILE:2024-06-01_18")
     fake_uwtools.done = False
+    fake_uwtools.log = False
     answer = _WPSBehavior._run_ungrib.func(behavior, *args)
-    assert answer["error"].startswith("ungrib failed. The end of its log:")
+    assert answer["error"] == "ungrib failed. The end of its log:\nthe run's output"
+    fake_uwtools.log = True
     # Or that writes empty files, as it does with a Vtable that matches nothing
     fake_uwtools.done = True
     fake_uwtools.content = b""

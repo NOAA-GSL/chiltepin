@@ -13,9 +13,8 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
-# The Vtable WPS has for each source and grid, by the levels and fields the
-# grid's files hold. Vtable.RAP.pressure.ncep has no soil fields, so
-# pressure-level RAP and HRRR files read with it give none.
+# The Vtable WPS has for each source and grid. Vtable.RAP.pressure.ncep has no
+# soil fields, so pressure-level RAP and HRRR files read with it give none.
 DEFAULT_VTABLES = {
     ("GFS", "0p25"): "Vtable.GFS",
     ("GFS", "0p50"): "Vtable.GFS",
@@ -58,6 +57,8 @@ def read_input(path: str) -> Dict[str, Any]:
     files = manifest.get("files") if isinstance(manifest, dict) else None
     if not isinstance(files, list) or not files:
         raise ValueError(f"{path} is not an input data manifest: it lists no files")
+    if not all(isinstance(entry, dict) for entry in files):
+        raise ValueError(f"{path} is not an input data manifest: a file is not one")
     for key in ("source", "grid", "cycle"):
         if not isinstance(manifest.get(key), str):
             raise ValueError(f"{path} is not an input data manifest: it has no {key}")
