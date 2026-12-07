@@ -143,7 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `endpoint.login(interactive=False)`, never prompt for authentication, for CI
 - **Endpoint Status**: `endpoint.is_online()` says whether an endpoint is online to the
   Compute service
-- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.21.0`
+- **`unified-workflow-tools` Dependency**: `unified-workflow-tools>=2.21.0,<2.22`. 2.22 supports
+  only Python 3.11 and later, and its ungrib driver takes no cycle
 - **Test Dependencies**: The `test` extra declares `pillow` and `requests`, which the tests
   import directly. They were installed only as dependencies of matplotlib and globus-sdk
 
