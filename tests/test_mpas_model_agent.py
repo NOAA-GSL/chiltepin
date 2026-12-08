@@ -348,9 +348,12 @@ def test_the_download_script_fails_if_a_download_does(sandbox, tmp_path):
 def test_the_download_script_pins_the_release_this_agent_defaults_to():
     script = _ModelBehavior._download_mpas.func(_ModelBehavior(), "/exp/tools/mpas")
     assert _ModelBehavior._SOURCE_SHA256["8.4.2"] in script
-    assert "root=/exp/tools/mpas" in script
+    assert "source=/exp/tools/mpas/src-8.4.2" in script
+    assert "data=/exp/tools/mpas/data-8.4.2" in script
+    assert "externals=/exp/tools/mpas/externals-8.4.2.txt" in script
     quoted = _ModelBehavior._download_mpas.func(_ModelBehavior(), "/exp dir/mpas")
-    assert "root='/exp dir/mpas'" in quoted
+    assert "source='/exp dir/mpas/src-8.4.2'" in quoted
+    assert "externals='/exp dir/mpas/externals-8.4.2.txt'" in quoted
 
 
 def make_sources(sandbox, version="8.9.9"):

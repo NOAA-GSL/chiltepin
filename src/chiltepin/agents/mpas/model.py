@@ -181,6 +181,9 @@ class _ModelBehavior:
         """
         version = self.mpas_version
         major = version.split(".")[0]
+        source = f"{mpas_dir}/src-{version}"
+        data = f"{mpas_dir}/data-{version}"
+        externals = f"{mpas_dir}/externals-{version}.txt"
         model_url = f"https://github.com/MPAS-Dev/MPAS-Model/archive/refs/tags/v{version}.tar.gz"
         # MPAS's CMake build uses the MPAS-Data tag of its major version
         data_url = (
@@ -192,12 +195,13 @@ class _ModelBehavior:
             set -eu -o pipefail
             echo "Started download at $(date)"
             echo "Executing on $(hostname)"
-            root={shlex.quote(mpas_dir)}
-            mkdir -p "$root"
-            rm -rf "$root/src-{version}" "$root/data-{version}"
-            mkdir "$root/src-{version}" "$root/data-{version}"
-            # url, directory, name of the file to record the checksum in, and
-            # the checksum it must have, or nothing
+            source={shlex.quote(source)}
+            data={shlex.quote(data)}
+            externals={shlex.quote(externals)}
+            rm -rf "$source" "$data"
+            mkdir -p "$source" "$data"
+            # url, directory, file to record the checksum in, and the checksum it
+            # must have, or nothing
             fetch() {{
                 cd "$2"
                 wget -T 30 -t 3 -O download.tar.gz "$1"
@@ -207,14 +211,14 @@ class _ModelBehavior:
                     rm -f download.tar.gz
                     exit 1
                 fi
-                echo "$sum" > "$root/$3"
+                echo "$sum" > "$3"
                 tar --strip-components=1 -xzf download.tar.gz
                 rm download.tar.gz
             }}
-            fetch {shlex.quote(model_url)} "$root/src-{version}" src-{version}.sha256 {shlex.quote(expected)}
-            fetch {shlex.quote(data_url)} "$root/data-{version}" data-{version}.sha256 ""
+            fetch {shlex.quote(model_url)} "$source" "$source.sha256" {shlex.quote(expected)}
+            fetch {shlex.quote(data_url)} "$data" "$data.sha256" ""
             # The externals, as MPAS's CMake checks them out
-            core="$root/src-{version}/src/core_atmosphere"
+            core="$source/src/core_atmosphere"
             cd "$core/physics"
             "$core/tools/manage_externals/checkout_externals" --externals "$core/Externals.cfg"
             for path in $(sed -n 's|^local_path *= *\\./||p' "$core/Externals.cfg"); do
@@ -224,7 +228,7 @@ class _ModelBehavior:
                 fi
                 commit=$(git -C "$path" rev-parse HEAD)
                 echo "$path $commit"
-            done > "$root/externals-{version}.txt"
+            done > "$externals"
             # Now that they are there, the build must not try to check them out again
             printf '#!/bin/sh\\nexit 0\\n' > "$core/tools/manage_externals/checkout_externals"
             echo "Completed download at $(date)"
