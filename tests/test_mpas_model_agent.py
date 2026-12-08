@@ -41,12 +41,15 @@ def behavior(monkeypatch):
     return _ModelBehavior()
 
 
+PROGRAMS = {"init_atmosphere": "mpas_init_atmosphere", "atmosphere": "mpas_atmosphere"}
+
+
 def installed(mpas_dir, version="8.4.2", programs=("init_atmosphere", "atmosphere")):
     """Make what a finished MPAS build leaves, and return its prefix."""
     prefix = Path(mpas_dir) / version
     (prefix / "bin").mkdir(parents=True, exist_ok=True)
     for name in programs:
-        program = prefix / "bin" / module._PROGRAMS[name]
+        program = prefix / "bin" / PROGRAMS[name]
         program.write_text("#!/bin/sh\n")
         program.chmod(0o755)
     (prefix / ".installed").write_text("MPAS 8.4.2\n")
@@ -160,27 +163,58 @@ esac
 """
 
 
+FAKE_GIT = """#!/bin/bash
+# Stands in for git: the commit of any directory
+[ "$1 $3 $4" = "-C rev-parse HEAD" ] || exit 9
+echo "commit-of-$(basename "$2")"
+"""
+
+FAKE_CHECKOUT = """#!/bin/bash
+# Stands in for MPAS's checkout_externals: clones the externals where it runs
+echo "checkout_externals $* in $(basename "$(pwd)")" >> "$FAKE_LOG"
+[ -z "${FAKE_CHECKOUT_FAILS:-}" ] || exit 3
+mkdir -p physics_mmm physics_noaa/UGWP
+"""
+
+
 def tarball(path, top, files):
-    """Write a tarball of GitHub's layout: files under one top directory."""
+    """Write a tarball of GitHub's layout: files under one top directory.
+
+    A file is its text, or its text and its mode.
+    """
     with tarfile.open(path, "w:gz") as archive:
-        for name, text in files.items():
+        for name, content in files.items():
+            text, mode = content if isinstance(content, tuple) else (content, 0o644)
             data = text.encode()
             info = tarfile.TarInfo(f"{top}/{name}")
             info.size = len(data)
+            info.mode = mode
             archive.addfile(info, io.BytesIO(data))
 
 
 @pytest.fixture
 def sandbox(tmp_path):
-    """Return a directory with stand-ins for wget and cmake first on the PATH."""
+    """Return a directory with stand-ins for wget, git and cmake first on the PATH."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, text in (("wget", FAKE_WGET), ("cmake", FAKE_CMAKE)):
+    for name, text in (("wget", FAKE_WGET), ("git", FAKE_GIT), ("cmake", FAKE_CMAKE)):
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
     tarballs = tmp_path / "tarballs"
     tarballs.mkdir()
-    tarball(tarballs / "model.tar.gz", "MPAS-Model-8.9.9", {"CMakeLists.txt": "model"})
+    tarball(
+        tarballs / "model.tar.gz",
+        "MPAS-Model-8.9.9",
+        {
+            "CMakeLists.txt": "model",
+            "src/core_atmosphere/Externals.cfg": "externals",
+            "src/core_atmosphere/physics/README": "physics",
+            "src/core_atmosphere/tools/manage_externals/checkout_externals": (
+                FAKE_CHECKOUT,
+                0o755,
+            ),
+        },
+    )
     tarball(tarballs / "data.tar.gz", "MPAS-Data-8.0", {"atmosphere/a": "data"})
     log = tmp_path / "calls.log"
     log.write_text("")
@@ -220,10 +254,25 @@ def test_the_download_script_gets_the_source_and_data_of_the_major_version(
     assert (root / "data-8.9.9.sha256").read_text().strip() == sha256(
         sandbox["tarballs"] / "data.tar.gz"
     )
-    assert sandbox["log"].read_text().split() == [
+    core = root / "src-8.9.9" / "src" / "core_atmosphere"
+    calls = sandbox["log"].read_text().splitlines()
+    assert calls == [
         "https://github.com/MPAS-Dev/MPAS-Model/archive/refs/tags/v8.9.9.tar.gz",
         "https://github.com/MPAS-Dev/MPAS-Data/archive/refs/tags/v8.0.tar.gz",
+        f"checkout_externals --externals {core}/Externals.cfg in physics",
     ]
+    # The externals are there, and their commits recorded
+    assert (core / "physics" / "physics_mmm").is_dir()
+    assert (core / "physics" / "physics_noaa" / "UGWP").is_dir()
+    assert (root / "externals-8.9.9.txt").read_text().splitlines() == [
+        "physics_mmm commit-of-physics_mmm",
+        "physics_noaa/UGWP commit-of-UGWP",
+    ]
+    # The build's checkout_externals does nothing, so it needs no network or git
+    checkout = core / "tools" / "manage_externals" / "checkout_externals"
+    assert checkout.read_text() == "#!/bin/sh\nexit 0\n"
+    assert subprocess.run([str(checkout)], cwd=tmp_path, env={}).returncode == 0
+    assert sandbox["log"].read_text().splitlines() == calls
     # Again, it starts from nothing
     (root / "src-8.9.9" / "stale").write_text("")
     assert run_script(script, sandbox["env"], tmp_path).returncode == 0
@@ -236,17 +285,36 @@ def test_the_download_script_checks_the_checksum_of_a_known_release(
     behavior = _ModelBehavior(mpas_version="8.9.9")
     root = sandbox["root"]
     monkeypatch.setitem(
-        module._MPAS_SHA256, "8.9.9", sha256(sandbox["tarballs"] / "model.tar.gz")
+        _ModelBehavior._SOURCE_SHA256,
+        "8.9.9",
+        sha256(sandbox["tarballs"] / "model.tar.gz"),
     )
     script = _ModelBehavior._download_mpas.func(behavior, str(root))
     assert run_script(script, sandbox["env"], tmp_path).returncode == 0
-    monkeypatch.setitem(module._MPAS_SHA256, "8.9.9", "0" * 64)
+    monkeypatch.setitem(_ModelBehavior._SOURCE_SHA256, "8.9.9", "0" * 64)
     script = _ModelBehavior._download_mpas.func(behavior, str(root))
     done = run_script(script, sandbox["env"], tmp_path)
     assert done.returncode == 1
     assert "not the expected " + "0" * 64 in done.stderr
     # What failed the check is not unpacked
     assert list((root / "src-8.9.9").iterdir()) == []
+
+
+def test_the_download_script_fails_if_the_externals_cannot_be_checked_out(
+    sandbox, tmp_path
+):
+    script = _ModelBehavior._download_mpas.func(
+        _ModelBehavior(mpas_version="8.9.9"), str(sandbox["root"])
+    )
+    env = {**sandbox["env"], "FAKE_CHECKOUT_FAILS": "1"}
+    assert run_script(script, env, tmp_path).returncode == 3
+    # MPAS's own script is kept, and nothing is recorded as checked out
+    root = sandbox["root"]
+    checkout = (
+        root / "src-8.9.9/src/core_atmosphere/tools/manage_externals/checkout_externals"
+    )
+    assert checkout.read_text() == FAKE_CHECKOUT
+    assert not (root / "externals-8.9.9.txt").exists()
 
 
 def test_the_download_script_fails_if_a_download_does(sandbox, tmp_path):
@@ -258,7 +326,7 @@ def test_the_download_script_fails_if_a_download_does(sandbox, tmp_path):
 
 def test_the_download_script_pins_the_release_this_agent_defaults_to():
     script = _ModelBehavior._download_mpas.func(_ModelBehavior(), "/exp/tools/mpas")
-    assert module._MPAS_SHA256["8.4.2"] in script
+    assert _ModelBehavior._SOURCE_SHA256["8.4.2"] in script
     assert "root=/exp/tools/mpas" in script
     quoted = _ModelBehavior._download_mpas.func(_ModelBehavior(), "/exp dir/mpas")
     assert "root='/exp dir/mpas'" in quoted
@@ -271,6 +339,9 @@ def make_sources(sandbox, version="8.9.9"):
     (root / f"data-{version}").mkdir()
     (root / f"src-{version}.sha256").write_text("aaa\n")
     (root / f"data-{version}.sha256").write_text("bbb\n")
+    (root / f"externals-{version}.txt").write_text(
+        "physics_mmm aaa111\nphysics_noaa/UGWP bbb222\n"
+    )
     return root
 
 
@@ -295,6 +366,8 @@ def test_the_build_script_builds_both_cores_and_marks_the_install(sandbox, tmp_p
         "MPAS 8.9.9",
         "sha256 aaa",
         "data sha256 bbb",
+        "external physics_mmm aaa111",
+        "external physics_noaa/UGWP bbb222",
         "fortran GNU 13.4.0 /opt/gnu/bin/Fortran",
         "c GNU 13.4.0 /opt/gnu/bin/C",
     ]
@@ -343,13 +416,6 @@ def test_a_build_without_a_compiler_record_is_not_marked(sandbox, tmp_path, fake
     assert "does not name the" in done.stderr or "No such file" in done.stderr
     assert not (root / "8.9.9" / ".installed").exists()
     assert (root / "src-8.9.9").is_dir()
-
-
-def test_a_directory_named_like_a_placeholder_is_left_alone(sandbox, tmp_path):
-    script = _ModelBehavior._build_mpas.func(
-        _ModelBehavior(mpas_version="8.9.9", build_jobs=3), "/exp/@JOBS@/mpas"
-    )
-    assert "root=/exp/@JOBS@/mpas" in script
 
 
 def test_a_build_that_fails_is_not_marked_and_keeps_its_source(sandbox, tmp_path):

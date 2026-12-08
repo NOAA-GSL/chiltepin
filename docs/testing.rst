@@ -259,8 +259,11 @@ builds stood in, except the last:
 * ``test_mpas_model_install.py`` - A real build of MPAS by a launched agent,
   which runs only with ``--config``. The ``service`` resource downloads MPAS's
   source and its MPAS-Data tables from GitHub. The ``compute`` resource builds
-  both cores, which needs CMake, C and Fortran compilers, MPI, PnetCDF, git and
-  internet access, and takes a few minutes.
+  both cores, which needs CMake, C and Fortran compilers, MPI and PnetCDF, and
+  takes a few minutes. The ``service`` resource also needs git, python3 and
+  internet access to GitHub. The test makes git unable to reach any server
+  from the ``compute`` resource, as on a cluster whose compute nodes have no
+  internet.
 
 WPS Agent Tests
 ---------------

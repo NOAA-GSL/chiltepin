@@ -227,7 +227,8 @@ def launch_model_agent(config_file, mesh_test_directory):
     The agent's tasks run on the platform's ``service`` resource, for
     downloads, and ``compute``, for the build. Each launch has its
     own run directories, named after its ``tag``, in ``mesh_test_directory``.
-    Extra keyword arguments are passed to the agent.
+    ``compute_environment`` adds commands to the ``compute`` resource's
+    environment. Extra keyword arguments are passed to the agent.
     """
     import chiltepin.configure
     from chiltepin import AgentRuntime, Workflow
@@ -236,7 +237,7 @@ def launch_model_agent(config_file, mesh_test_directory):
     directory = mesh_test_directory
 
     @asynccontextmanager
-    async def launch(tag, **agent_kwargs):
+    async def launch(tag, compute_environment=(), **agent_kwargs):
         platform = chiltepin.configure.parse_file(config_file)
         src = Path(__file__).parent.parent.resolve() / "src"
         agent_config = {}
@@ -245,6 +246,8 @@ def launch_model_agent(config_file, mesh_test_directory):
             resource["environment"] = list(resource.get("environment", [])) + [
                 f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
             ]
+            if name == "compute":
+                resource["environment"] += list(compute_environment)
             agent_config[name] = resource
         workflow = Workflow(
             {"agent-executor": {"provider": "localhost"}},

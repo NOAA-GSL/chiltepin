@@ -119,8 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     checking the source against the SHA-256 in the release's notes, and builds both cores,
     `init_atmosphere` and `atmosphere`, on the `compute` resource with MPAS's CMake build, in a
     directory the caller gives, such as an experiment's own. CMake finds the compilers, MPI and
-    PnetCDF. MPAS's CMake clones two physics repositories each time it is configured, so
-    the `compute` resource needs git and internet access. `.installed` records the compilers
+    PnetCDF. MPAS's CMake clones two physics repositories each time it is configured, so the
+    `service` resource checks them out and replaces MPAS's `checkout_externals` script with
+    one that does nothing, and the `compute` resource needs no network. `.installed` records
+    the compilers and the repositories' commits
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on

@@ -15,15 +15,15 @@ Requirements
   needs no extra.
 * Authentication via ``chiltepin login`` before launching the agent.
 * Network access to the Academy Exchange from the agent, and from the
-  ``service`` resource to GitHub, for MPAS's source and its MPAS-Data tables,
-  which it downloads with ``wget`` and unpacks with ``tar``.
-* On the ``compute`` resource: CMake, ``make``, C and Fortran compilers, MPI
-  and PnetCDF, all of which CMake finds in the resource's environment, and
-  ``git``, ``python3`` and internet access to GitHub, which MPAS's CMake build
-  uses to clone two physics repositories each time it is configured, as
-  `Building MPAS`_ describes. MPAS's CMakeLists asks for CMake 3.12 or newer,
-  and the build has been tested with CMake 3.31. MPAS brings its own I/O
-  library, SMIOL, so PIO is not needed.
+  ``service`` resource to GitHub, for MPAS's source, its MPAS-Data tables and
+  its two physics repositories. The ``service`` resource downloads with
+  ``wget`` and unpacks with ``tar``, and needs ``git`` and ``python3`` to check
+  the physics repositories out, as `Building MPAS`_ describes.
+* On the ``compute`` resource: CMake, ``make``, and C and Fortran compilers,
+  MPI and PnetCDF, all of which CMake finds in the resource's environment. It
+  needs no network, ``git`` or ``python3``. MPAS's CMakeLists asks for CMake
+  3.12 or newer, and the build has been tested with CMake 3.31. MPAS brings
+  its own I/O library, SMIOL, so PIO is not needed.
 * The directory MPAS is built in at the same path on the agent, the
   ``service`` resource and the ``compute`` resource.
 
@@ -45,10 +45,10 @@ Agent Configuration
 The agent workflow configuration must contain these resources:
 
 ``service``
-   Downloads MPAS. It needs internet access to GitHub.
+   Downloads MPAS. It needs internet access to GitHub, ``git`` and ``python3``.
 
 ``compute``
-   Builds MPAS.
+   Builds MPAS. It needs no internet access.
 
 For local execution:
 
@@ -87,11 +87,15 @@ MPAS's CMake would download its MPAS-Data tables, which are the physics tables
 the atmosphere core reads, when it is configured. The ``service`` resource
 downloads them instead, and the build tells CMake where they are.
 
-MPAS's CMake also runs MPAS's ``manage_externals`` each time it is configured,
-which clones two more repositories, NCAR's MMM-physics and NOAA-GSL's UGWP,
-into the source, and fetches from GitHub again even if they are already there.
-So the ``compute`` resource needs ``git``, ``python3`` and internet access to
-GitHub, and the configure fails without them.
+MPAS's CMake also runs MPAS's ``checkout_externals`` script each time it is
+configured. It clones two more repositories, NCAR's MMM-physics and
+NOAA-GSL's UGWP, into the source, and fetches from GitHub again even if they
+are already there, so the configure fails on a resource with no internet
+access, such as the compute nodes of most clusters. So the ``service``
+resource runs ``checkout_externals`` after it unpacks the source, and then
+replaces that one script with a script that does nothing, which leaves the
+rest of MPAS's source as it was released. The commits of the two repositories
+are recorded in ``.installed``. The build then needs no network.
 
 The programs are installed as ``bin/mpas_init_atmosphere`` and
 ``bin/mpas_atmosphere``, with the shared libraries they need in ``lib``, which
@@ -101,14 +105,17 @@ resource that runs the programs must have the modules that were loaded for the
 build.
 
 ``mpas_dir/<version>/.installed``, written last, records the version, the
-SHA-256 of the source and of the MPAS-Data tables, and the Fortran and C
-compilers CMake found, each with its ID, version and path:
+SHA-256 of the source and of the MPAS-Data tables, the commits of the two
+physics repositories, and the Fortran and C compilers CMake found, each with
+its ID, version and path:
 
 .. code-block:: text
 
    MPAS 8.4.2
    sha256 <checksum>
    data sha256 <checksum>
+   external physics_mmm <commit>
+   external physics_noaa/UGWP <commit>
    fortran GNU 13.4.0 /usr/bin/gfortran
    c GNU 13.4.0 /usr/bin/gcc
 
