@@ -180,13 +180,6 @@ jobs:
             htmlcov/
           retention-days: 30
       -
-        name: Debug session
-        if: failure()
-        uses: mxschmitt/action-tmate@v3
-        timeout-minutes: 60
-        with:
-          limit-access-to-actor: true
-      -
         name: Shut down Slurm cluster containers
         if: always()
         run: |
@@ -297,13 +290,6 @@ jobs:
           GLOBUS_COMPUTE_CLIENT_SECRET: ${{ secrets.GC_CLIENT_SECRET }}
         run: |
           docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" chiltepin-frontend bash -l -c "cd work; source .venv-py${{ env.LATEST_PYTHON_VERSION }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --config=tests/configs/docker.yaml"
-      -
-        name: Debug session
-        if: ${{ failure() }}
-        uses: mxschmitt/action-tmate@v3
-        timeout-minutes: 60
-        with:
-          limit-access-to-actor: true
       -
         name: Shut down Slurm cluster containers
         if: always()
