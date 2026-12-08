@@ -172,10 +172,12 @@ class _ModelBehavior:
         The source is checked against the release's published SHA-256 if this
         agent knows it, and the checksums of both downloads are recorded for the
         build. MPAS's CMake runs MPAS's ``checkout_externals`` each time it is
-        configured, which clones two repositories and fetches from GitHub even if
-        they are there. So the externals are checked out here, where there is
-        internet access, and ``checkout_externals`` is then replaced by a script
-        that does nothing, so the build needs no network.
+        configured, which clones the repositories ``Externals.cfg`` lists and
+        fetches from GitHub even if they are there. So the externals are checked
+        out here, where there is internet access, and ``checkout_externals`` is
+        then replaced by a script that does nothing, so the build needs no
+        network. That assumes MPAS's CMake uses the script only to check out
+        those repositories, which has been checked for 8.4.2.
         """
         version = self.mpas_version
         major = version.split(".")[0]
@@ -215,7 +217,11 @@ class _ModelBehavior:
             core="$root/src-{version}/src/core_atmosphere"
             cd "$core/physics"
             "$core/tools/manage_externals/checkout_externals" --externals "$core/Externals.cfg"
-            for path in physics_mmm physics_noaa/UGWP; do
+            for path in $(sed -n 's|^local_path *= *\\./||p' "$core/Externals.cfg"); do
+                if [ ! -e "$path/.git" ]; then
+                    echo "checkout_externals left no git checkout in $core/physics/$path" >&2
+                    exit 1
+                fi
                 commit=$(git -C "$path" rev-parse HEAD)
                 echo "$path $commit"
             done > "$root/externals-{version}.txt"

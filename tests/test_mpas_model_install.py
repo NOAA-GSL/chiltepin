@@ -16,7 +16,8 @@ import pytest
 from chiltepin.experiment import Experiment
 
 # As on a cluster whose compute nodes have no internet, git cannot reach any
-# server from the compute resource. MPAS's own checkout_externals fails there.
+# server from the compute resource, which is what MPAS's own checkout_externals
+# would need, and fails without.
 COMPUTE_OFFLINE = [
     "export GIT_CONFIG_COUNT=1",
     "export GIT_CONFIG_KEY_0=http.proxy",

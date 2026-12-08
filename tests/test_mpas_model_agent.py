@@ -173,7 +173,10 @@ FAKE_CHECKOUT = """#!/bin/bash
 # Stands in for MPAS's checkout_externals: clones the externals where it runs
 echo "checkout_externals $* in $(basename "$(pwd)")" >> "$FAKE_LOG"
 [ -z "${FAKE_CHECKOUT_FAILS:-}" ] || exit 3
-mkdir -p physics_mmm physics_noaa/UGWP
+for path in physics_mmm physics_noaa/UGWP; do
+    mkdir -p "$path"
+    [ -n "${FAKE_NO_GIT_DIR:-}" ] || mkdir "$path/.git"
+done
 """
 
 
@@ -207,7 +210,11 @@ def sandbox(tmp_path):
         "MPAS-Model-8.9.9",
         {
             "CMakeLists.txt": "model",
-            "src/core_atmosphere/Externals.cfg": "externals",
+            "src/core_atmosphere/Externals.cfg": (
+                "[MMM-physics]\nlocal_path = ./physics_mmm\nprotocol = git\n"
+                "[GSL_UGWP]\nlocal_path = ./physics_noaa/UGWP\nprotocol = git\n"
+                "[externals_description]\nschema_version = 1.0.0\n"
+            ),
             "src/core_atmosphere/physics/README": "physics",
             "src/core_atmosphere/tools/manage_externals/checkout_externals": (
                 FAKE_CHECKOUT,
@@ -315,6 +322,20 @@ def test_the_download_script_fails_if_the_externals_cannot_be_checked_out(
     )
     assert checkout.read_text() == FAKE_CHECKOUT
     assert not (root / "externals-8.9.9.txt").exists()
+
+
+def test_the_download_script_fails_if_an_external_is_not_a_git_checkout(
+    sandbox, tmp_path
+):
+    script = _ModelBehavior._download_mpas.func(
+        _ModelBehavior(mpas_version="8.9.9"), str(sandbox["root"])
+    )
+    env = {**sandbox["env"], "FAKE_NO_GIT_DIR": "1"}
+    done = run_script(script, env, tmp_path)
+    assert done.returncode == 1
+    assert "left no git checkout in" in done.stderr and "physics_mmm" in done.stderr
+    # Not the commit of a repository around it
+    assert (sandbox["root"] / "externals-8.9.9.txt").read_text() == ""
 
 
 def test_the_download_script_fails_if_a_download_does(sandbox, tmp_path):

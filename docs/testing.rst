@@ -262,8 +262,8 @@ builds stood in, except the last:
   both cores, which needs CMake, C and Fortran compilers, MPI and PnetCDF, and
   takes a few minutes. The ``service`` resource also needs git, python3 and
   internet access to GitHub. The test makes git unable to reach any server
-  from the ``compute`` resource, as on a cluster whose compute nodes have no
-  internet.
+  from the ``compute`` resource, which is what MPAS's build would use the
+  network for, as on a cluster whose compute nodes have no internet.
 
 WPS Agent Tests
 ---------------

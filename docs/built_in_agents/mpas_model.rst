@@ -21,7 +21,7 @@ Requirements
   the physics repositories out, as `Building MPAS`_ describes.
 * On the ``compute`` resource: CMake, ``make``, and C and Fortran compilers,
   MPI and PnetCDF, all of which CMake finds in the resource's environment. It
-  needs no network, ``git`` or ``python3``. MPAS's CMakeLists asks for CMake
+  needs no network. MPAS's CMakeLists asks for CMake
   3.12 or newer, and the build has been tested with CMake 3.31. MPAS brings
   its own I/O library, SMIOL, so PIO is not needed.
 * The directory MPAS is built in at the same path on the agent, the
@@ -94,8 +94,11 @@ are already there, so the configure fails on a resource with no internet
 access, such as the compute nodes of most clusters. So the ``service``
 resource runs ``checkout_externals`` after it unpacks the source, and then
 replaces that one script with a script that does nothing, which leaves the
-rest of MPAS's source as it was released. The commits of the two repositories
-are recorded in ``.installed``. The build then needs no network.
+rest of MPAS's source as it was released. The commits of the repositories
+``Externals.cfg`` lists are recorded in ``.installed``. The build then needs no
+network. This assumes that MPAS's CMake uses ``checkout_externals`` only to
+check those repositories out, which has been checked only for 8.4.2, so a newer
+release may need the agent changed.
 
 The programs are installed as ``bin/mpas_init_atmosphere`` and
 ``bin/mpas_atmosphere``, with the shared libraries they need in ``lib``, which
