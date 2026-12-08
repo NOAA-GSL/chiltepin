@@ -34,7 +34,7 @@ async def test_real_gfs_requests_are_resolved(
         "output_path": stage,
     }
     # A recent cycle, which NOMADS has too
-    recent_day = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)
+    recent_day = dt.datetime.now(dt.UTC) - dt.timedelta(days=2)
     recent = {
         "yyyymmddhh": recent_day.strftime("%Y%m%d") + "12",
         "ics_or_lbcs": "ics",
@@ -100,7 +100,7 @@ async def test_real_hrrr_and_rap_requests_are_resolved(
         "output_path": stage,
     }
     # Yesterday's HRRR, which NOMADS still has
-    yesterday = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    yesterday = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
     recent = {
         "source": "HRRR",
         "yyyymmddhh": yesterday.strftime("%Y%m%d") + "06",

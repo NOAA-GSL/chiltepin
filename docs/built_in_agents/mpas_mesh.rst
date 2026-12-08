@@ -51,10 +51,7 @@ Requirements
   the ``mpi`` resource, and the ``mpas`` extra on ``compute``, which checks the
   mesh once it is made. The tools' costs are in `Supported global resolutions`_.
 * For plotting, network access to Natural Earth on the ``service`` resource,
-  to download the map layers the plots draw. cartopy publishes Linux wheels for
-  Python 3.10 only for x86_64, so on an ARM machine with Python 3.10 the
-  ``mpas`` extra tries to build cartopy, which needs the GEOS and PROJ
-  libraries. Use Python 3.11 or newer there.
+  to download the map layers the plots draw.
 * For meshes from prompts, the ``mpas`` and ``llm`` extras on the ``service``
   resource, where prompts are read, network access there to the model's
   provider and to Natural Earth, and the model's credentials in its

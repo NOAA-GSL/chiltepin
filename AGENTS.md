@@ -45,15 +45,17 @@ CI runs these on every pull request. Run them before asking for a review.
   files only, so local scratch files don't fail the check:
   `ruff check $(git ls-files '*.py') && ruff format --check $(git ls-files '*.py')`.
 - **Docs:** `cd docs && sphinx-build -W --keep-going -b html . _build/html`.
-  Warnings are errors. CI builds them on Python 3.10.
+  Warnings are errors. CI builds them on Python 3.11.
 - **Tests and coverage:** coverage of `src/chiltepin` must be 100%
   (`fail_under = 100` in `pyproject.toml`). CI measures it over the whole
   suite on the Docker Slurm cluster, so code that only real runs reach still
   needs a test that reaches it. Use `# pragma: no cover` only for code that
   coverage cannot measure, such as code that runs in a launched agent's own
   process, and say why where it isn't obvious.
-- **Python versions:** the code must run on Python 3.10 to 3.13 (ruff targets
-  `py310`). CI tests all four on amd64, and 3.13 on arm64.
+- **Python versions:** the code must run on Python 3.11 to 3.13 (ruff targets
+  `py311`). CI tests all three on amd64, and 3.13 on arm64. Python 3.14 waits
+  on Globus Compute, whose SDK pins `dill==0.3.9`, which cannot serialize
+  Parsl's tasks on 3.14.
 
 ## Tests
 

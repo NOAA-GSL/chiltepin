@@ -67,10 +67,6 @@ check_dependencies() {
         missing_deps+=("sphinx")
     fi
 
-    # Check for toml parsing (tomllib is built-in for Python 3.11+, otherwise need toml)
-    if ! python -c "import tomllib" 2>/dev/null && ! python -c "import toml" 2>/dev/null; then
-        missing_deps+=("toml or tomllib")
-    fi
 
     if [ ${#missing_deps[@]} -ne 0 ]; then
         log_error "Missing dependencies: ${missing_deps[*]}"
@@ -83,22 +79,12 @@ check_dependencies() {
 
 # Get version from pyproject.toml
 get_version() {
-    # Try tomllib (Python 3.11+)
+    # Read it with tomllib
     python <<'EOF' 2>/dev/null && return
 try:
     import tomllib
     with open('pyproject.toml', 'rb') as f:
         print(tomllib.load(f)['project']['version'])
-except Exception:
-    exit(1)
-EOF
-
-    # Try toml package (Python 3.10)
-    python <<'EOF' 2>/dev/null && return
-try:
-    import toml
-    with open('pyproject.toml', 'r') as f:
-        print(toml.load(f)['project']['version'])
 except Exception:
     exit(1)
 EOF

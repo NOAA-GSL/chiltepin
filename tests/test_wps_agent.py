@@ -301,8 +301,8 @@ def stand_in_ungrib(monkeypatch, behavior, answer=None, error=None):
     """Replace the task running ungrib, answering with its record, as made."""
     calls = []
 
-    def run(config, cycle, run_dir, custom, record, **kwargs):
-        calls.append((config, cycle, run_dir, custom, record, kwargs))
+    def run(config, run_dir, custom, record, **kwargs):
+        calls.append((config, run_dir, custom, record, kwargs))
         if error is not None:
             return done_future(error=error)
         if answer is not None:
@@ -325,9 +325,9 @@ async def test_ungrib_runs_on_compute_from_the_manifest(
     ungrib = installed(request["wps_dir"])
     calls = stand_in_ungrib(monkeypatch, behavior)
     result = await behavior.run_ungrib(request)
-    ((config, cycle, run_dir, custom, record, kwargs),) = calls
+    ((config, run_dir, custom, record, kwargs),) = calls
     assert kwargs == {"executor": ["compute"]}
-    assert (cycle, run_dir, custom) == ("2024060112", request["run_dir"], None)
+    assert (run_dir, custom) == (request["run_dir"], None)
     vtable = (
         Path(request["wps_dir"]) / "4.7.0" / "share" / "Variable_Tables" / "Vtable.GFS"
     )
@@ -390,11 +390,11 @@ async def test_a_run_of_other_files_or_another_vtable_is_not_reused(
     assert len(calls) == 2
     # A record that is not one, or not of the outputs, is not reused
     record = Path(request["run_dir"]) / "ungrib.json"
-    for broken in ("{not json", "[]", json.dumps({"vtable": calls[1][4]["vtable"]})):
+    for broken in ("{not json", "[]", json.dumps({"vtable": calls[1][3]["vtable"]})):
         record.write_text(broken)
         await behavior.run_ungrib(request)
     assert len(calls) == 5
-    kept = json.loads(json.dumps(calls[1][4]))
+    kept = json.loads(json.dumps(calls[1][3]))
     kept["outputs"] = kept["outputs"][:1]
     record.write_text(json.dumps(kept))
     await behavior.run_ungrib(request)
@@ -408,7 +408,7 @@ async def test_a_vtable_of_your_own_is_used(monkeypatch, behavior, tmp_path):
     installed(request["wps_dir"])
     calls = stand_in_ungrib(monkeypatch, behavior)
     result = await behavior.run_ungrib(request)
-    assert calls[0][3] == str(custom)
+    assert calls[0][2] == str(custom)
     assert result["vtable"]["name"] == "Vtable.mine"
     assert result["vtable"]["source"] == str(custom)
     # And a source WPS has no Vtable for can use one
@@ -468,27 +468,17 @@ async def test_requests_that_are_not_ones_are_refused(behavior):
         await behavior.run_ungrib({}, overwrite="yes")
 
 
-@pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        ({"valid_time": "2024-06-01T18:30:00Z"}, "ungrib reads files whole hours"),
-        ({"cycle": "June 1"}, "its cycle, 'June 1', is not YYYYMMDDHH"),
-    ],
-)
 async def test_input_data_ungrib_cannot_read_is_refused_before_wps_is_built(
-    monkeypatch, behavior, tmp_path, change, message
+    monkeypatch, behavior, tmp_path
 ):
     request = request_of(tmp_path)
     path = Path(request["input_data"])
     manifest = json.loads(path.read_text())
-    if "valid_time" in change:
-        manifest["files"][1].update(change)
-    else:
-        manifest.update(change)
+    manifest["files"][1]["valid_time"] = "2024-06-01T18:30:00Z"
     path.write_text(json.dumps(manifest))
     builds = stand_in_builds(monkeypatch, behavior, request["wps_dir"])
     calls = stand_in_ungrib(monkeypatch, behavior)
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="ungrib reads files whole hours"):
         await behavior.run_ungrib(request)
     assert builds == [] and calls == []
 
@@ -598,11 +588,11 @@ class FakeUngrib:
     done = True
     log = True
 
-    def __init__(self, cycle, config):
-        self.cycle, self.config = cycle, config
+    def __init__(self, config):
+        self.config = config
 
     def run(self):
-        FakeUngrib.runs.append((self.cycle, self.config))
+        FakeUngrib.runs.append(self.config)
         rundir = Path(self.config["ungrib"]["rundir"])
         for name in FakeUngrib.outputs:
             (rundir / name).write_bytes(FakeUngrib.content)
@@ -645,14 +635,13 @@ def task_arguments(tmp_path, vtable=None):
             },
         ],
     }
-    return config, "2024060112", str(run_dir), vtable, record
+    return config, str(run_dir), vtable, record
 
 
 def test_the_task_runs_ungrib_beside_the_run_dir(fake_uwtools, behavior, tmp_path):
     args = task_arguments(tmp_path)
     record = _WPSBehavior._run_ungrib.func(behavior, *args)
-    ((cycle, config),) = fake_uwtools.runs
-    assert cycle.strftime("%Y%m%d%H") == "2024060112"
+    (config,) = fake_uwtools.runs
     rundir = Path(config["ungrib"]["rundir"])
     assert rundir.parent == tmp_path / "2024060112"
     assert rundir.name.startswith(".ungrib.new-")
@@ -665,7 +654,7 @@ def test_the_task_runs_ungrib_beside_the_run_dir(fake_uwtools, behavior, tmp_pat
 
 def test_the_task_replaces_an_earlier_run(fake_uwtools, behavior, tmp_path):
     args = task_arguments(tmp_path)
-    run = Path(args[2])
+    run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
     _WPSBehavior._run_ungrib.func(behavior, *args)
@@ -677,7 +666,7 @@ def test_a_run_that_cannot_take_the_run_dir_s_place_leaves_the_earlier_one(
     monkeypatch, fake_uwtools, behavior, tmp_path
 ):
     args = task_arguments(tmp_path)
-    run = Path(args[2])
+    run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
     rename = Path.rename
@@ -699,7 +688,7 @@ def test_the_task_copies_a_vtable_of_your_own(fake_uwtools, behavior, tmp_path):
     custom.write_text("my Vtable\n")
     args = task_arguments(tmp_path, str(custom))
     record = _WPSBehavior._run_ungrib.func(behavior, *args)
-    run = Path(args[2])
+    run = Path(args[1])
     copy = run / "Vtable.mine"
     assert copy.read_text() == "my Vtable\n"
     assert record["vtable"]["copy"] == str(copy)

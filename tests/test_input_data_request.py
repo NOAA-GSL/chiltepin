@@ -10,7 +10,7 @@ from chiltepin.agents.data import _catalog, _request
 
 CATALOG = _catalog.load()
 # A fixed now, so which stores keep a cycle does not depend on the day
-NOW = dt.datetime(2024, 6, 5, 12, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2024, 6, 5, 12, tzinfo=dt.UTC)
 AWS = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 NOMADS = "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod"
 

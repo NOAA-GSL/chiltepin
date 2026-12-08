@@ -17,7 +17,7 @@ Chiltepin's and Parsl's reliance on fork-based multiprocessing.
 Prerequisites
 -------------
 
-* Python 3.10.12+, 3.11.4+, or 3.12+
+* Python 3.11.4 or later, up to 3.13
 * Linux (required for endpoint management features)
 * macOS (supported for task submission and data transfer only)
 
@@ -44,7 +44,7 @@ You can also install in a virtual environment (recommended):
 
 .. code-block:: console
 
-   $ conda create -n "chiltepin" python=3.10
+   $ conda create -n "chiltepin" python=3.13
    $ conda activate chiltepin
    $ pip install chiltepin
 

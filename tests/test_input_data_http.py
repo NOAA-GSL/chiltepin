@@ -2,7 +2,6 @@
 """Tests of finding which store has each file, with the HTTP requests stood in."""
 
 import http.client
-import socket
 import threading
 import urllib.error
 
@@ -84,7 +83,7 @@ def test_a_file_a_server_does_not_have(server, status):
         # A server that blocks a client, which is not a missing file
         (403, "HTTP 403 Nope", False),
         (urllib.error.URLError("no route"), "URLError: no route", True),
-        (socket.timeout("timed out"), "TimeoutError: timed out", True),
+        (TimeoutError("timed out"), "TimeoutError: timed out", True),
         (ConnectionResetError("reset"), "ConnectionResetError: reset", True),
         (http.client.RemoteDisconnected("gone"), "RemoteDisconnected: gone", True),
         (http.client.HTTPException("garbled"), "HTTPException: garbled", True),
@@ -98,7 +97,7 @@ def test_an_answer_that_says_nothing_either_way(server, answer, error, retry):
 def test_a_server_that_fails_is_asked_again_after_longer_waits(server):
     server["answers"]["https://a/f"] = [
         503,
-        socket.timeout("slow"),
+        TimeoutError("slow"),
         {"Content-Length": "7"},
     ]
     answer = _http.head_with_retries("https://a/f", 1, "x", attempts=3, wait=2.0)
@@ -183,7 +182,7 @@ def test_each_file_is_found_at_the_first_store_that_has_it(server):
 
 def test_a_store_that_keeps_failing_is_not_asked_again(server):
     for number in range(6):
-        server["answers"][f"https://down/f{number}"] = [socket.timeout("slow")]
+        server["answers"][f"https://down/f{number}"] = [TimeoutError("slow")]
         server["answers"][f"https://up/f{number}"] = [{"Content-Length": "5"}]
     candidates = [
         [
@@ -200,7 +199,7 @@ def test_a_store_that_keeps_failing_is_not_asked_again(server):
     assert asked == [f"https://down/f{n}" for n in (0, 0, 1, 1, 2, 2)]
     # A file none has says the store was not asked
     server["requests"].clear()
-    server["answers"]["https://down/g"] = [socket.timeout("slow")]
+    server["answers"]["https://down/g"] = [TimeoutError("slow")]
     lost = _http.find(
         [[{"store": "down", "url": f"https://down/f{n}"}] for n in range(3)]
         + [[{"store": "down", "url": "https://down/g"}]],
@@ -220,10 +219,10 @@ def test_a_store_that_keeps_failing_is_not_asked_again(server):
 def test_a_store_that_answers_again_is_asked_again(server):
     # Failures that are not in a row do not stop the store being asked
     answers = [
-        socket.timeout("slow"),
-        socket.timeout("slow"),
+        TimeoutError("slow"),
+        TimeoutError("slow"),
         {},
-        socket.timeout("slow"),
+        TimeoutError("slow"),
     ]
     for number, answer in enumerate(answers + [{}]):
         server["answers"][f"https://a/f{number}"] = [answer]

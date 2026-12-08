@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(
 
 def day(days_from_today):
     """Return a day, as YYYYMMDD, some days from today in UTC."""
-    today = dt.datetime.now(dt.timezone.utc).date()
+    today = dt.datetime.now(dt.UTC).date()
     return (today + dt.timedelta(days=days_from_today)).strftime("%Y%m%d")
 
 
