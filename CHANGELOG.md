@@ -113,6 +113,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     such as "yesterday" or "last tuesday", and the agent works out the time, in the time zone
     the prompt names. What the prompt does not say is given a default, which the result
     reports, and a request that cannot be made is told to the model, which is asked once more
+- **MPAS Model Agent**: New built-in agent, `chiltepin.agents.mpas.ModelAgent`, that builds
+  MPAS-Atmosphere and, in later releases, runs it
+  - `install_mpas` downloads MPAS 8.4.2 and its MPAS-Data tables on the `service` resource,
+    checking the source against the SHA-256 in the release's notes, and builds both cores,
+    `init_atmosphere` and `atmosphere`, on the `compute` resource with MPAS's CMake build, in a
+    directory the caller gives, such as an experiment's own. CMake finds the compilers, MPI and
+    PnetCDF, and the `compute` resource needs no internet access. `.installed` records the
+    compilers
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on

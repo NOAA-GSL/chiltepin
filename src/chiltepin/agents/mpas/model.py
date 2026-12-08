@@ -1,0 +1,374 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build MPAS-Atmosphere, and run its init_atmosphere and atmosphere cores."""
+
+import asyncio
+import logging
+import os
+import re
+import shlex
+import textwrap
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import parsl
+from parsl.app.errors import BashExitFailure
+from parsl.errors import NoDataFlowKernelError
+
+from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.tasks import bash_task
+
+logger = logging.getLogger(__name__)
+
+# The MPAS release built by default, the latest when this was written
+MPAS_VERSION = "8.4.2"
+# The oldest release this agent builds. MPAS 8 has a CMake build of both cores.
+_OLDEST_MAJOR = 8
+_VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+){1,2}")
+# The SHA-256 of the source tarball of each release this agent checks, which
+# GitHub lists in the release's notes
+_MPAS_SHA256 = {
+    "8.4.2": "03e2d518c2f32eccbfa84a48d2c7efa223967819f4f72856f36b87c3b1a796f5",
+}
+# The programs the build installs, by the names the agent gives them
+_PROGRAMS = {
+    "init_atmosphere": "mpas_init_atmosphere",
+    "atmosphere": "mpas_atmosphere",
+}
+
+# Builds MPAS on the compute resource. @NAME@ is replaced with a quoted value.
+_BUILD_SCRIPT = r"""
+set -eu -o pipefail
+echo "Started build at $(date)"
+echo "Executing on $(hostname)"
+root=@ROOT@
+source="$root/src-@VERSION@"
+data="$root/data-@VERSION@"
+prefix="$root/@VERSION@"
+# Start from an empty prefix so a failed earlier install leaves nothing
+rm -rf "$prefix"
+cd "$source"
+rm -rf _build
+# CMake finds the compilers, MPI and PnetCDF. MPAS's CMake would download
+# MPAS-Data, which the download task already has, so it is told where it is
+# and not to download.
+cmake -S . -B _build -DCMAKE_INSTALL_PREFIX="$prefix" \
+    '-DMPAS_CORES=atmosphere;init_atmosphere' \
+    -DFETCHCONTENT_SOURCE_DIR_MPAS_DATA="$data" \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+cmake --build _build -j @JOBS@
+cmake --install _build
+for program in @PROGRAMS@; do
+    if [ ! -x "$prefix/bin/$program" ]; then
+        echo "The build installed no $program in $prefix/bin" >&2
+        ls -l "$prefix/bin" >&2 || true
+        exit 1
+    fi
+done
+# The ID, version and path of the compiler CMake found for a language
+describe() {
+    local lang="$1" file
+    file=$(ls _build/CMakeFiles/*/CMake"$lang"Compiler.cmake | head -n 1)
+    for key in _ID _VERSION ""; do
+        sed -n 's/^set(CMAKE_'"$lang"'_COMPILER'"$key"' "\(.*\)")$/\1/p' "$file"
+    done | tr '\n' ' ' | sed 's/ $//'
+}
+# Mark the install complete, with what it was built from and with
+{
+    echo "MPAS @VERSION@"
+    echo "sha256 $(cat "$root/src-@VERSION@.sha256")"
+    echo "data sha256 $(cat "$root/data-@VERSION@.sha256")"
+    echo "fortran $(describe Fortran)"
+    echo "c $(describe C)"
+} > "$prefix/.installed.tmp"
+mv "$prefix/.installed.tmp" "$prefix/.installed"
+# The source and build are no longer needed. A failed build keeps them to debug.
+cd /
+rm -rf "$source" "$data" "$root/src-@VERSION@.sha256" "$root/data-@VERSION@.sha256" || true
+echo "Completed build at $(date)"
+"""
+
+
+class _ModelBehavior:
+    """MPAS model behavior: building MPAS, and running its cores.
+
+    ``install_mpas()`` builds MPAS-Atmosphere's ``init_atmosphere`` and
+    ``atmosphere`` cores with MPAS's CMake build, in a directory of an
+    experiment's own.
+    """
+
+    def __init__(self, mpas_version: str = MPAS_VERSION, build_jobs: int = 4):
+        """Initialize the MPAS model behavior.
+
+        Parameters
+        ----------
+        mpas_version : str, optional
+            The MPAS release to build, by default the latest when this was
+            written, ``"8.4.2"``
+        build_jobs : int, optional
+            How many compiles the build runs at once, by default 4
+
+        Raises
+        ------
+        ValueError
+            If ``mpas_version`` is not a release number from 8.0 on, such as
+            ``"8.4.2"``, or ``build_jobs`` is not a whole number from 1 to 64.
+        """
+        if (
+            not isinstance(mpas_version, str)
+            or not _VERSION_RE.fullmatch(mpas_version)
+            or int(mpas_version.split(".")[0]) < _OLDEST_MAJOR
+        ):
+            raise ValueError(
+                f"mpas_version must be a release number from {_OLDEST_MAJOR}.0 on, "
+                f'such as "{MPAS_VERSION}", got {mpas_version!r}'
+            )
+        if (
+            isinstance(build_jobs, bool)
+            or not isinstance(build_jobs, int)
+            or not 1 <= build_jobs <= 64
+        ):
+            raise ValueError(
+                f"build_jobs must be a whole number from 1 to 64, got {build_jobs!r}"
+            )
+        self.mpas_version = mpas_version
+        self.build_jobs = build_jobs
+        # Serializes the builds of each MPAS directory
+        self._install_locks: Dict[str, asyncio.Lock] = {}
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Return picklable state for task submission.
+
+        Task methods send ``self`` to workers. A lock with waiting requests cannot
+        be pickled, and workers do not need the locks.
+        """
+        state = self.__dict__.copy()
+        del state["_install_locks"]
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore state on a worker, with no locks."""
+        self.__dict__.update(state)
+        self._install_locks = {}
+
+    # Resources
+
+    @staticmethod
+    def _configured_resources() -> Optional[set]:
+        """Return the names of the resources the workflow defines.
+
+        Returns None if no workflow is loaded in this process, in which case
+        the resources cannot be checked and the check is skipped.
+        """
+        try:
+            return set(parsl.dfk().executors)
+        except NoDataFlowKernelError:
+            logger.warning("No workflow is loaded, so resources are not checked")
+            return None
+
+    def _require_resources(self, action: str, *needed: str) -> None:
+        """Fail before any work starts if a needed resource is not defined.
+
+        Raises
+        ------
+        RuntimeError
+            If the workflow does not define one of the resources.
+        """
+        configured = self._configured_resources()
+        if configured is None:
+            return
+        missing = [name for name in needed if name not in configured]
+        if missing:
+            names = ", ".join(repr(name) for name in missing)
+            defined = sorted(name for name in configured if not name.startswith("_"))
+            raise RuntimeError(
+                f"{action} needs the resource {names}, which the agent's workflow "
+                f"configuration does not define. Defined resources: {defined}"
+            )
+
+    # Paths
+
+    @staticmethod
+    def _path(value: Any, key: str) -> Path:
+        """Return a path a request gives, made absolute on the agent.
+
+        Raises
+        ------
+        ValueError
+            If it is not a non-empty string.
+        """
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{key} must be a non-empty path, got {value!r}")
+        return Path(os.path.abspath(os.path.expanduser(value)))
+
+    def _prefix(self, mpas_dir: Path) -> Path:
+        """Return the directory this agent's MPAS version is installed in."""
+        return mpas_dir / self.mpas_version
+
+    @staticmethod
+    def _executables(prefix: Path) -> Optional[Dict[str, Path]]:
+        """Return the programs a finished install has, or None if it lacks any."""
+        if not (prefix / ".installed").is_file():
+            return None
+        found = {}
+        for name, program in _PROGRAMS.items():
+            path = prefix / "bin" / program
+            if not (path.is_file() and os.access(path, os.X_OK)):
+                return None
+            found[name] = path
+        return found
+
+    # Installing
+
+    @bash_task
+    def _download_mpas(self, mpas_dir: str) -> str:
+        """Download MPAS's source and its data tables, on ``service``.
+
+        The source is checked against the release's published SHA-256 if this
+        agent knows it, and the checksums of both are recorded for the build.
+        """
+        version = self.mpas_version
+        major = version.split(".")[0]
+        model_url = f"https://github.com/MPAS-Dev/MPAS-Model/archive/refs/tags/v{version}.tar.gz"
+        # MPAS's CMake build uses the MPAS-Data tag of its major version
+        data_url = (
+            f"https://github.com/MPAS-Dev/MPAS-Data/archive/refs/tags/v{major}.0.tar.gz"
+        )
+        expected = _MPAS_SHA256.get(version, "")
+        return textwrap.dedent(
+            f"""\
+            set -eu -o pipefail
+            echo "Started download at $(date)"
+            echo "Executing on $(hostname)"
+            root={shlex.quote(mpas_dir)}
+            mkdir -p "$root"
+            rm -rf "$root/src-{version}" "$root/data-{version}"
+            mkdir "$root/src-{version}" "$root/data-{version}"
+            # url, directory, name of the file to record the checksum in, and
+            # the checksum it must have, or nothing
+            fetch() {{
+                cd "$2"
+                wget -T 30 -t 3 -O download.tar.gz "$1"
+                sum=$(sha256sum download.tar.gz | cut -d' ' -f1)
+                if [ -n "$4" ] && [ "$sum" != "$4" ]; then
+                    echo "$1 has SHA-256 $sum, not the expected $4" >&2
+                    rm -f download.tar.gz
+                    exit 1
+                fi
+                echo "$sum" > "$root/$3"
+                tar --strip-components=1 -xzf download.tar.gz
+                rm download.tar.gz
+            }}
+            fetch {shlex.quote(model_url)} "$root/src-{version}" src-{version}.sha256 {shlex.quote(expected)}
+            fetch {shlex.quote(data_url)} "$root/data-{version}" data-{version}.sha256 ""
+            echo "Completed download at $(date)"
+            """
+        )
+
+    @bash_task
+    def _build_mpas(self, mpas_dir: str) -> str:
+        """Build both cores with MPAS's CMake build, on ``compute``, and install them.
+
+        CMake finds the compilers, MPI and PnetCDF in the resource's
+        environment. MPAS brings its own I/O library, SMIOL, so no PIO is
+        needed.
+        """
+        return (
+            _BUILD_SCRIPT.replace("@ROOT@", shlex.quote(mpas_dir))
+            .replace("@VERSION@", self.mpas_version)
+            .replace("@JOBS@", str(self.build_jobs))
+            .replace("@PROGRAMS@", " ".join(_PROGRAMS.values()))
+        )
+
+    @agent_action
+    async def install_mpas(self, mpas_dir: str) -> Dict[str, str]:
+        """Download and build MPAS in a directory, unless it is built there.
+
+        The MPAS release and the MPAS-Data tables it needs are downloaded on
+        the ``service`` resource, and MPAS is built on the ``compute``
+        resource, in ``mpas_dir/<version>``, with MPAS's CMake build. Both
+        cores are built: ``init_atmosphere``, which makes a mesh's static
+        fields and a run's initial and boundary conditions, and
+        ``atmosphere``, the model. An experiment's own MPAS directory, such as
+        ``Experiment.tools / "mpas"``, keeps the experiment self-contained.
+
+        Parameters
+        ----------
+        mpas_dir : str
+            The directory to build MPAS in
+
+        Returns
+        -------
+        dict
+            The ``prefix`` MPAS is installed in, and the paths of its
+            ``init_atmosphere`` and ``atmosphere`` programs
+
+        Raises
+        ------
+        ValueError
+            If ``mpas_dir`` is not a path.
+        RuntimeError
+            If the ``service`` or ``compute`` resource is not defined, or the
+            download or build fails. The message names the log.
+        """
+        directory = self._path(mpas_dir, "mpas_dir")
+        prefix = self._prefix(directory)
+        lock = self._install_locks.setdefault(str(prefix), asyncio.Lock())
+        async with lock:
+            programs = self._executables(prefix)
+            if programs is None:
+                self._require_resources("Installing MPAS", "service", "compute")
+                programs = await self._download_and_build(directory, prefix)
+            return {
+                "prefix": str(prefix),
+                **{name: str(path) for name, path in programs.items()},
+            }
+
+    async def _download_and_build(
+        self, directory: Path, prefix: Path
+    ) -> Dict[str, Path]:
+        """Download and build MPAS, and return the programs it installed."""
+        logs = directory / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        download = self._download_mpas(
+            str(directory),
+            executor=["service"],
+            stdout=str(logs / "mpas_download.stdout"),
+            stderr=str(logs / "mpas_download.stderr"),
+        )
+        build = self._build_mpas(
+            str(directory),
+            executor=["compute"],
+            stdout=str(logs / "mpas_build.stdout"),
+            stderr=str(logs / "mpas_build.stderr"),
+            inputs=[download],
+        )
+        for stage, future in (("download", download), ("build", build)):
+            try:
+                await asyncio.wrap_future(future)
+            except BashExitFailure as e:
+                raise RuntimeError(
+                    f"MPAS {stage} failed (exit {e.exitcode}), see "
+                    f"{logs}/mpas_{stage}.stderr"
+                ) from e
+            except Exception as e:
+                raise RuntimeError(f"MPAS {stage} failed: {e}") from e
+        programs = self._executables(prefix)
+        if programs is None:
+            raise RuntimeError(
+                f"The MPAS build finished but {prefix} lacks its programs, see "
+                f"{logs}/mpas_build.stderr"
+            )
+        return programs
+
+
+@chiltepin_agent()
+class ModelAgent(_ModelBehavior):
+    """Deployable agent that builds MPAS and runs its cores.
+
+    Parameters
+    ----------
+    mpas_version : str, optional
+        The MPAS release to build, by default ``"8.4.2"``
+    build_jobs : int, optional
+        How many compiles the build runs at once, by default 4
+    """

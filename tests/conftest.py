@@ -218,3 +218,47 @@ def launch_wps_agent(config_file, mesh_test_directory):
                 )
 
     return launch
+
+
+@pytest.fixture(scope="module")
+def launch_model_agent(config_file, mesh_test_directory):
+    """Return a function that launches a ModelAgent with the platform's resources.
+
+    The agent's tasks run on the platform's ``service`` resource, for
+    downloads, and ``compute``, for the build. Each launch has its
+    own run directories, named after its ``tag``, in ``mesh_test_directory``.
+    Extra keyword arguments are passed to the agent.
+    """
+    import chiltepin.configure
+    from chiltepin import AgentRuntime, Workflow
+    from chiltepin.agents.mpas import ModelAgent
+
+    directory = mesh_test_directory
+
+    @asynccontextmanager
+    async def launch(tag, **agent_kwargs):
+        platform = chiltepin.configure.parse_file(config_file)
+        src = Path(__file__).parent.parent.resolve() / "src"
+        agent_config = {}
+        for name in ("service", "compute"):
+            resource = dict(platform[name])
+            resource["environment"] = list(resource.get("environment", [])) + [
+                f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
+            ]
+            agent_config[name] = resource
+        workflow = Workflow(
+            {"agent-executor": {"provider": "localhost"}},
+            run_dir=str(directory / f"runinfo-{tag}"),
+        )
+        with workflow:
+            runtime = AgentRuntime(workflow)
+            async with await runtime.manager() as manager:
+                yield await manager.launch(
+                    ModelAgent,
+                    executor="agent-executor",
+                    kwargs=agent_kwargs,
+                    agent_workflow_config=agent_config,
+                    agent_workflow_run_dir=str(directory / f"agent-runinfo-{tag}"),
+                )
+
+    return launch

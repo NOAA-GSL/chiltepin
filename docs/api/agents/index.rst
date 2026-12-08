@@ -8,5 +8,6 @@ For deployment instructions and examples, see :doc:`../../built_in_agents/index`
    :maxdepth: 1
 
    mpas_mesh
+   mpas_model
    input_data
    wps

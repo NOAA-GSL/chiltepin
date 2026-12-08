@@ -19,8 +19,8 @@ transfer, and Academy for agents.
   `cli.py` is the `chiltepin` command.
 - `src/chiltepin/agents/`: the agent decorators (`chiltepin_agent`,
   `agent_action`, `agent_loop`) and the built-in agents, one subpackage per
-  purpose, such as `agents/mpas/` for MPAS meshes, `agents/data/` for the
-  input data of model runs, and `agents/wps/` for WPS's ungrib.
+  purpose, such as `agents/mpas/` for MPAS meshes and models, `agents/data/` for
+  the input data of model runs, and `agents/wps/` for WPS's ungrib.
 - `tests/`: pytest tests, with platform configurations in `tests/configs/`.
 - `docs/`: the Sphinx documentation, built on Read the Docs.
 - `docker/`: the Slurm cluster in containers that CI and local testing use.
