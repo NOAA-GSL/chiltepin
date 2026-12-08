@@ -259,8 +259,8 @@ builds stood in, except the last:
 * ``test_mpas_model_install.py`` - A real build of MPAS by a launched agent,
   which runs only with ``--config``. The ``service`` resource downloads MPAS's
   source and its MPAS-Data tables from GitHub. The ``compute`` resource builds
-  both cores, which needs CMake, C and Fortran compilers, MPI and PnetCDF, and
-  takes about two minutes.
+  both cores, which needs CMake, C and Fortran compilers, MPI, PnetCDF, git and
+  internet access, and takes a few minutes.
 
 WPS Agent Tests
 ---------------

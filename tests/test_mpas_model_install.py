@@ -3,8 +3,9 @@
 
 Runs only with ``--config=<platform config>``. The config's ``service``
 resource needs internet access to GitHub, for MPAS's source and its MPAS-Data
-tables. Its ``compute`` resource needs CMake, and C and Fortran compilers, MPI
-and PnetCDF that CMake finds.
+tables. Its ``compute`` resource needs CMake, C and Fortran compilers, MPI and
+PnetCDF that CMake finds, and git, python3 and internet access to GitHub, which
+MPAS's CMake build uses to clone two physics repositories.
 """
 
 import os

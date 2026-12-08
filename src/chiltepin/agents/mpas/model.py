@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 MPAS_VERSION = "8.4.2"
 # The oldest release this agent builds. MPAS 8 has a CMake build of both cores.
 _OLDEST_MAJOR = 8
-_VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+){1,2}")
+_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}")
 # The SHA-256 of the source tarball of each release this agent checks, which
 # GitHub lists in the release's notes
 _MPAS_SHA256 = {
@@ -64,21 +64,31 @@ for program in @PROGRAMS@; do
         exit 1
     fi
 done
-# The ID, version and path of the compiler CMake found for a language
+# The ID, version and path of the compiler CMake found for a language. A
+# command substitution does not stop the script when it fails, so the callers
+# assign its output, which does.
 describe() {
-    local lang="$1" file
-    file=$(ls _build/CMakeFiles/*/CMake"$lang"Compiler.cmake | head -n 1)
-    for key in _ID _VERSION ""; do
-        sed -n 's/^set(CMAKE_'"$lang"'_COMPILER'"$key"' "\(.*\)")$/\1/p' "$file"
-    done | tr '\n' ' ' | sed 's/ $//'
+    local lang="$1" file id version path
+    file=$(ls _build/CMakeFiles/*/CMake"$lang"Compiler.cmake | head -n 1) || return 1
+    [ -n "$file" ] || return 1
+    id=$(sed -n 's/^set(CMAKE_'"$lang"'_COMPILER_ID "\(.*\)")$/\1/p' "$file")
+    version=$(sed -n 's/^set(CMAKE_'"$lang"'_COMPILER_VERSION "\(.*\)")$/\1/p' "$file")
+    path=$(sed -n 's/^set(CMAKE_'"$lang"'_COMPILER "\(.*\)")$/\1/p' "$file")
+    if [ -z "$id" ] || [ -z "$version" ] || [ -z "$path" ]; then
+        echo "CMake's $file does not name the $lang compiler" >&2
+        return 1
+    fi
+    echo "$id $version $path"
 }
+fortran=$(describe Fortran)
+c=$(describe C)
 # Mark the install complete, with what it was built from and with
 {
     echo "MPAS @VERSION@"
     echo "sha256 $(cat "$root/src-@VERSION@.sha256")"
     echo "data sha256 $(cat "$root/data-@VERSION@.sha256")"
-    echo "fortran $(describe Fortran)"
-    echo "c $(describe C)"
+    echo "fortran $fortran"
+    echo "c $c"
 } > "$prefix/.installed.tmp"
 mv "$prefix/.installed.tmp" "$prefix/.installed"
 # The source and build are no longer needed. A failed build keeps them to debug.
@@ -272,11 +282,12 @@ class _ModelBehavior:
         environment. MPAS brings its own I/O library, SMIOL, so no PIO is
         needed.
         """
+        # The directory goes last, so what it holds is never replaced
         return (
-            _BUILD_SCRIPT.replace("@ROOT@", shlex.quote(mpas_dir))
-            .replace("@VERSION@", self.mpas_version)
+            _BUILD_SCRIPT.replace("@VERSION@", self.mpas_version)
             .replace("@JOBS@", str(self.build_jobs))
             .replace("@PROGRAMS@", " ".join(_PROGRAMS.values()))
+            .replace("@ROOT@", shlex.quote(mpas_dir))
         )
 
     @agent_action

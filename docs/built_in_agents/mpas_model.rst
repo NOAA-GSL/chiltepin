@@ -17,11 +17,13 @@ Requirements
 * Network access to the Academy Exchange from the agent, and from the
   ``service`` resource to GitHub, for MPAS's source and its MPAS-Data tables,
   which it downloads with ``wget`` and unpacks with ``tar``.
-* On the ``compute`` resource: CMake 3.12 or newer, ``make``, C and Fortran
-  compilers, MPI and PnetCDF, all of which CMake finds in the resource's
-  environment. MPAS brings its own I/O library, SMIOL, so PIO is not needed.
-  The ``compute`` resource needs no internet access, since the tables are
-  downloaded on the ``service`` resource.
+* On the ``compute`` resource: CMake, ``make``, C and Fortran compilers, MPI
+  and PnetCDF, all of which CMake finds in the resource's environment, and
+  ``git``, ``python3`` and internet access to GitHub, which MPAS's CMake build
+  uses to clone two physics repositories each time it is configured, as
+  `Building MPAS`_ describes. MPAS's CMakeLists asks for CMake 3.12 or newer,
+  and the build has been tested with CMake 3.31. MPAS brings its own I/O
+  library, SMIOL, so PIO is not needed.
 * The directory MPAS is built in at the same path on the agent, the
   ``service`` resource and the ``compute`` resource.
 
@@ -67,8 +69,8 @@ Actions
    of its ``init_atmosphere`` and ``atmosphere`` programs. The build's logs
    are in ``mpas_dir/logs``: ``mpas_download.stdout`` and ``.stderr``, and
    ``mpas_build.stdout`` and ``.stderr``. A failed download or build raises
-   ``RuntimeError``, naming the log, and keeps the source in
-   ``mpas_dir/src-<version>`` to debug. A ``mpas_dir`` that is not a path
+   ``RuntimeError``, naming the log, and keeps the source and data in
+   ``mpas_dir/src-<version>`` and ``mpas_dir/data-<version>`` to debug. A ``mpas_dir`` that is not a path
    raises ``ValueError``.
 
 Building MPAS
@@ -83,8 +85,13 @@ in the resource's ``environment``, or set ``FC`` and ``CC``.
 
 MPAS's CMake would download its MPAS-Data tables, which are the physics tables
 the atmosphere core reads, when it is configured. The ``service`` resource
-downloads them instead, and the build tells CMake where they are, so the
-``compute`` resource needs no network.
+downloads them instead, and the build tells CMake where they are.
+
+MPAS's CMake also runs MPAS's ``manage_externals`` each time it is configured,
+which clones two more repositories, NCAR's MMM-physics and NOAA-GSL's UGWP,
+into the source, and fetches from GitHub again even if they are already there.
+So the ``compute`` resource needs ``git``, ``python3`` and internet access to
+GitHub, and the configure fails without them.
 
 The programs are installed as ``bin/mpas_init_atmosphere`` and
 ``bin/mpas_atmosphere``, with the shared libraries they need in ``lib``, which
@@ -108,7 +115,7 @@ compilers CMake found, each with its ID, version and path:
 An install without it, or without both programs, is built again. One that is
 there is reused, whichever compilers are found now, so to build with others,
 remove ``mpas_dir/<version>`` or use another ``mpas_dir``. The build takes
-about two minutes on 6 cores. Builds of one ``mpas_dir`` by one agent wait for
+a few minutes. Builds of one ``mpas_dir`` by one agent wait for
 each other, but two agents must not build in one ``mpas_dir`` at once.
 
 Each experiment can build its own MPAS, in its tools directory, as in

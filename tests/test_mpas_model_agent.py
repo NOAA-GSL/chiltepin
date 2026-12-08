@@ -75,8 +75,9 @@ def stand_in_builds(monkeypatch, behavior, mpas_dir, fail=None, make=True):
 def test_the_agent_is_exported():
     import chiltepin.agents.mpas as mpas
 
-    assert mpas.__all__ == ["MeshAgent", "ModelAgent"]
     assert mpas.ModelAgent is ModelAgent
+    assert not hasattr(mpas, "ModelBehavior")
+    assert not hasattr(mpas, "_ModelBehavior")
 
 
 def test_the_behavior_s_settings():
@@ -92,6 +93,8 @@ def test_the_behavior_s_settings():
         ({"mpas_version": "latest"}, "mpas_version must be a release number from 8.0"),
         ({"mpas_version": "8"}, "mpas_version must be a release number from 8.0"),
         ({"mpas_version": "7.3"}, "mpas_version must be a release number from 8.0"),
+        ({"mpas_version": "08.4.2"}, "mpas_version must be a release number from 8.0"),
+        ({"mpas_version": "8.4.2.1"}, "mpas_version must be a release number from 8.0"),
         ({"mpas_version": 8.4}, "mpas_version must be a release number from 8.0"),
         ({"build_jobs": 0}, "build_jobs must be a whole number from 1 to 64"),
         ({"build_jobs": True}, "build_jobs must be"),
@@ -133,11 +136,13 @@ case "$1" in
         mkdir -p _build/CMakeFiles/3.99.0
         echo "$prefix" > _build/prefix
         for lang in C Fortran; do
+            [ "$lang" != "${FAKE_NO_COMPILER:-}" ] || continue
             cat > _build/CMakeFiles/3.99.0/CMake${lang}Compiler.cmake <<EOF2
 set(CMAKE_${lang}_COMPILER "/opt/gnu/bin/${lang}")
 set(CMAKE_${lang}_COMPILER_ID "GNU")
 set(CMAKE_${lang}_COMPILER_VERSION "13.4.0")
 EOF2
+            [ -z "${FAKE_NO_VERSION:-}" ] || sed -i '/_VERSION/d' _build/CMakeFiles/3.99.0/CMake${lang}Compiler.cmake
         done
         ;;
     --build)
@@ -322,6 +327,29 @@ def test_a_build_that_installs_too_little_is_not_marked_and_keeps_its_source(
     assert "The build installed no mpas_atmosphere in" in done.stderr
     assert not (root / "8.9.9" / ".installed").exists()
     assert (root / "src-8.9.9").is_dir()
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [{"FAKE_NO_COMPILER": "Fortran"}, {"FAKE_NO_VERSION": "1"}],
+)
+def test_a_build_without_a_compiler_record_is_not_marked(sandbox, tmp_path, fake):
+    root = make_sources(sandbox)
+    script = _ModelBehavior._build_mpas.func(
+        _ModelBehavior(mpas_version="8.9.9"), str(root)
+    )
+    done = run_script(script, {**sandbox["env"], **fake}, tmp_path)
+    assert done.returncode == 1
+    assert "does not name the" in done.stderr or "No such file" in done.stderr
+    assert not (root / "8.9.9" / ".installed").exists()
+    assert (root / "src-8.9.9").is_dir()
+
+
+def test_a_directory_named_like_a_placeholder_is_left_alone(sandbox, tmp_path):
+    script = _ModelBehavior._build_mpas.func(
+        _ModelBehavior(mpas_version="8.9.9", build_jobs=3), "/exp/@JOBS@/mpas"
+    )
+    assert "root=/exp/@JOBS@/mpas" in script
 
 
 def test_a_build_that_fails_is_not_marked_and_keeps_its_source(sandbox, tmp_path):
