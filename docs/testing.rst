@@ -142,7 +142,7 @@ The test suite is organized into several files:
 * ``test_parsl_mpi.py`` - MPI-enabled Parsl integration tests
 * ``test_globus_compute_hello.py`` - Basic Globus Compute integration tests (Linux only)
 * ``test_globus_compute_mpi.py`` - MPI-enabled Globus Compute integration tests (Linux only)
-* ``test_mpas_*.py`` - Tests for the MPAS mesh agent, as described below
+* ``test_mpas_*.py`` - Tests for the MPAS mesh and model agents, as described below
 * ``test_input_data_*.py`` - Tests for the input data agent, as described below
 * ``test_wps_*.py`` - Tests for the WPS agent, as described below
 
@@ -246,6 +246,24 @@ in, except the last three:
 * ``test_input_data_from_prompt.py`` - Real requests from prompts, read by a
   real LLM, which runs only with ``--config`` and ``CHILTEPIN_TEST_LLM_ENV``,
   as ``test_mpas_mesh_from_prompt.py`` does. It downloads nothing.
+
+MPAS Model Agent Tests
+----------------------
+
+The MPAS model agent's tests run without ``--config``, with its downloads and
+builds stood in, except the last:
+
+* ``test_mpas_model_agent.py`` - The agent's actions. It also runs the scripts
+  of the download and build tasks, in a temporary directory, with stand-ins for
+  ``wget`` and ``cmake``.
+* ``test_mpas_model_install.py`` - A real build of MPAS by a launched agent,
+  which runs only with ``--config``. The ``service`` resource downloads MPAS's
+  source and its MPAS-Data tables from GitHub. The ``compute`` resource builds
+  both cores, which needs CMake, C and Fortran compilers, MPI and PnetCDF, and
+  takes a few minutes. The ``service`` resource also needs git, python3 and
+  internet access to GitHub. The test makes git unable to reach any server
+  from the ``compute`` resource, which is what MPAS's build would use the
+  network for, as on a cluster whose compute nodes have no internet.
 
 WPS Agent Tests
 ---------------

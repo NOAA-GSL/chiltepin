@@ -11,5 +11,6 @@ For API documentation, see :doc:`../api/agents/index`.
    :maxdepth: 1
 
    mpas_mesh
+   mpas_model
    input_data
    wps

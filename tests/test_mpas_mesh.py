@@ -144,8 +144,8 @@ async def mesh_agent(tmp_path_factory):
             yield agent
 
 
-def test_public_api_exports_only_agent():
-    assert mpas.__all__ == ["MeshAgent"]
+def test_public_api_exports_only_agents():
+    assert mpas.__all__ == ["MeshAgent", "ModelAgent"]
     assert mpas.MeshAgent is MeshAgent
     assert not hasattr(mpas, "MeshBehavior")
     assert not hasattr(mpas, "_MeshBehavior")
