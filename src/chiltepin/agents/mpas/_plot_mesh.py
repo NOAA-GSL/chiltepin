@@ -195,7 +195,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 def default_title(mesh: Path) -> str:
     """Return a title naming the mesh, such as "MPAS mesh: conus"."""
-    return f"MPAS mesh: {mesh.name.removesuffix('.nc').removesuffix('.static')}"
+    return f"MPAS mesh: {mesh.name.removesuffix('.nc').removesuffix('.static').removesuffix('.grid')}"
 
 
 def layer_path(map_data: Path, layer: Tuple[str, str, str]) -> Path:

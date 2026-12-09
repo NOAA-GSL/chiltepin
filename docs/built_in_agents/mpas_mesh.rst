@@ -231,10 +231,19 @@ Actions
 
 ``generate_mesh(mesh_config, mesh_data_dir, overwrite=False)``
    Generates the requested mesh in a subdirectory of ``mesh_data_dir`` named
-   after the mesh. Returns ``"static"`` and ``"graph"`` paths to the mesh files,
-   named ``<name>.static.nc`` and ``<name>.graph.info``. For a global mesh these
-   are symlinks to the downloaded files, and for a regional mesh they are the
-   files the programs wrote.
+   after the mesh. Returns the paths of the mesh's files: ``"graph"``, named
+   ``<name>.graph.info``, and its mesh file, which is one of two kinds. A
+   static file, ``"static"``, named ``<name>.static.nc``, has the static fields
+   MPAS interpolates from geographic data, such as terrain and land use. A
+   grid file, ``"grid"``, named ``<name>.grid.nc``, has the mesh only. A
+   downloaded mesh, and a ``create_region`` cut of one, is a static file, since
+   UCAR's meshes have the fields. A mesh the agent makes, with ``project_hexes``,
+   JIGSAW or ``create_region`` from a mesh it made, is a grid file. A cut of a
+   made mesh that has a static file beside its grid file, named like the made
+   mesh's ``<name>.static.nc``, is cut from the static file, and is a static
+   file. A reused mesh that has both files returns both. For a global mesh the
+   mesh files are symlinks to the shared ones, and for a regional mesh they are
+   the files the programs wrote.
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
@@ -269,7 +278,7 @@ Actions
    made mesh's result has both too.
 
    A made global mesh is kept in ``mesh_data_dir/made/x1.<cells>.<key>/``, as
-   ``x1.<cells>.static.nc`` and ``x1.<cells>.graph.info`` with its record and
+   ``x1.<cells>.grid.nc`` and ``x1.<cells>.graph.info`` with its record and
    its quality report, ``x1.<cells>.quality.json``. ``<key>`` is a hash of its
    division and the tool versions, so meshes that other versions make are kept
    apart. Like a downloaded mesh, it is shared: the named mesh's files are links
@@ -413,7 +422,7 @@ Actions
    run writes its own logs, ``create_region.<id>.*`` in ``work_dir/logs``.
 
    The result of a ``create_region`` mesh also has ``"source"``, the global mesh
-   it was cut from, refined or not: its ``static``, ``graph`` and ``cells``, and for a made one
+   it was cut from, refined or not: its ``static`` or ``grid``, ``graph`` and ``cells``, and for a made one
    its ``generated``, its ``quality`` report, with the ``report_file`` it is in,
    and ``reused``, whether it was made before this request. The cut is not
    checked itself, so its result has no ``quality``, and ``source`` points to
@@ -512,11 +521,12 @@ Actions
    of their absolute paths. A mesh gets one image, except a refined global mesh
    drawn with the default view, as described below. The image is written next
    to the mesh as ``<name>.png``, for example ``conus.png`` for
-   ``conus.static.nc``, and replaces an earlier one. Images are written under
+   ``conus.static.nc`` or ``conus.grid.nc``, and replaces an earlier one. Images are written under
    temporary names and renamed when all are complete, so a failed plot keeps
    earlier images. Plotting is prepared first if it is not already.
-   Meshes whose names differ only by ``.static`` or ``.nc``, such as ``a.nc``
-   and ``a.static.nc`` in one directory, are drawn to the same ``a.png``.
+   Meshes whose names differ only by ``.static``, ``.grid`` or ``.nc``, such as
+   ``a.nc``, ``a.grid.nc`` and ``a.static.nc`` in one directory, are drawn to
+   the same ``a.png``, and their quality reports are the same ``a.quality.json``.
 
    * ``mesh_path``: Path to a mesh's static or grid file. A relative path or one
      starting with ``~`` is made absolute on the agent.
@@ -1002,7 +1012,7 @@ The mesh is made as a made global mesh is, with these differences:
    ``nominalMinDc``, with ``meshDensity`` of ``(finest / size)^4``.
 
 A refined mesh is shared, as a made uniform mesh is, and kept in
-``mesh_data_dir/made/refined.<key>/``, as ``refined.static.nc`` and
+``mesh_data_dir/made/refined.<key>/``, as ``refined.grid.nc`` and
 ``refined.graph.info`` with its record and its quality report,
 ``refined.quality.json``. ``<key>`` is a hash of its background's division,
 its profile, scale and regions, at their spacings and in any order, the rule

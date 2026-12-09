@@ -387,10 +387,10 @@ async def test_a_refined_mesh_is_made_with_the_tools(
     # mkgrid's inputs are of the refinement, and its spacing is the finest
     assert pipeline.refinements == [(refinement, HFUN)]
     assert pipeline.calls[3][2] == pytest.approx(30.0 * 1000.0)
-    assert pipeline.calls[4][1:] == (str(build / "refined.static.nc"), 30.0)
+    assert pipeline.calls[4][1:] == (str(build / "refined.grid.nc"), 30.0)
     # Shared, as a made uniform mesh is: the name links to it
-    assert result["static"] == str(mesh_dir / "refined.static.nc")
-    assert Path(result["static"]).resolve() == entry / "refined.static.nc"
+    assert result["grid"] == str(mesh_dir / "refined.grid.nc")
+    assert Path(result["grid"]).resolve() == entry / "refined.grid.nc"
     assert Path(result["graph"]).resolve() == entry / "refined.graph.info"
     generated = result["generated"]
     assert generated["requested_resolution_km"] == 120.0
@@ -417,14 +417,14 @@ async def test_a_refined_mesh_is_made_with_the_tools(
         "ICOS.msh",
         "MESH.jig",
         "refined.graph.info",
+        "refined.grid.nc",
         "refined.mesh.json",
         "refined.quality.json",
-        "refined.static.nc",
     ]
     assert sorted(path.name for path in mesh_dir.iterdir()) == [
         "refined.graph.info",
+        "refined.grid.nc",
         "refined.mesh.json",
-        "refined.static.nc",
     ]
     record = json.loads((mesh_dir / "refined.mesh.json").read_text())
     assert record["generated"] == generated
@@ -484,7 +484,7 @@ async def test_a_refined_mesh_is_reused_and_replaced(
     # Another name with the same regions shares it too
     other_name = await behavior.generate_mesh({**REQUEST, "name": "twin"}, meshes)
     assert pipeline.steps().count("jigsaw") == runs
-    assert Path(other_name["static"]).resolve() == Path(first["static"]).resolve()
+    assert Path(other_name["grid"]).resolve() == Path(first["grid"]).resolve()
     other = {**REQUEST, "refinements": [{"resolution": "15km", "circle": CIRCLE}]}
     with pytest.raises(FileExistsError, match="its refinements differ"):
         await behavior.generate_mesh(other, meshes)
@@ -830,10 +830,10 @@ def cutter(monkeypatch, behavior):
         "configured": True,
     }
 
-    def run(mesh_dir, **kwargs):
+    def run(mesh_dir, parent, **kwargs):
         directory = Path(mesh_dir)
-        calls["parents"].append((directory / "parent.static.nc").resolve())
-        for name in ("region.static.nc", "region.graph.info"):
+        calls["parents"].append((directory / parent).resolve())
+        for name in (parent.replace("parent", "region", 1), "region.graph.info"):
             (directory / name).write_text(f"cut {name}")
         return done_future()
 
@@ -898,18 +898,18 @@ async def test_a_refined_mesh_is_cut_from_the_shared_refined_mesh(
     result = await behavior.generate_mesh(CUT, str(meshes))
     # The refined global mesh is made in the shared directory, and cut
     assert pipeline.steps().count("jigsaw") == 1
-    assert cutter["parents"] == [entry / "refined.static.nc"]
+    assert cutter["parents"] == [entry / "refined.grid.nc"]
     mesh_dir = meshes / "cut"
-    assert result["static"] == str(mesh_dir / "cut.static.nc")
-    assert not Path(result["static"]).is_symlink()
+    assert result["grid"] == str(mesh_dir / "cut.grid.nc")
+    assert not Path(result["grid"]).is_symlink()
     source = result["source"]
-    assert source["static"] == str(entry / "refined.static.nc")
+    assert source["grid"] == str(entry / "refined.grid.nc")
     assert source["reused"] is False and source["cells"] == pipeline.prepared["points"]
     assert source["generated"]["refinements"][0]["path"] == "0"
     assert source["quality"]["report_file"] == str(entry / "refined.quality.json")
     # Measured on compute, against the refined mesh's own regions
     ((measured_source, cut, regions, kwargs),) = cutter["measured"]
-    assert (measured_source, cut) == (source["static"], result["static"])
+    assert (measured_source, cut) == (source["grid"], result["grid"])
     assert regions == refinement and kwargs["executor"] == ["compute"]
     assert result["cut_regions"] == {
         "0": {"core_cells": 500, "in_cut": 500, "holds": "whole"}
@@ -929,7 +929,7 @@ async def test_a_refined_mesh_is_cut_from_the_shared_refined_mesh(
     # The refined global mesh of the same regions, by name, is the one cut
     globe = await behavior.generate_mesh(REQUEST, str(meshes))
     assert pipeline.steps().count("jigsaw") == 1
-    assert Path(globe["static"]).resolve() == Path(source["static"])
+    assert Path(globe["grid"]).resolve() == Path(source["grid"])
     # Replaced, it is cut again, from the same shared mesh
     replaced = await behavior.generate_mesh(CUT, str(meshes), overwrite=True)
     assert len(cutter["parents"]) == 2 and pipeline.steps().count("jigsaw") == 1
@@ -961,7 +961,7 @@ async def test_a_cut_holds_each_core_whole_in_part_or_not_at_all(
 ):
     cutter["counts"] = {"0": (500, 120), "0.0": (300, 0), "1": (200, 200)}
     regions, warning = await behavior._measure_refined_cut(
-        "/g/refined.static.nc", tmp_path / "cut.static.nc", {}
+        "/g/refined.grid.nc", tmp_path / "cut.grid.nc", {}
     )
     assert warning is None
     assert {path: region["holds"] for path, region in regions.items()} == {
@@ -979,7 +979,7 @@ async def test_a_cut_of_a_refined_mesh_without_its_config_says_so(
     meshes = tmp_path / "meshes"
     result = await behavior.generate_mesh(CUT, str(meshes))
     warning = result["cut_warning"]
-    assert result["source"]["static"] in warning
+    assert result["source"]["grid"] in warning
     assert "has no mesh_config" in warning and "no refinement zones" in warning
     # Still measured
     assert result["cut_regions"]["0"]["holds"] == "whole"
@@ -1016,7 +1016,7 @@ async def test_a_cut_holding_no_core_cell_fails_and_keeps_the_refined_mesh(
         await behavior.generate_mesh(CUT, str(meshes))
     assert not (meshes / "cut").exists()
     entry, _ = behavior._made_entry("120km", meshes, behavior._refinement(REQUEST))
-    assert (entry / "refined.static.nc").is_file()
+    assert (entry / "refined.grid.nc").is_file()
 
 
 @pytest.mark.parametrize(

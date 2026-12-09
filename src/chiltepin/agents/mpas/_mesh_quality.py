@@ -883,7 +883,7 @@ def _partitions(
     """Check the Metis partitions next to a mesh: ``<name>.graph.info.part.<ranks>``."""
     import numpy as np
 
-    stem = mesh.name.removesuffix(".nc").removesuffix(".static")
+    stem = mesh.name.removesuffix(".nc").removesuffix(".static").removesuffix(".grid")
     prefix = f"{stem}.graph.info.part."
     files = {}
     for path in mesh.parent.iterdir():
