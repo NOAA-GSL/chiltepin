@@ -241,9 +241,11 @@ Actions
    JIGSAW or ``create_region`` from a mesh it made, is a grid file. A cut of a
    made mesh that has a static file beside its grid file, named like the made
    mesh's ``<name>.static.nc``, is cut from the static file, and is a static
-   file. A reused mesh that has both files returns both. For a global mesh the
-   mesh files are symlinks to the shared ones, and for a regional mesh they are
-   the files the programs wrote.
+   file. That is decided when the cut is made: a cut made as a grid file stays
+   one when a static file is made later, unless ``overwrite=True`` cuts it
+   again. A reused mesh whose directory has both files returns both. For a
+   global mesh the mesh file is a symlink to the shared one, which is the made
+   mesh's grid file, and for a regional mesh it is the file the programs wrote.
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),

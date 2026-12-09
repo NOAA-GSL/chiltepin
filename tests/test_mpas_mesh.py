@@ -2014,6 +2014,10 @@ def plotting(behavior, tmp_path):
         # A grid file and a static file of one mesh share an image
         ("x1.2562.grid.nc", "x1.2562.png"),
         ("conus.grid.nc", "conus.png"),
+        # Only the ending is taken off, once, so a mesh named like one is kept
+        ("a.grid.grid.nc", "a.grid.png"),
+        ("a.grid.static.nc", "a.grid.png"),
+        ("a.static.grid.nc", "a.static.png"),
         ("mesh", "mesh.png"),
         # An image never replaces its mesh
         ("picture.png", "picture.png.png"),

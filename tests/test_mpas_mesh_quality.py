@@ -726,6 +726,25 @@ def test_partitions_of_a_static_file_are_found_by_its_name(tmp_path, arrays):
     assert list(report["measurements"]["partitions"]) == ["3"]
 
 
+@pytest.mark.parametrize(
+    ("mesh_name", "graph_name"),
+    [
+        ("g.grid.nc", "g.graph.info"),
+        # A mesh named like a grid file keeps its name, for either of its files
+        ("g.grid.static.nc", "g.grid.graph.info"),
+        ("g.grid.grid.nc", "g.grid.graph.info"),
+    ],
+)
+def test_partitions_of_a_grid_file_are_found_by_its_name(
+    tmp_path, arrays, mesh_name, graph_name
+):
+    path = write_mesh(tmp_path / mesh_name, arrays)
+    write_partition(tmp_path / f"{graph_name}.part.3", sliced_ranks(arrays, 3))
+    write_partition(tmp_path / "other.graph.info.part.3", [0, 1, 2])
+    report = quality.check_mesh(str(path))
+    assert list(report["measurements"]["partitions"]) == ["3"]
+
+
 def test_files_that_are_not_partitions_are_ignored(mesh, arrays):
     for name in ("part.", "part.abc", "part.1", "part.0"):
         write_partition(mesh.with_name(f"mesh.graph.info.{name}"), [0] * 162)

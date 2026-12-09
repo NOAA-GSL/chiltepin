@@ -104,6 +104,7 @@ def test_parse_args_requires_the_map_data():
         ("conus.static.nc", "MPAS mesh: conus"),
         ("x1.2562.static.nc", "MPAS mesh: x1.2562"),
         ("x1.2562.grid.nc", "MPAS mesh: x1.2562"),
+        ("a.grid.static.nc", "MPAS mesh: a.grid"),
         ("mesh", "MPAS mesh: mesh"),
     ],
 )

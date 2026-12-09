@@ -889,6 +889,25 @@ async def test_a_cut_apart_from_every_region_is_refused_before_any_work(
     assert pipeline.calls == [] and not (tmp_path / "meshes").exists()
 
 
+async def test_a_refined_cut_of_a_mesh_with_static_fields_is_measured_from_its_grid_file(
+    behavior, pipeline, start, cutter, tmp_path
+):
+    """The grid file has the mesh_config that the cut is given."""
+    meshes = tmp_path / "meshes"
+    refinement = behavior._refinement(REQUEST)
+    entry, _ = behavior._made_entry("120km", meshes, refinement)
+    await behavior.generate_mesh({**CUT, "name": "first"}, str(meshes))
+    static = entry / "refined.static.nc"
+    static.write_text("the grid and its static fields")
+    result = await behavior.generate_mesh(CUT, str(meshes))
+    # Cut from the static file, which makes the cut one, and measured from the grid
+    assert cutter["parents"][-1] == static
+    assert result["static"] == str(meshes / "cut" / "cut.static.nc")
+    measured_source, cut = cutter["measured"][-1][:2]
+    assert (measured_source, cut) == (str(entry / "refined.grid.nc"), result["static"])
+    assert result["source"]["static"] == str(static)
+
+
 async def test_a_refined_mesh_is_cut_from_the_shared_refined_mesh(
     behavior, pipeline, start, cutter, tmp_path
 ):

@@ -3258,9 +3258,7 @@ class _MeshBehavior:
         whose names differ only by these endings, such as ``a.nc``,
         ``a.grid.nc`` and ``a.static.nc`` in one directory, share an image.
         """
-        name = (
-            mesh.name.removesuffix(".nc").removesuffix(".static").removesuffix(".grid")
-        )
+        name = re.sub(r"(\.static|\.grid)?\.nc$", "", mesh.name)
         return mesh.with_name(f"{name}.png")
 
     @classmethod
@@ -3444,9 +3442,7 @@ class _MeshBehavior:
 
         The name is made as ``_plot_path`` makes the image's.
         """
-        name = (
-            mesh.name.removesuffix(".nc").removesuffix(".static").removesuffix(".grid")
-        )
+        name = re.sub(r"(\.static|\.grid)?\.nc$", "", mesh.name)
         return mesh.with_name(f"{name}.quality.json")
 
     @agent_action
@@ -4474,7 +4470,8 @@ class _MeshBehavior:
         mesh and graph end up named after the mesh. The cut has the static
         fields of the mesh it is cut from, so it is a static file, ``<name>.static.nc``,
         if that mesh is: a downloaded one, or a made one that has a static
-        file beside its grid file. Otherwise it is a grid file, ``<name>.grid.nc``.
+        file beside its grid file when the cut is made. Otherwise it is a grid
+        file, ``<name>.grid.nc``, and stays one if a static file is made later.
 
         Parameters
         ----------
@@ -4555,8 +4552,10 @@ class _MeshBehavior:
         graph_file.replace(graph)
         result = {kind: str(cut), "graph": str(graph), "source": source}
         if refinement is not None:
+            # The mesh_config the cut is given is in the grid file mkgrid wrote,
+            # which a static file made from it may not have kept
             regions, warning = await self._measure_refined_cut(
-                source[kind], cut, refinement
+                source.get("grid", source[kind]), cut, refinement
             )
             result["cut_regions"] = regions
             if warning is not None:
@@ -4787,8 +4786,9 @@ class _MeshBehavior:
         dict
             - static: path to the mesh's static file, ``<name>.static.nc``, which
               has the static fields: a downloaded mesh, or a cut from one.
-              Present only for those, or for a mesh that has a static file
-              beside its grid file (in mesh_name subdirectory)
+              Present only for those, or, when a mesh is reused, for one whose
+              subdirectory has a static file beside its grid file (in
+              mesh_name subdirectory)
             - grid: path to the mesh's grid file, ``<name>.grid.nc``, which has
               no static fields: a mesh that is made, or cut from one. Present
               only for those (in mesh_name subdirectory)
@@ -5243,12 +5243,18 @@ class _MeshBehavior:
             if report is not None:
                 result["quality"] = report
         source = record.get("source")
-        source_mesh = (
-            source.get("static", source.get("grid"))
-            if isinstance(source, dict)
-            else None
-        )
-        if isinstance(source_mesh, str):
+        source_mesh = None
+        if isinstance(source, dict):
+            # The static file if it is one, as the cut was made from it
+            source_mesh = next(
+                (
+                    source[kind]
+                    for kind in ("static", "grid")
+                    if isinstance(source.get(kind), str)
+                ),
+                None,
+            )
+        if source_mesh is not None:
             result["source"] = dict(source)
             if "generated" in source:
                 # A made global mesh, which this request did not make

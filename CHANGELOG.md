@@ -17,8 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     interpolates from geographic data, or a grid file, `<name>.grid.nc`, which has the mesh
     only, and the result has `static` or `grid` to match. Downloaded meshes, and cuts of them,
     are static files. Meshes the agent makes are grid files, and so are cuts of them, unless
-    a static file was made beside the made mesh's grid file, in which case they are cut from
-    it and are static files
+    a static file was made beside the made mesh's grid file when they are cut, in which case
+    they are cut from it and are static files
   - Reuses an existing mesh made from a matching request, as each finished mesh records,
     making only the partitions and plot it lacks, and with `overwrite=True` makes it again
     in place of whatever has its name, leaving the old mesh if the new one fails

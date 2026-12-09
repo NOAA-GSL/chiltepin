@@ -111,6 +111,8 @@ async def test_report_names_follow_the_plot_names(monkeypatch, behavior, tmp_pat
         # A grid file and a static file of one mesh share a report
         ("x1.2562.grid.nc", "x1.2562.quality.json"),
         ("x1.2562.static.nc", "x1.2562.quality.json"),
+        ("a.grid.grid.nc", "a.grid.quality.json"),
+        ("a.grid.static.nc", "a.grid.quality.json"),
         ("plain", "plain.quality.json"),
     ):
         path = tmp_path / name

@@ -1343,7 +1343,9 @@ async def test_a_reused_cut_points_to_its_source(behavior, pipeline, cutter, tmp
     assert again["source"]["grid"] == first["source"]["grid"]
 
 
-@pytest.mark.parametrize("source", ["not a dict", {"graph": "/g"}, {"grid": 3}])
+@pytest.mark.parametrize(
+    "source", ["not a dict", {"graph": "/g"}, {"grid": 3}, {"static": 3}]
+)
 async def test_a_record_with_a_source_no_request_writes(
     behavior, pipeline, cutter, tmp_path, source
 ):
@@ -1355,6 +1357,23 @@ async def test_a_record_with_a_source_no_request_writes(
     path.write_text(json.dumps(record))
     again = await behavior.generate_mesh(cut_config(), str(meshes))
     assert again["reused"] is True and "source" not in again
+
+
+async def test_a_source_that_is_not_a_static_file_leaves_the_grid_file_to_use(
+    behavior, pipeline, cutter, tmp_path
+):
+    meshes = tmp_path / "meshes"
+    first = await behavior.generate_mesh(cut_config(), str(meshes))
+    path = meshes / "cut" / "cut.mesh.json"
+    record = json.loads(path.read_text())
+    record["source"]["static"] = 3
+    path.write_text(json.dumps(record))
+    again = await behavior.generate_mesh(cut_config(), str(meshes))
+    assert again["source"]["grid"] == first["source"]["grid"]
+    assert (
+        again["source"]["quality"]["report_file"]
+        == (first["source"]["quality"]["report_file"])
+    )
 
 
 async def test_partitions_added_to_a_reused_cut_keep_its_source(
