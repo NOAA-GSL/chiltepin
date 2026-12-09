@@ -107,7 +107,7 @@ async def test_real_plots(mesh_test_directory, launch_mesh_agent):
 
     # A new agent has no memory of the install, and finds it on disk
     async with launch_mesh_agent("restart", **VERSIONS) as agent:
-        again = await agent.plot_mesh(hexes["static"], title="Again")
+        again = await agent.plot_mesh(hexes["grid"], title="Again")
         assert again == hexes["plots"]
     assert (marker.stat().st_mtime_ns, download_log.stat().st_mtime_ns) == installed
 

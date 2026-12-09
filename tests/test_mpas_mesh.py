@@ -2011,7 +2011,13 @@ def plotting(behavior, tmp_path):
     [
         ("conus.static.nc", "conus.png"),
         ("x1.2562.static.nc", "x1.2562.png"),
-        ("x1.2562.grid.nc", "x1.2562.grid.png"),
+        # A grid file and a static file of one mesh share an image
+        ("x1.2562.grid.nc", "x1.2562.png"),
+        ("conus.grid.nc", "conus.png"),
+        # Only the ending is taken off, once, so a mesh named like one is kept
+        ("a.grid.grid.nc", "a.grid.png"),
+        ("a.grid.static.nc", "a.grid.png"),
+        ("a.static.grid.nc", "a.static.png"),
         ("mesh", "mesh.png"),
         # An image never replaces its mesh
         ("picture.png", "picture.png.png"),
@@ -2447,7 +2453,7 @@ async def test_regional_meshes_are_plotted(monkeypatch, regional, behavior, cutt
     )
     assert cut["plots"] == [str(cutting.output / "cut" / "cut.png")]
     assert [call.args[0] for call in task.call_args_list] == [
-        hexes["static"],
+        hexes["grid"],
         cut["static"],
     ]
 
@@ -2607,16 +2613,16 @@ async def test_project_hexes_mesh_without_rotation(monkeypatch, behavior, mesh_d
         mesh_dir, "region", "15km", HEXES
     )
     assert result == {
-        "static": str(mesh_dir / "region.static.nc"),
+        "grid": str(mesh_dir / "region.grid.nc"),
         "graph": str(mesh_dir / "region.graph.info"),
     }
-    assert (mesh_dir / "region.static.nc").read_text() == "mesh"
+    assert (mesh_dir / "region.grid.nc").read_text() == "mesh"
     assert (mesh_dir / "region.graph.info").read_text() == "graph"
     # The inputs stay, and the intermediate names are gone
     assert (mesh_dir / "namelist.projections").read_text() == PROJECT_HEXES_NAMELIST
     assert {path.name for path in mesh_dir.iterdir()} == {
         "namelist.projections",
-        "region.static.nc",
+        "region.grid.nc",
         "region.graph.info",
     }
     rotate.assert_not_called()
@@ -2633,14 +2639,14 @@ async def test_project_hexes_mesh_with_rotation(monkeypatch, behavior, mesh_dir)
     result = await behavior._generate_project_hexes_mesh(
         mesh_dir, "region", "15km", {**HEXES, "rotation_degrees": -30.5}
     )
-    assert (mesh_dir / "region.static.nc").read_text() == "rotated mesh"
+    assert (mesh_dir / "region.grid.nc").read_text() == "rotated mesh"
     assert (mesh_dir / "region.graph.info").read_text() == "graph"
-    assert result["static"] == str(mesh_dir / "region.static.nc")
+    assert result["grid"] == str(mesh_dir / "region.grid.nc")
     assert (mesh_dir / "namelist.input").read_text() == ROTATE_NAMELIST
     assert {path.name for path in mesh_dir.iterdir()} == {
         "namelist.projections",
         "namelist.input",
-        "region.static.nc",
+        "region.grid.nc",
         "region.graph.info",
     }
     rotate.assert_called_once()
@@ -2673,7 +2679,7 @@ async def test_program_failure_names_its_log(monkeypatch, behavior, mesh_dir, pr
     task = hexes if program == "project_hexes" else rotate
     assert str(task.call_args.kwargs["stderr"]) in str(info.value)
     assert info.value.__cause__ is failure
-    assert not (mesh_dir / "region.static.nc").exists()
+    assert not (mesh_dir / "region.grid.nc").exists()
 
 
 async def test_unexpected_program_error_becomes_a_runtime_error(
@@ -2812,7 +2818,9 @@ def test_create_region_script_runs_in_the_mesh_directory_without_expansion(
         f'{{ pwd; for a in "$@"; do printf "%s\\n" "$a"; done; }} '
         f"> {shlex.quote(str(record))}",
     )
-    script = _MeshBehavior._run_create_region.func(behavior, str(mesh_dir))
+    script = _MeshBehavior._run_create_region.func(
+        behavior, str(mesh_dir), "parent.grid.nc"
+    )
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert not pwned.exists()
@@ -2820,7 +2828,7 @@ def test_create_region_script_runs_in_the_mesh_directory_without_expansion(
         str(mesh_dir),
         str(prefix / "src" / "create_region"),
         "region.pts",
-        "parent.static.nc",
+        "parent.grid.nc",
     ]
 
 
@@ -2829,20 +2837,24 @@ def fake_create_region_task(behavior, monkeypatch, fail=None, writes=None):
 
     The fake checks that the points file and the parent link are in place while
     it runs. ``fail`` is an exception for it to fail with, and ``writes`` the
-    file names it writes, by default both outputs.
+    file names it writes, by default both outputs. Like the tool, it names the
+    region file as it is told the parent is: ``parent.static.nc`` gives
+    ``region.static.nc``, and ``parent.grid.nc`` gives ``region.grid.nc``.
     """
     seen = {}
 
-    def run(mesh_dir, **kwargs):
+    def run(mesh_dir, parent, **kwargs):
         directory = Path(mesh_dir)
         seen["points"] = (directory / "region.pts").read_text()
-        link = directory / "parent.static.nc"
+        link = directory / parent
         seen["parent"] = link.resolve() if link.is_symlink() else None
+        seen["parent_name"] = parent
+        region_file = parent.replace("parent", "region", 1)
         if fail is not None:
-            (directory / "region.static.nc").write_text("partial")
+            (directory / region_file).write_text("partial")
             return done_future(error=fail)
         for name in (
-            writes if writes is not None else ("region.static.nc", "region.graph.info")
+            writes if writes is not None else (region_file, "region.graph.info")
         ):
             (directory / name).write_text(f"cut {name}")
         return done_future()
@@ -2894,7 +2906,7 @@ async def test_create_region_mesh(monkeypatch, behavior, region):
     assert region.download.call_args.args == ("480km", str(region.output))
     assert (region.output / "x1.2562.static.nc").read_bytes().startswith(b"CDF")
     task.assert_called_once()
-    assert task.call_args.args == (str(region.mesh_dir),)
+    assert task.call_args.args == (str(region.mesh_dir), "parent.static.nc")
     assert task.call_args.kwargs["executor"] == ["compute"]
     assert task.call_args.kwargs["stderr"].startswith(
         str(behavior.log_dir / "create_region.")
@@ -2973,8 +2985,8 @@ async def test_empty_create_region_output_is_an_error(monkeypatch, behavior, reg
     task, _ = fake_create_region_task(behavior, monkeypatch)
     write = task.side_effect
 
-    def empty(directory, **kwargs):
-        future = write(directory, **kwargs)
+    def empty(directory, parent, **kwargs):
+        future = write(directory, parent, **kwargs)
         (Path(directory) / "region.graph.info").write_text("")
         return future
 
@@ -3239,10 +3251,10 @@ async def test_generate_regional_mesh(regional, behavior):
     result = await behavior.generate_mesh(regional_config(), str(regional.output))
     mesh_dir = regional.output / "region"
     assert result == {
-        "static": str(mesh_dir / "region.static.nc"),
+        "grid": str(mesh_dir / "region.grid.nc"),
         "graph": str(mesh_dir / "region.graph.info"),
     }
-    assert (mesh_dir / "region.static.nc").read_text() == "mesh"
+    assert (mesh_dir / "region.grid.nc").read_text() == "mesh"
     # No global mesh is downloaded for a regional one
     regional.download.assert_not_called()
     assert {path.name for path in regional.output.iterdir()} == {"region"}
@@ -3263,10 +3275,10 @@ async def test_generate_regional_mesh_uses_the_requested_resolution(
 async def test_generate_regional_mesh_with_rotation(regional, behavior):
     config = regional_config(rotation_degrees=45)
     result = await behavior.generate_mesh(config, str(regional.output))
-    assert (regional.output / "region" / "region.static.nc").read_text() == (
+    assert (regional.output / "region" / "region.grid.nc").read_text() == (
         "rotated mesh"
     )
-    assert result["static"].endswith("region.static.nc")
+    assert result["grid"].endswith("region.grid.nc")
     regional.rotate.assert_called_once()
 
 
@@ -3274,9 +3286,7 @@ async def test_generate_regional_mesh_with_default_name(regional, behavior):
     config = regional_config()
     del config["name"]
     result = await behavior.generate_mesh(config, str(regional.output))
-    assert result["static"] == str(
-        regional.output / "mesh_15km" / "mesh_15km.static.nc"
-    )
+    assert result["grid"] == str(regional.output / "mesh_15km" / "mesh_15km.grid.nc")
 
 
 async def test_generate_regional_mesh_with_partitions(monkeypatch, regional, behavior):
@@ -3317,7 +3327,7 @@ async def test_failed_regional_mesh_is_removed_and_can_be_retried(
 
     fake_program_tasks(behavior, monkeypatch)
     result = await behavior.generate_mesh(config, str(regional.output))
-    assert Path(result["static"]).is_file()
+    assert Path(result["grid"]).is_file()
 
 
 async def test_failed_regional_partition_removes_the_whole_mesh(
@@ -3388,7 +3398,7 @@ async def test_installed_regional_mesh_needs_only_compute(
 ):
     define_resources(monkeypatch, "compute")
     result = await behavior.generate_mesh(regional_config(), str(regional.output))
-    assert Path(result["static"]).is_file()
+    assert Path(result["grid"]).is_file()
 
 
 # Partitioning
@@ -4127,6 +4137,48 @@ async def test_link_to_a_finished_mesh_is_not_reused(tmp_path, mesh_download, be
     (output / "forecast").symlink_to(elsewhere / "forecast")
     with pytest.raises(FileExistsError, match="is not a finished mesh"):
         await behavior.generate_mesh(config, str(output))
+
+
+async def test_a_reused_mesh_lists_its_static_file_once_it_has_one(regional, behavior):
+    first = await behavior.generate_mesh(regional_config(), str(regional.output))
+    mesh_dir = regional.output / "region"
+    assert "static" not in first and first["grid"] == str(mesh_dir / "region.grid.nc")
+    # Something makes the static fields of the grid file, in a file beside it
+    (mesh_dir / "region.static.nc").write_text("grid and static fields")
+    again = await behavior.generate_mesh(regional_config(), str(regional.output))
+    assert again == {
+        "grid": str(mesh_dir / "region.grid.nc"),
+        "static": str(mesh_dir / "region.static.nc"),
+        "graph": str(mesh_dir / "region.graph.info"),
+        "reused": True,
+    }
+
+
+async def test_a_mesh_with_static_fields_is_plotted_from_its_static_file(
+    monkeypatch, regional, behavior
+):
+    mark_plotting_installed(behavior)
+    task = fake_plot_task(behavior, monkeypatch)
+    config = {**regional_config(), "plot": True}
+    first = await behavior.generate_mesh(config, str(regional.output))
+    assert task.call_args.args[0] == first["grid"]
+    # With its static file made, a plot that is not there is drawn from that
+    mesh_dir = regional.output / "region"
+    (mesh_dir / "region.static.nc").write_text("grid and static fields")
+    Path(first["plots"][0]).unlink()
+    again = await behavior.generate_mesh(config, str(regional.output))
+    assert task.call_args.args[0] == str(mesh_dir / "region.static.nc")
+    # The image and the report are named after the mesh, whichever file it is
+    assert again["plots"] == first["plots"] == [str(mesh_dir / "region.png")]
+
+
+async def test_a_mesh_with_neither_mesh_file_is_refused(regional, behavior):
+    first = await behavior.generate_mesh(regional_config(), str(regional.output))
+    Path(first["grid"]).unlink()
+    with pytest.raises(
+        FileExistsError, match="is missing region.grid.nc or region.static.nc"
+    ):
+        await behavior.generate_mesh(regional_config(), str(regional.output))
 
 
 async def test_mesh_missing_its_files_is_refused(mesh_download, behavior):

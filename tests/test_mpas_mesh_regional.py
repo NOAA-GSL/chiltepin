@@ -49,12 +49,12 @@ def cell_count(graph):
 def assert_valid_mesh(result, mesh_data_dir, name, partitions=()):
     """Check the files of a regional ``generate_mesh`` result."""
     mesh_dir = Path(mesh_data_dir) / name
-    expected_keys = {"static", "graph"} | ({"partitions"} if partitions else set())
+    expected_keys = {"grid", "graph"} | ({"partitions"} if partitions else set())
     assert set(result) == expected_keys
-    assert result["static"] == str(mesh_dir / f"{name}.static.nc")
+    assert result["grid"] == str(mesh_dir / f"{name}.grid.nc")
     assert result["graph"] == str(mesh_dir / f"{name}.graph.info")
-    # The static file is NetCDF, either the classic or the HDF5-based format
-    header = Path(result["static"]).read_bytes()[:4]
+    # The grid file is NetCDF, either the classic or the HDF5-based format
+    header = Path(result["grid"]).read_bytes()[:4]
     assert header.startswith(b"CDF") or header.startswith(b"\x89HDF")
     cells = cell_count(result["graph"])
     assert cells > 100
@@ -67,7 +67,7 @@ def assert_valid_mesh(result, mesh_data_dir, name, partitions=()):
         assert set(parts) == set(range(rank))
     # The inputs stay, and the intermediate files do not
     names = {path.name for path in mesh_dir.iterdir()}
-    assert {f"{name}.static.nc", f"{name}.graph.info", "namelist.projections"} <= names
+    assert {f"{name}.grid.nc", f"{name}.graph.info", "namelist.projections"} <= names
     assert not names & {"mpas_hex_mesh.nc", "graph.info", "rotated_mesh.nc"}
     return cells
 
@@ -101,8 +101,8 @@ async def test_real_regional_mesh(mesh_test_directory, launch_mesh_agent):
 
         # Rotating moves the cells but not how they connect
         assert Path(plain["graph"]).read_bytes() == Path(rotated["graph"]).read_bytes()
-        plain_mesh = Path(plain["static"]).read_bytes()
-        rotated_mesh = Path(rotated["static"]).read_bytes()
+        plain_mesh = Path(plain["grid"]).read_bytes()
+        rotated_mesh = Path(rotated["grid"]).read_bytes()
         assert len(plain_mesh) == len(rotated_mesh)
         assert plain_mesh != rotated_mesh
         assert (work / "mpas-tools" / "build" / MPAS_TOOLS_VERSION).exists() is False
@@ -134,7 +134,7 @@ async def test_real_regional_mesh(mesh_test_directory, launch_mesh_agent):
             regional("equator", center_lat=0.0), mesh_data_dir
         )
         assert assert_valid_mesh(equator, mesh_data_dir, "equator") > 100
-        with Dataset(equator["static"]) as ds:
+        with Dataset(equator["grid"]) as ds:
             lat = np.degrees(ds["latCell"][:])
         assert np.isfinite(lat).all()
         assert abs(float(lat.mean())) < 0.5
@@ -159,7 +159,7 @@ async def test_real_regional_mesh(mesh_test_directory, launch_mesh_agent):
             await agent.generate_mesh(changed, mesh_data_dir)
         replaced = await agent.generate_mesh(changed, mesh_data_dir, overwrite=True)
         assert assert_valid_mesh(replaced, mesh_data_dir, "rotated", {4}) == cells
-        assert Path(replaced["static"]).read_bytes() != rotated_mesh
+        assert Path(replaced["grid"]).read_bytes() != rotated_mesh
         assert not [
             path.name
             for path in Path(mesh_data_dir).iterdir()

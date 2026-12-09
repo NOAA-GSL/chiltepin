@@ -64,13 +64,14 @@ async def test_real_quality_checks(mesh_test_directory, launch_mesh_agent):
         assert written == Path(globe["static"]).with_name("globe.quality.json")
         assert json.loads(written.read_text()) == report
         # Regional meshes pass without the quasi-uniform expectations
-        for result in (hexes, cut):
-            report = await agent.check_mesh_quality(result["static"])
+        # (a made mesh is a grid file, and a cut of a downloaded one a static file)
+        for mesh in (hexes["grid"], cut["static"]):
+            report = await agent.check_mesh_quality(mesh)
             assert report["passed"], report
             assert report["measurements"]["kind"] == "regional"
             assert report["measurements"]["expectation"] == "variable"
         # Metis's partitions are measured, and have no cell-count imbalance to speak of
-        report = await agent.check_mesh_quality(hexes["static"])
+        report = await agent.check_mesh_quality(hexes["grid"])
         partitions = report["measurements"]["partitions"]
         assert list(partitions) == ["4", "6"] and report["warnings"] == []
         assert all(1.0 <= p["imbalance"] < 1.05 for p in partitions.values())

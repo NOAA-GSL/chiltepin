@@ -126,10 +126,9 @@ _PROJECT_HEXES_KEYS = frozenset(_PROJECT_HEXES_REQUIRED + ("rotation_degrees",))
 
 # Fixed names in a create_region mesh directory. The points file always names
 # the region "region", so the mesh name never reaches the tool's parser, and the
-# parent is linked under a name that tells the tool it is a static file.
+# parent is linked as parent.static.nc or parent.grid.nc, which tells the tool
+# what it is, and it writes region.static.nc or region.grid.nc to match.
 _REGION_POINTS = "region.pts"
-_REGION_PARENT = "parent.static.nc"
-_REGION_STATIC = "region.static.nc"
 _REGION_GRAPH = "region.graph.info"
 
 # Largest radius or semi-axis create_region can use: half the circumference of
@@ -2278,7 +2277,7 @@ class _MeshBehavior:
         )
 
     @bash_task
-    def _run_create_region(self, mesh_dir: str) -> str:
+    def _run_create_region(self, mesh_dir: str, parent: str) -> str:
         """Run create_region in a mesh directory holding the points and parent.
 
         It runs with the Python of the task, which has the ``chiltepin[mpas]``
@@ -2293,7 +2292,7 @@ class _MeshBehavior:
             echo "Started create_region at $(date)"
             echo "Executing on $(hostname)"
             cd {self._q(mesh_dir)}
-            {self._q(sys.executable)} {self._q(self._create_region)} {self._q(_REGION_POINTS)} {self._q(_REGION_PARENT)}
+            {self._q(sys.executable)} {self._q(self._create_region)} {self._q(_REGION_POINTS)} {self._q(parent)}
             echo "Completed create_region at $(date)"
             """
         )
@@ -3255,11 +3254,11 @@ class _MeshBehavior:
     def _plot_path(mesh: Path) -> Path:
         """Return the image path of a mesh: ``<name>.png`` next to it.
 
-        ``conus.static.nc`` gives ``conus.png``, and ``x1.2562.grid.nc`` gives
-        ``x1.2562.grid.png``. Meshes whose names differ only by these endings,
-        such as ``a.nc`` and ``a.static.nc`` in one directory, share an image.
+        ``conus.static.nc`` and ``conus.grid.nc`` give ``conus.png``. Meshes
+        whose names differ only by these endings, such as ``a.nc``,
+        ``a.grid.nc`` and ``a.static.nc`` in one directory, share an image.
         """
-        name = mesh.name.removesuffix(".nc").removesuffix(".static")
+        name = re.sub(r"(\.static|\.grid)?\.nc$", "", mesh.name)
         return mesh.with_name(f"{name}.png")
 
     @classmethod
@@ -3443,7 +3442,7 @@ class _MeshBehavior:
 
         The name is made as ``_plot_path`` makes the image's.
         """
-        name = mesh.name.removesuffix(".nc").removesuffix(".static")
+        name = re.sub(r"(\.static|\.grid)?\.nc$", "", mesh.name)
         return mesh.with_name(f"{name}.quality.json")
 
     @agent_action
@@ -4033,18 +4032,18 @@ class _MeshBehavior:
             resolution, refinement
         ):
             return None
-        static = entry / f"{name}.static.nc"
+        grid = entry / f"{name}.grid.nc"
         graph = entry / f"{name}.graph.info"
-        if not (static.is_file() and graph.is_file()):
+        if not (grid.is_file() and graph.is_file()):
             return None
         generated = record.get("generated")
         found: Dict[str, Any] = {
-            "static": str(static),
+            "grid": str(grid),
             "graph": str(graph),
             "cells": self._made_cells(name, generated),
             "generated": generated,
         }
-        report = self._read_quality(static)
+        report = self._read_quality(grid)
         if report is not None:
             found["quality"] = report
         return found
@@ -4062,9 +4061,9 @@ class _MeshBehavior:
             return generated["cells"]
         return None
 
-    def _read_quality(self, static: Path) -> Optional[Dict[str, Any]]:
+    def _read_quality(self, mesh: Path) -> Optional[Dict[str, Any]]:
         """Return the quality report beside a mesh, naming where it is, or None."""
-        report_file = self._quality_path(static)
+        report_file = self._quality_path(mesh)
         try:
             report = json.loads(report_file.read_text())
         except (OSError, ValueError):
@@ -4096,7 +4095,7 @@ class _MeshBehavior:
         Returns
         -------
         dict
-            ``{"static": path, "graph": path, "cells": count, "generated": how
+            ``{"grid": path, "graph": path, "cells": count, "generated": how
             it was made, "quality": report, "reused": whether it was there}``.
             ``quality`` is left out if its report cannot be read.
 
@@ -4142,18 +4141,18 @@ class _MeshBehavior:
             finally:
                 if build.exists():
                     self._remove_mesh_dir(build)
-            static = entry / f"{name}.static.nc"
+            grid = entry / f"{name}.grid.nc"
             return {
-                "static": str(static),
+                "grid": str(grid),
                 "graph": str(entry / f"{name}.graph.info"),
                 "cells": self._made_cells(name, made["generated"]),
                 "generated": made["generated"],
                 # A report that could not be written has no file to read
-                "quality": self._read_quality(static) or made["quality"],
+                "quality": self._read_quality(grid) or made["quality"],
                 "reused": False,
             }
 
-    async def _ensure_mesh_config(self, static: Path, config_file: Path) -> None:
+    async def _ensure_mesh_config(self, mesh: Path, config_file: Path) -> None:
         """Give a made mesh the ``mesh_config`` mkgrid left out, on ``compute``.
 
         Raises
@@ -4162,7 +4161,7 @@ class _MeshBehavior:
             If the task cannot run.
         """
         future = self._record_mesh_config(
-            str(static), str(config_file), executor=["compute"]
+            str(mesh), str(config_file), executor=["compute"]
         )
         try:
             recorded = await asyncio.wrap_future(future)
@@ -4175,7 +4174,7 @@ class _MeshBehavior:
         if recorded["written"]:
             logger.warning(
                 "mkgrid wrote no mesh_config to %s, so it was written from %s",
-                static,
+                mesh,
                 config_file.name,
             )
 
@@ -4214,7 +4213,7 @@ class _MeshBehavior:
         Returns
         -------
         dict
-            ``{"static": path, "graph": path, "quality": report, "generated":
+            ``{"grid": path, "graph": path, "quality": report, "generated":
             how it was made}``
 
         Raises
@@ -4318,14 +4317,14 @@ class _MeshBehavior:
         )
         for name in ("grid.nc", "graph.info"):
             self._require_output(mesh_dir / name, "mkgrid", call_id)
-        static = mesh_dir / f"{mesh_name}.static.nc"
+        grid = mesh_dir / f"{mesh_name}.grid.nc"
         graph = mesh_dir / f"{mesh_name}.graph.info"
-        (mesh_dir / "grid.nc").replace(static)
+        (mesh_dir / "grid.nc").replace(grid)
         (mesh_dir / "graph.info").replace(graph)
-        await self._ensure_mesh_config(static, mesh_dir / _global_mesh.CONFIG_FILE)
+        await self._ensure_mesh_config(grid, mesh_dir / _global_mesh.CONFIG_FILE)
         for name in _global_mesh.INTERMEDIATE_FILES:
             (mesh_dir / name).unlink(missing_ok=True)
-        report = await self.check_mesh_quality(str(static), resolution_km=finest)
+        report = await self.check_mesh_quality(str(grid), resolution_km=finest)
         if not report["passed"]:
             raise RuntimeError(
                 f"The mesh made at {resolution} has errors: "
@@ -4360,7 +4359,7 @@ class _MeshBehavior:
             generated["hfun"] = start["hfun"]
             generated["start_points"] = start["start_points"]
         return {
-            "static": str(static),
+            "grid": str(grid),
             "graph": str(graph),
             "quality": report,
             "generated": generated,
@@ -4393,7 +4392,7 @@ class _MeshBehavior:
         Returns
         -------
         dict
-            ``{"static": path, "graph": path}``
+            ``{"grid": path, "graph": path}``
 
         Raises
         ------
@@ -4443,11 +4442,11 @@ class _MeshBehavior:
             mesh_file.unlink(missing_ok=True)
             mesh_file = rotated_file
 
-        static = mesh_dir / f"{mesh_name}.static.nc"
+        grid = mesh_dir / f"{mesh_name}.grid.nc"
         graph = mesh_dir / f"{mesh_name}.graph.info"
-        mesh_file.replace(static)
+        mesh_file.replace(grid)
         graph_file.replace(graph)
-        return {"static": str(static), "graph": str(graph)}
+        return {"grid": str(grid), "graph": str(graph)}
 
     async def _generate_create_region_mesh(
         self,
@@ -4468,7 +4467,11 @@ class _MeshBehavior:
         measured, as ``_measure_refined_cut()`` does. It is linked into ``mesh_dir`` while the
         tool runs. Everything else is written in ``mesh_dir``, which the caller
         created and removes if this fails. The points file stays there, and the
-        mesh and graph end up named after the mesh.
+        mesh and graph end up named after the mesh. The cut has the static
+        fields of the mesh it is cut from, so it is a static file, ``<name>.static.nc``,
+        if that mesh is: a downloaded one, or a made one that has a static
+        file beside its grid file when the cut is made. Otherwise it is a grid
+        file, ``<name>.grid.nc``, and stays one if a static file is made later.
 
         Parameters
         ----------
@@ -4489,9 +4492,10 @@ class _MeshBehavior:
         Returns
         -------
         dict
-            ``{"static": path, "graph": path, "source": global mesh}``, where
-            ``source`` has the global mesh's ``static``, ``graph`` and
-            ``cells``, and for a made one, as ``_made_global_mesh()`` returns.
+            ``{"static" or "grid": path, "graph": path, "source": global mesh}``,
+            where ``source`` has the global mesh's ``static`` or ``grid``,
+            ``graph`` and ``cells``, and for a made one, as
+            ``_made_global_mesh()`` returns, with its ``static`` if it has one.
             A refined cut also has ``cut_regions``, and ``cut_warning`` if its
             global mesh has no ``mesh_config``.
 
@@ -4517,27 +4521,41 @@ class _MeshBehavior:
             source = await self._made_global_mesh(resolution, mesh_data_dir)
         call_id = uuid.uuid4().hex[:8]
 
-        link = mesh_dir / _REGION_PARENT
-        link.symlink_to(Path(source["static"]).resolve())
+        if "static" not in source:
+            # A made mesh has static fields only if some step made them for it
+            grid = Path(source["grid"])
+            beside = grid.with_name(grid.name.removesuffix(".grid.nc") + ".static.nc")
+            if beside.is_file():
+                source = {**source, "static": str(beside)}
+        # The tool names the cut as it is told the parent is
+        kind = "static" if "static" in source else "grid"
+        link = mesh_dir / f"parent.{kind}.nc"
+        link.symlink_to(Path(source[kind]).resolve())
         try:
             await self._run_program(
-                self._run_create_region, "create_region", call_id, str(mesh_dir)
+                self._run_create_region,
+                "create_region",
+                call_id,
+                str(mesh_dir),
+                link.name,
             )
         finally:
             link.unlink(missing_ok=True)
-        mesh_file = mesh_dir / _REGION_STATIC
+        mesh_file = mesh_dir / f"region.{kind}.nc"
         graph_file = mesh_dir / _REGION_GRAPH
         for path in (mesh_file, graph_file):
             self._require_output(path, "create_region", call_id)
 
-        static = mesh_dir / f"{mesh_name}.static.nc"
+        cut = mesh_dir / f"{mesh_name}.{kind}.nc"
         graph = mesh_dir / f"{mesh_name}.graph.info"
-        mesh_file.replace(static)
+        mesh_file.replace(cut)
         graph_file.replace(graph)
-        result = {"static": str(static), "graph": str(graph), "source": source}
+        result = {kind: str(cut), "graph": str(graph), "source": source}
         if refinement is not None:
+            # The mesh_config the cut is given is in the grid file mkgrid wrote,
+            # which a static file made from it may not have kept
             regions, warning = await self._measure_refined_cut(
-                source["static"], static, refinement
+                source.get("grid", source[kind]), cut, refinement
             )
             result["cut_regions"] = regions
             if warning is not None:
@@ -4766,7 +4784,14 @@ class _MeshBehavior:
         Returns
         -------
         dict
-            - static: path to static mesh file (in mesh_name subdirectory)
+            - static: path to the mesh's static file, ``<name>.static.nc``, which
+              has the static fields: a downloaded mesh, or a cut from one.
+              Present only for those, or, when a mesh is reused, for one whose
+              subdirectory has a static file beside its grid file (in
+              mesh_name subdirectory)
+            - grid: path to the mesh's grid file, ``<name>.grid.nc``, which has
+              no static fields: a mesh that is made, or cut from one. Present
+              only for those (in mesh_name subdirectory)
             - graph: path to graph.info file (in mesh_name subdirectory)
             - partitions: dict of {num_ranks: partition_file_path} (in mesh_name
               subdirectory), present only if a partition was requested
@@ -4780,7 +4805,7 @@ class _MeshBehavior:
             - generated, quality: for a global mesh that is made, refined or
               not, how it was made and its quality report
             - source: for a ``create_region`` mesh, the global mesh it was cut
-              from: its ``static``, ``graph`` and ``cells``, and for a made
+              from: its ``static`` or ``grid``, ``graph`` and ``cells``, and for a made
               one, ``generated``, ``quality`` (its report, with the path of the
               report file) and ``reused`` (whether it was made before this
               request). A cut has no quality report of its own.
@@ -4890,14 +4915,15 @@ class _MeshBehavior:
                 if regional is not None
                 else len(mesh_config.get("refinements", [None]))
             )
-            images = self._plot_paths(Path(result["static"]), regions)
+            mesh_file = result.get("static", result.get("grid"))
+            images = self._plot_paths(Path(mesh_file), regions)
             if result.get("reused") and all(image.is_file() for image in images):
                 result["plots"] = [str(image) for image in images]
             else:
                 # The mesh is complete, so a plot that fails only reports why
                 try:
                     plots, warning = await self._plot(
-                        result["static"],
+                        mesh_file,
                         resolutions=self._requested_resolutions(mesh_config),
                     )
                 except Exception as e:
@@ -5013,7 +5039,8 @@ class _MeshBehavior:
                     result["generated"] = generated
                     if "quality" in paths:
                         result["quality"] = paths["quality"]
-                for key, suffix in (("static", "static.nc"), ("graph", "graph.info")):
+                kind = "static" if "static" in paths else "grid"
+                for key, suffix in ((kind, f"{kind}.nc"), ("graph", "graph.info")):
                     link = mesh_dir / f"{mesh_name}.{suffix}"
                     link.symlink_to(Path(paths[key]).resolve())
                     result[key] = str(link)
@@ -5096,7 +5123,9 @@ class _MeshBehavior:
         def moved(path: str) -> str:
             return str(mesh_dir / Path(path).relative_to(build_dir))
 
-        result: Dict[str, Any] = {key: moved(made[key]) for key in ("static", "graph")}
+        result: Dict[str, Any] = {
+            key: moved(made[key]) for key in ("static", "grid", "graph") if key in made
+        }
         if "partitions" in made:
             result["partitions"] = {
                 rank: moved(path) for rank, path in made["partitions"].items()
@@ -5163,15 +5192,22 @@ class _MeshBehavior:
                 f"Mesh {mesh_name!r} in {mesh_dir.parent} was made from a different "
                 f"request: {'; '.join(differences)}. {replace}"
             )
-        static = mesh_dir / f"{mesh_name}.static.nc"
         graph = mesh_dir / f"{mesh_name}.graph.info"
-        missing = [path.name for path in (static, graph) if not path.is_file()]
+        # A mesh has a grid file, or a static file, or both once the static
+        # fields have been made for a grid file
+        meshes = {
+            kind: mesh_dir / f"{mesh_name}.{kind}.nc" for kind in ("static", "grid")
+        }
+        meshes = {kind: path for kind, path in meshes.items() if path.is_file()}
+        missing = [] if meshes else [f"{mesh_name}.grid.nc or {mesh_name}.static.nc"]
+        missing += [] if graph.is_file() else [graph.name]
         if missing:
             raise FileExistsError(
                 f"Mesh {mesh_name!r} in {mesh_dir.parent} is missing "
                 f"{', '.join(missing)}. {replace}"
             )
-        result: Dict[str, Any] = {"static": str(static), "graph": str(graph)}
+        result: Dict[str, Any] = {kind: str(path) for kind, path in meshes.items()}
+        result["graph"] = str(graph)
         if ranks:
             made = {
                 int(rank): version for rank, version in record["partitions"].items()
@@ -5203,16 +5239,27 @@ class _MeshBehavior:
             # A made global mesh, whose report is beside the shared mesh it
             # links to
             result["generated"] = record["generated"]
-            report = self._read_quality(static.resolve())
+            report = self._read_quality(next(iter(meshes.values())).resolve())
             if report is not None:
                 result["quality"] = report
         source = record.get("source")
-        if isinstance(source, dict) and isinstance(source.get("static"), str):
+        source_mesh = None
+        if isinstance(source, dict):
+            # The static file if it is one, as the cut was made from it
+            source_mesh = next(
+                (
+                    source[kind]
+                    for kind in ("static", "grid")
+                    if isinstance(source.get(kind), str)
+                ),
+                None,
+            )
+        if source_mesh is not None:
             result["source"] = dict(source)
             if "generated" in source:
                 # A made global mesh, which this request did not make
                 result["source"]["reused"] = True
-                report = self._read_quality(Path(source["static"]))
+                report = self._read_quality(Path(source_mesh))
                 if report is not None:
                     result["source"]["quality"] = report
         if isinstance(record.get("cut_regions"), dict):

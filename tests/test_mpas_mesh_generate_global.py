@@ -46,11 +46,11 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert [entry.name.split(".")[:2] for entry in made] == [["x1", str(CELLS)]]
         entry = made[0]
         name = f"x1.{CELLS}"
-        assert result["static"] == str(mesh_dir / "globe.static.nc")
+        assert result["grid"] == str(mesh_dir / "globe.grid.nc")
         assert result["graph"] == str(mesh_dir / "globe.graph.info")
         # The named mesh links to the made mesh, which global meshes and cuts
         # at its resolution share
-        assert Path(result["static"]).resolve() == entry / f"{name}.static.nc"
+        assert Path(result["grid"]).resolve() == entry / f"{name}.grid.nc"
         assert Path(result["partitions"][4]).is_file()
         generated = result["generated"]
         assert (generated["division"], generated["cells"]) == (PARTS, CELLS)
@@ -69,7 +69,7 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert Path(quality["report_file"]).is_file()
 
         # What it was made from is in the file, and the large files are gone
-        with Dataset(result["static"]) as mesh:
+        with Dataset(result["grid"]) as mesh:
             assert mesh.dimensions["nCells"].size == CELLS
             # On the unit sphere mkgrid writes, lengths are in radians
             assert mesh.sphere_radius == 1.0
@@ -83,8 +83,8 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert sorted(path.name for path in mesh_dir.iterdir()) == [
             "globe.graph.info",
             "globe.graph.info.part.4",
+            "globe.grid.nc",
             "globe.mesh.json",
-            "globe.static.nc",
         ]
         assert sorted(path.name for path in entry.iterdir()) == [
             "GEOM.msh",
@@ -92,9 +92,9 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
             "MESH.jig",
             "MESH.log",
             f"{name}.graph.info",
+            f"{name}.grid.nc",
             f"{name}.mesh.json",
             f"{name}.quality.json",
-            f"{name}.static.nc",
         ]
         record = json.loads((mesh_dir / "globe.mesh.json").read_text())
         assert record["generated"] == generated
@@ -106,7 +106,7 @@ async def test_real_global_mesh(mesh_test_directory, launch_mesh_agent):
         assert "Completed mkgrid" in next(logs.glob("mkgrid.*.stdout")).read_text()
 
         # The partitions are measured with the mesh
-        report = await agent.check_mesh_quality(result["static"])
+        report = await agent.check_mesh_quality(result["grid"])
         partition = report["measurements"]["partitions"]["4"]
         assert partition["empty_ranks"] == 0 and 1.0 <= partition["imbalance"] < 1.1
 
@@ -173,18 +173,18 @@ async def test_real_cuts_from_a_made_global_mesh(
         assert "quality" not in circle
         assert source["quality"]["passed"], source["quality"]
         assert Path(source["quality"]["report_file"]).is_file()
-        assert Path(source["static"]).parent.parent == meshes / "made"
-        with Dataset(circle["static"]) as mesh:
+        assert Path(source["grid"]).parent.parent == meshes / "made"
+        with Dataset(circle["grid"]) as mesh:
             cells = mesh.dimensions["nCells"].size
         assert 0 < cells < CUT_CELLS
         record = json.loads((meshes / "circle" / "circle.mesh.json").read_text())
-        assert record["source"]["static"] == source["static"]
+        assert record["source"]["grid"] == source["grid"]
 
         # A global mesh at the resolution links the same made mesh
         globe = await agent.generate_mesh(
             {"resolution": CUT_RESOLUTION, "name": "globe500"}, mesh_data_dir
         )
-        assert Path(globe["static"]).resolve() == Path(source["static"])
+        assert Path(globe["grid"]).resolve() == Path(source["grid"])
         assert globe["generated"] == source["generated"]
 
         # Another cut is cut from it too, and nothing is made again
@@ -192,7 +192,7 @@ async def test_real_cuts_from_a_made_global_mesh(
             cut("ellipse", "ellipse", ELLIPSE), mesh_data_dir
         )
         assert ellipse["source"]["reused"] is True
-        assert ellipse["source"]["static"] == source["static"]
+        assert ellipse["source"]["grid"] == source["grid"]
         assert len(list(logs.glob("jigsaw.*.stderr"))) == runs + 1
 
         # A reused cut still points to its source and its report
@@ -241,14 +241,14 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
     async with launch_mesh_agent("refined", with_mpi=True) as agent:
         result = await agent.generate_mesh({**REFINED, "plot": True}, mesh_data_dir)
         mesh_dir = mesh_test_directory / "meshes" / "refined"
-        assert result["static"] == str(mesh_dir / "refined.static.nc")
+        assert result["grid"] == str(mesh_dir / "refined.grid.nc")
         # One image for its one region, with a legend below the globe
         assert "plot_error" not in result, result
         assert result["plots"] == [str(mesh_dir / "refined.png")]
         with Image.open(result["plots"][0]) as image:
             assert image.size[0] == 1500 and image.size[1] > 1590
         # Shared, in the made directory
-        shared = Path(result["static"]).resolve()
+        shared = Path(result["grid"]).resolve()
         assert shared.parent.parent == mesh_test_directory / "meshes" / "made"
         assert shared.parent.name.startswith("refined.")
         generated = result["generated"]
@@ -267,7 +267,7 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         assert zones["core 0"]["percent"] < 1.0
         assert zones["background"]["percent"] < 1.0
         assert measurements["cells"] == generated["cells"]
-        with Dataset(result["static"]) as mesh:
+        with Dataset(result["grid"]) as mesh:
             config = yaml.safe_load(mesh.getncattr("mesh_config"))
             # mkgrid's nominal spacing is the finest, on the unit sphere
             assert float(mesh["nominalMinDc"][0]) * 6371.229 == pytest.approx(60.0)
@@ -281,18 +281,18 @@ async def test_real_refined_mesh(mesh_test_directory, launch_mesh_agent):
         # A cut inside the region's core, from the same refined mesh
         cut = await agent.generate_mesh(REFINED_CUT, mesh_data_dir)
         assert len(list(logs.glob("jigsaw.*.stderr"))) == runs
-        assert Path(cut["source"]["static"]) == shared
+        assert Path(cut["source"]["grid"]) == shared
         assert cut["source"]["reused"] is True
         region = cut["cut_regions"]["0"]
         assert region["holds"] == "part" and 0 < region["in_cut"] < region["core_cells"]
         assert "plot_error" not in cut, cut
-        with Dataset(cut["static"]) as mesh:
+        with Dataset(cut["grid"]) as mesh:
             assert mesh.dimensions["nCells"].size < generated["cells"]
             assert int(mesh["bdyMaskCell"][:].max()) > 0
             config = yaml.safe_load(mesh.getncattr("mesh_config"))
         assert config["chiltepin"]["refinement"]["regions"][0]["path"] == "0"
         # Drawn on a flat map, in one image
-        assert cut["plots"] == [str(Path(cut["static"]).with_name("cut.png"))]
+        assert cut["plots"] == [str(Path(cut["grid"]).with_name("cut.png"))]
         assert Path(cut["plots"][0]).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
@@ -357,7 +357,7 @@ async def test_real_nested_mesh(mesh_test_directory, launch_mesh_agent):
         assert sum(zone["cells"] for zone in zones.values()) == measurements["cells"]
         for core in ("core 0", "core 0.0", "background"):
             assert zones[core]["percent"] < 1.0, zones
-        with Dataset(result["static"]) as mesh:
+        with Dataset(result["grid"]) as mesh:
             config = yaml.safe_load(mesh.getncattr("mesh_config"))
             assert float(mesh["nominalMinDc"][0]) * 6371.229 == pytest.approx(30.0)
         (outer,) = config["mesh"]["refinements"]
