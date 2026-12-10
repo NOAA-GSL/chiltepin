@@ -654,7 +654,6 @@ class _ModelBehavior:
         config: Dict[str, Any],
         run_dir: str,
         record: Dict[str, Any],
-        record_path: str,
     ) -> Dict[str, Any]:
         """Run init_atmosphere's static step on ``mpi``, in a new directory.
 
@@ -662,9 +661,9 @@ class _ModelBehavior:
         step has made the files, so a run that fails leaves ``run_dir`` as it
         was. The files the config's output streams name are written under
         temporary names beside them, and renamed once the step succeeds.
-        Returns the record, written in the run directory and at
-        ``record_path``, or ``{"error": ...}``, since the exception does not
-        cross the executor as it is raised.
+        Returns the record, which it writes in the run directory, or
+        ``{"error": ...}``, since the exception does not cross the executor as
+        it is raised.
         """
         from uwtools.api.mpas_init import MPASInit
 
@@ -697,12 +696,8 @@ class _ModelBehavior:
                 log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
                 return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
             (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
-            # The files and their record first, and the run directory last, so
-            # a run directory that cannot be replaced leaves files that are
-            # made and recorded
             for temp, name in moves:
                 os.replace(temp, name)
-            Path(record_path).write_text(json.dumps(record, indent=2) + "\n")
             if final.exists():
                 old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:8]}")
                 final.rename(old)
@@ -913,7 +908,6 @@ class _ModelBehavior:
                 config,
                 str(run_dir),
                 record,
-                str(record_path),
                 executor=["mpi"],
                 chiltepin_task_geometry={
                     "num_nodes": -(-ranks // per_node),
@@ -927,6 +921,7 @@ class _ModelBehavior:
                 raise RuntimeError(f"Making static fields failed: {e}") from e
             if "error" in made:
                 raise RuntimeError(f"Making static fields failed: {made['error']}")
+            record_path.write_text(json.dumps(record, indent=2) + "\n")
             return {**result, "reused": False}
 
     @staticmethod

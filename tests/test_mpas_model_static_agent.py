@@ -137,13 +137,12 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
 
     def task(*args, **kwargs):
         seen["task"].append((args, kwargs))
-        config, run_dir, record, record_path = args
+        config, run_dir, record = args
         if error is None and answer is None:
             # What the task leaves when it succeeds
             for stream in config["mpas_init"]["streams"].values():
                 if stream["type"] == "output":
                     Path(stream["filename_template"]).write_text("made")
-            Path(record_path).write_text(json.dumps(record))
         return done_future(result=answer or record, error=error)
 
     monkeypatch.setattr(behavior, "_run_static", Mock(side_effect=task))
@@ -168,7 +167,7 @@ async def test_static_fields_are_made_on_mpi(
     seen["mpas"].assert_awaited_once_with(str(tmp_path / "mpas"))
     seen["geog"].assert_awaited_once_with(str(tmp_path / "geog"), [])
     ((args, kwargs),) = seen["task"]
-    config, run_dir, record, record_path = args
+    config, run_dir, record = args
     assert kwargs["executor"] == ["mpi"]
     # All ranks on one node, unless the agent says how many go on each
     assert kwargs["chiltepin_task_geometry"] == {
@@ -177,7 +176,6 @@ async def test_static_fields_are_made_on_mpi(
         "ranks_per_node": 4,
     }
     assert run_dir == str(tmp_path / "run" / "static")
-    assert record_path == str(mesh / "box.static.json")
     run = config["mpas_init"]
     assert run["execution"]["executable"] == "/mpas/bin/mpas_init_atmosphere"
     assert run["streams"]["input"]["filename_template"] == str(mesh / "box.grid.nc")
@@ -242,7 +240,7 @@ async def test_the_options_the_namelist_sets_choose_the_data_and_files(
     assert result["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
     assert seen["geog"].await_args.args[1] == ["bnu_soiltype_top", "topo_ugwp"]
     ((args, kwargs),) = seen["task"]
-    config, _, record, _ = args
+    config, _, record = args
     streams = config["mpas_init"]["streams"]
     assert streams["output"]["filename_template"] == str(mesh / "box.static.nc")
     assert streams["ugwp_oro_data"]["filename_template"] == str(
@@ -523,12 +521,7 @@ def task_arguments(tmp_path):
     }
     config = {"mpas_init": {"execution": {}, "streams": streams}}
     record = {"ranks": 4}
-    return (
-        config,
-        str(tmp_path / "run" / "static"),
-        record,
-        str(mesh / "s.json"),
-    )
+    return config, str(tmp_path / "run" / "static"), record
 
 
 def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path):
@@ -549,7 +542,7 @@ def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path
     assert json.loads((run / "static.json").read_text()) == record
     assert (run / "boundary" / "FILE:2000-01-01_00").is_file()
     meshes = tmp_path / "meshes"
-    assert sorted(path.name for path in meshes.iterdir()) == ["s.json", "s.nc", "u.nc"]
+    assert sorted(path.name for path in meshes.iterdir()) == ["s.nc", "u.nc"]
     # The step wrote temporary files beside the final names
     streams = config["streams"]
     for stream, name in ((streams["output"], "s"), (streams["ugwp"], "u")):
@@ -557,7 +550,6 @@ def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path
         assert Path(stream["filename_template"]).name.startswith(f".{name}.new-")
         assert Path(stream["filename_template"]).suffix == ".nc"
     assert streams["input"]["filename_template"] == str(meshes / "a.grid.nc")
-    assert json.loads((meshes / "s.json").read_text()) == record
 
 
 def test_the_task_replaces_an_earlier_run(fake_init, behavior, tmp_path):
@@ -594,9 +586,8 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
     assert answer == {"error": "OSError: cannot"}
     assert (run / "old").read_text() == "from before"
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
-    # The files were made and recorded before the run directory was swapped
+    # The files were made before the run directory was swapped
     assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == [
-        "s.json",
         "s.nc",
         "u.nc",
     ]
