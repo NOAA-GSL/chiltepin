@@ -18,7 +18,7 @@ SOURCES = ("GFS",)
 
 _VALID = "%Y-%m-%dT%H:%M:%SZ"
 
-# The namelist options each step sets from its inputs, which a request cannot
+# The namelist options each step sets from its inputs, which a request cannot set
 INIT_FIXED = (
     ("nhyd_model", "config_init_case"),
     ("data_sources", "config_met_prefix"),
@@ -126,14 +126,20 @@ def lbcs_namelist(ics: Dict[str, Any], graph: str, step_hours: int) -> Dict[str,
     """Return the namelist options of the boundary conditions step.
 
     They read the first-guess data as the initial conditions did, and have
-    their vertical levels.
+    their vertical levels. init_atmosphere's boundary case reads these groups,
+    and takes the vertical grid itself from the initial conditions.
     """
     namelist = {
         group: dict(ics[group])
-        for group in ("dimensions", "data_sources", "interpolation_control")
+        for group in (
+            "nhyd_model",
+            "dimensions",
+            "data_sources",
+            "interpolation_control",
+        )
         if group in ics
     }
-    namelist["nhyd_model"] = {"config_init_case": 9}
+    namelist.setdefault("nhyd_model", {})["config_init_case"] = 9
     namelist["data_sources"]["config_fg_interval"] = step_hours * 3600
     namelist["decomposition"] = {"config_block_decomp_file_prefix": f"{graph}.part."}
     return namelist

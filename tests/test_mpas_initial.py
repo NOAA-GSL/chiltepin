@@ -137,13 +137,14 @@ def test_the_namelists():
     }
     chosen = {
         **ics,
+        "nhyd_model": {"config_init_case": 7, "config_theta_adv_order": 2},
         "dimensions": {"config_nvertlevels": 60},
         "data_sources": {"config_met_prefix": "FILE", "config_use_spechumd": True},
         "interpolation_control": {"config_extrap_airtemp": "constant"},
     }
     lbcs = _initial.lbcs_namelist(chosen, "/m/box.graph.info", 3)
     assert lbcs == {
-        "nhyd_model": {"config_init_case": 9},
+        "nhyd_model": {"config_init_case": 9, "config_theta_adv_order": 2},
         "dimensions": {"config_nvertlevels": 60},
         "data_sources": {
             "config_met_prefix": "FILE",
@@ -155,6 +156,9 @@ def test_the_namelists():
     }
     # The initial conditions' options are not changed
     assert "config_fg_interval" not in chosen["data_sources"]
+    assert chosen["nhyd_model"]["config_init_case"] == 7
+    plain = _initial.lbcs_namelist({"data_sources": {}}, "/m/g", 6)
+    assert plain["nhyd_model"] == {"config_init_case": 9}
     assert "preproc_stages" not in lbcs
 
 

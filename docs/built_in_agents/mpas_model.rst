@@ -263,8 +263,9 @@ files, as ``init_atmosphere`` reads them. Each runs in a new directory beside
 its ``run_dir``, which takes its place once the step has succeeded, so a run
 that fails leaves ``run_dir`` as it was. ``run_dir`` gets ``ics.json`` or
 ``lbcs.json``, which records the MPAS version, the options, and the MD5 of
-the files the run read, and a request is reused if all of them are the same
-and the files are there. A failure raises ``RuntimeError`` with the end of
+``ungrib.json`` and of the static file, or, for the boundary conditions, of
+``ics.json``, and a request is reused if all of them are the same and the
+files are there. The intermediate files must still be there to reuse a run. A failure raises ``RuntimeError`` with the end of
 ``init_atmosphere``'s log. Both steps take seconds on a small mesh.
 
 ``make_ics``
@@ -302,7 +303,9 @@ and the files are there. A failure raises ``RuntimeError`` with the end of
    in ``run_dir``. It reads the initial conditions, so its request has ``ics``,
    the ``run_dir`` of ``make_ics``, in place of ``static``. The mesh, the
    partition prefix, the vertical levels, and the first-guess options are
-   those of the initial conditions, so the two cannot differ. ``ungrib.json``
+   those of the initial conditions, so the two cannot differ. Use the
+   ``ungrib.json`` the initial conditions were made from: only its first time
+   is checked against theirs. ``ungrib.json``
    must start at the time of the initial conditions and have a later time, and
    the interval between the files is ``config_fg_interval`` and the output
    interval of the ``lbc`` stream. ``config_nvertlevels`` and
