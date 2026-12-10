@@ -5,8 +5,9 @@ MPAS Model Agent
 builds two programs, called cores. ``init_atmosphere`` makes a mesh's static
 fields and a run's initial and lateral boundary conditions, and ``atmosphere``
 is the forecast model. This agent builds both, with MPAS's CMake build,
-downloads the geographical data the static fields are made from, and makes a
-mesh's static fields.
+downloads the geographical data the static fields are made from, makes a
+mesh's static fields, and makes a run's initial and lateral boundary
+conditions from ungrib's output.
 
 For the API reference, see :doc:`../api/agents/mpas_model`.
 
@@ -93,6 +94,10 @@ Actions
 
 ``make_static(request, overwrite=False)``
    Makes a mesh's static fields on the ``mpi`` resource. See `Static Fields`_.
+
+``make_ics(request, overwrite=False)``, ``make_lbcs(request, overwrite=False)``
+   Make a run's initial and lateral boundary conditions on the ``mpi``
+   resource. See `Initial and Lateral Boundary Conditions`_.
 
 Building MPAS
 -------------
@@ -247,6 +252,87 @@ The result has the ``static`` file, the ``grid``, the ``ugwp_oro_data`` file if
 the options make one, the ``run_dir``, the ``record`` and ``reused``. A
 invalid request or a path too long for MPAS, which keeps paths in 512
 characters, raises ``ValueError``.
+
+Initial and Lateral Boundary Conditions
+---------------------------------------
+
+``make_ics`` and ``make_lbcs`` run ``init_atmosphere`` on the intermediate files
+of a run of the WPS agent's ``ungrib``, which the request names by its
+``ungrib.json``. They run through uwtools' ``mpas_init`` driver, which links the
+files, as ``init_atmosphere`` reads them. Each runs in a new directory beside
+its ``run_dir``, which takes its place once the step has succeeded, so a run
+that fails leaves ``run_dir`` as it was. ``run_dir`` gets ``ics.json`` or
+``lbcs.json``, which records the MPAS version, the options, and the MD5 of
+the files the run read, and a request is reused if all of them are the same
+and the files are there. A failure raises ``RuntimeError`` with the end of
+``init_atmosphere``'s log. Both steps take seconds on a small mesh.
+
+``make_ics``
+   Interpolates the first-guess fields of the first time of ungrib's output to
+   the mesh, with a vertical grid of ``config_nvertlevels`` (by default 55)
+   layers, and writes ``init.nc`` in ``run_dir``. The request has these keys:
+
+   ``static``
+      The path of the mesh's ``<name>.static.nc``, from ``make_static``.
+
+   ``ungrib``, ``mpas_dir``, ``run_dir``
+      The path of ``ungrib.json``, and the directories of MPAS and of the run,
+      such as ``Experiment.step(cycle, "make_ics")``. Not ``"ics"``, which is
+      where the input data agent stages the ICs' GRIB files.
+
+   ``ranks``
+      The MPI ranks to run with, by default 1. More ranks need the mesh's
+      partition for that many, ``<name>.graph.info.part.<ranks>``, from the mesh
+      agent's ``partition_mesh``, and the agent's ``ranks_per_node`` sets how
+      many go on each node.
+
+   ``namelist``
+      Optionally, ``init_atmosphere`` namelist options, as
+      ``{group: {option: value}}``, which override the agent's and are not
+      checked. ``config_init_case``, ``config_met_prefix`` and
+      ``config_block_decomp_file_prefix`` are set by the agent and raise
+      ``ValueError``.
+
+   The result has the ``init`` file, the ``static`` file, the ``run_dir``, the
+   ``record`` and ``reused``.
+
+``make_lbcs``
+   Interpolates the first-guess fields of every time of ungrib's output to the
+   boundary of the mesh, and writes ``lbc.YYYY-MM-DD_HH.00.00.nc`` for each time
+   in ``run_dir``. It reads the initial conditions, so its request has ``ics``,
+   the ``run_dir`` of ``make_ics``, in place of ``static``. The mesh, the
+   partition prefix, the vertical levels, and the first-guess options are
+   those of the initial conditions, so the two cannot differ. ``ungrib.json``
+   must start at the time of the initial conditions and have a later time, and
+   the interval between the files is ``config_fg_interval`` and the output
+   interval of the ``lbc`` stream. ``config_nvertlevels`` and
+   ``config_fg_interval`` are set by the agent. The other keys are those of
+   ``make_ics``, with the same errors. The result has the ``lbcs`` files, in
+   time order, the ``ics`` file, the ``run_dir``, the ``record`` and ``reused``.
+
+The agent's options for the initial conditions are ``config_init_case = 7``,
+``config_vertical_grid`` and ``config_met_interp`` on, ``config_static_interp``
+and ``config_native_gwd_static`` off, since ``make_static`` did them,
+``config_input_sst`` off, ``config_frac_seaice`` on, ``config_nvertlevels = 55``,
+``config_nfglevels = 38`` and ``config_nfgsoillevels = 4``. ``config_nfglevels``
+only has to be at least the levels in the data, the pressure levels and the
+surface fields, so 38 is enough for the 34 of GFS at 1, 0.5 and 0.25 degrees.
+Others, such as ``config_use_spechumd`` and ``config_extrap_airtemp``, are
+MPAS's defaults and can be set with ``namelist``. To blend the terrain at the
+boundary of a limited-area mesh with the first guess, set
+``{"vertical_grid": {"config_blend_bdy_terrain": True}}``.
+
+Limits of the first version:
+
+* Only GFS data is supported, and the request raises ``ValueError`` for other
+  sources. MPAS 8.4.2 could not read RAP or HRRR files made with the Vtables
+  the WPS agent has: the pressure-level Vtable has no land/sea mask or soil
+  fields, and the native-level files fail in ``init_atmosphere`` on their
+  projection.
+* The Thompson aerosol climatology, ``QNWFA_QNIFA_SIGMA_MONTHLY.dat``, is not
+  used, so ``init_atmosphere`` sets the aerosols to zero, which matters only
+  for aerosol-aware Thompson microphysics.
+* The surface update file, of the SST and sea ice of a long run, is not made.
 
 Deployment Example
 ------------------

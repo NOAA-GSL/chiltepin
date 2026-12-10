@@ -260,6 +260,9 @@ builds stood in, except the last:
   download task's script, with a stand-in for ``wget`` and small datasets.
 * ``test_mpas_model_static_agent.py`` - The static fields' actions and task,
   with uwtools' ``mpas_init`` driver stood in.
+* ``test_mpas_initial.py`` and ``test_mpas_model_init_agent.py`` - Reading
+  ungrib records, the options of the initial and boundary conditions steps, and
+  the ``make_ics`` and ``make_lbcs`` actions, with the task stood in.
 * ``test_mpas_model_install.py`` - A real build of MPAS by a launched agent,
   which runs only with ``--config``. The ``service`` resource downloads MPAS's
   source and its MPAS-Data tables from GitHub. The ``compute`` resource builds
@@ -277,8 +280,14 @@ builds stood in, except the last:
   ``init_atmosphere`` on the ``mpi`` resource, which needs MPI and PnetCDF
   there. It also makes the files with the optional datasets, and checks an
   option in the wrong namelist group fails with the log's end. Each run takes
-  about four minutes, since reading the data dominates even a small mesh. CI sets the variable on the latest Python
-  only.
+  about four minutes, since reading the data dominates even a small mesh.
+  A second test makes a GFS run's initial and lateral boundary conditions on
+  the same mesh, with the static fields of the first. A launched input data
+  agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
+  Services, about 90 MB, a WPS agent builds WPS and runs ``ungrib``, and the
+  model agent runs ``init_atmosphere`` on 4 ranks for each step, and again
+  to check they are reused. It also checks that too few first-guess levels fail
+  with the end of the log. CI sets the variable on the latest Python only.
 
 WPS Agent Tests
 ---------------

@@ -142,7 +142,7 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
                     Path(stream["filename_template"]).write_text("made")
         return done_future(result=answer or record, error=error)
 
-    monkeypatch.setattr(behavior, "_run_static", Mock(side_effect=task))
+    monkeypatch.setattr(behavior, "_run_init", Mock(side_effect=task))
     seen["mpas"] = behavior.install_mpas
     seen["geog"] = behavior.install_geog
     return seen
@@ -450,7 +450,8 @@ class FakeInit:
         if ready:
             for stream in self.config["mpas_init"]["streams"].values():
                 if stream["type"] == "output":
-                    Path(stream["filename_template"]).write_text("made")
+                    # A relative name is in the run directory
+                    (rundir / stream["filename_template"]).write_text("made")
         return Mock(ready=ready)
 
 
@@ -473,14 +474,14 @@ def task_arguments(tmp_path):
         "input": {"type": "input", "filename_template": str(mesh / "a.grid.nc")},
     }
     config = {"mpas_init": {"execution": {}, "streams": streams}}
-    record = {"ranks": 4}
+    record = {"step": "static"}
     return config, str(tmp_path / "run" / "static"), record
 
 
 def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path):
     args = task_arguments(tmp_path)
-    record = _ModelBehavior._run_static.func(behavior, *args)
-    assert record == {"ranks": 4}
+    record = _ModelBehavior._run_init.func(behavior, *args)
+    assert record == {"step": "static"}
     (driver,) = fake_init.runs
     assert driver.cycle.year == 2000
     config = driver.config["mpas_init"]
@@ -510,7 +511,7 @@ def test_the_task_replaces_an_earlier_run(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    _ModelBehavior._run_static.func(behavior, *args)
+    _ModelBehavior._run_init.func(behavior, *args)
     assert sorted(path.name for path in run.iterdir()) == [
         "boundary",
         "log.init_atmosphere.0000.out",
@@ -535,7 +536,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
         return original(self, target)
 
     monkeypatch.setattr(Path, "rename", rename)
-    answer = _ModelBehavior._run_static.func(behavior, *args)
+    answer = _ModelBehavior._run_init.func(behavior, *args)
     assert answer == {"error": "OSError: cannot"}
     assert (run / "old").read_text() == "from before"
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
@@ -549,7 +550,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
 def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path):
     fake_init.behaviour = {"ready": False}
     args = task_arguments(tmp_path)
-    answer = _ModelBehavior._run_static.func(behavior, *args)
+    answer = _ModelBehavior._run_init.func(behavior, *args)
     assert answer["error"].startswith(
         "init_atmosphere failed. The end of its log:\nthe log"
     )
@@ -564,7 +565,7 @@ def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    assert "error" in _ModelBehavior._run_static.func(behavior, *args)
+    assert "error" in _ModelBehavior._run_init.func(behavior, *args)
     assert (run / "old").read_text() == "from before"
 
 
@@ -577,3 +578,34 @@ async def test_requests_for_one_mesh_wait_for_each_other(
     )
     assert sorted(result["reused"] for result in results) == [False, True, True]
     assert len(seen["task"]) == 1
+
+
+def test_the_task_keeps_files_with_relative_names_in_the_run_dir(
+    fake_init, behavior, tmp_path
+):
+    run = tmp_path / "run" / "ics"
+    config = {
+        "mpas_init": {
+            "execution": {},
+            "streams": {
+                "input": {"type": "input", "filename_template": "/m/static.nc"},
+                "output": {"type": "output", "filename_template": "init.nc"},
+            },
+            "boundary_conditions": {"path": "/u", "length": 0},
+        }
+    }
+    record = {"step": "ics", "start": "2024-06-01T12:00:00"}
+    assert _ModelBehavior._run_init.func(behavior, config, str(run), record) == record
+    (driver,) = fake_init.runs
+    assert driver.cycle.isoformat() == "2024-06-01T12:00:00"
+    # The boundary conditions are the config's own, and the file is not renamed
+    given = driver.config["mpas_init"]
+    assert given["boundary_conditions"] == {"path": "/u", "length": 0}
+    assert given["streams"]["output"]["filename_template"] == "init.nc"
+    assert sorted(path.name for path in run.iterdir()) == [
+        "ics.json",
+        "init.nc",
+        "log.init_atmosphere.0000.out",
+        "namelist.init_atmosphere",
+    ]
+    assert sorted(path.name for path in run.parent.iterdir()) == ["ics"]

@@ -3,7 +3,6 @@
 
 import asyncio
 import datetime as dt
-import hashlib
 import json
 import logging
 import os
@@ -20,7 +19,7 @@ from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents.mpas import _static
+from chiltepin.agents.mpas import _initial, _static
 from chiltepin.tasks import bash_task, python_task
 
 logger = logging.getLogger(__name__)
@@ -31,6 +30,9 @@ _VERSION_RE = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}")
 
 # The keys of a request to make a mesh's static fields
 STATIC_KEYS = frozenset(("mesh", "mpas_dir", "geog_dir", "run_dir", "namelist"))
+# The keys of requests to make initial and lateral boundary conditions
+ICS_KEYS = frozenset(("static", "ungrib", "mpas_dir", "run_dir", "ranks", "namelist"))
+LBCS_KEYS = frozenset(("ics", "ungrib", "mpas_dir", "run_dir", "ranks", "namelist"))
 # The longest path MPAS reads, since it keeps file names in 512 characters
 _MAX_PATH = 400
 
@@ -646,19 +648,20 @@ class _ModelBehavior:
     # Making static fields
 
     @python_task
-    def _run_static(
+    def _run_init(
         self,
         config: Dict[str, Any],
         run_dir: str,
         record: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Run init_atmosphere's static step on ``mpi``, in a new directory.
+        """Run a step of init_atmosphere on ``mpi``, in a new directory.
 
         The new directory is beside ``run_dir`` and takes its place once the
         step has made the files, so a run that fails leaves ``run_dir`` as it
-        was. The files the config's output streams name are written under
-        temporary names beside them, and renamed once the step succeeds.
-        Returns the record, which it writes in the run directory, or
+        was. The files the config's output streams name with a path are
+        written under temporary names beside them, and renamed once the step
+        succeeds, and the others are written in the run directory. Returns the
+        record, which it writes in the run directory as ``<step>.json``, or
         ``{"error": ...}``, since the exception does not cross the executor as
         it is raised.
         """
@@ -670,29 +673,38 @@ class _ModelBehavior:
         moves = []
         try:
             for stream in config["mpas_init"]["streams"].values():
-                if stream["type"] == "output":
+                if stream["type"] == "output" and os.path.isabs(
+                    stream["filename_template"]
+                ):
                     name = Path(stream["filename_template"])
                     temp = name.with_name(
                         f".{name.stem}.new-{uuid.uuid4().hex[:8]}{name.suffix}"
                     )
                     moves.append((str(temp), str(name)))
                     stream["filename_template"] = str(temp)
-            # The driver requires boundary conditions, which the step does not read
-            placeholder = build / "boundary"
-            placeholder.mkdir()
-            (placeholder / "FILE:2000-01-01_00").touch()
             config["mpas_init"]["rundir"] = str(build)
-            config["mpas_init"]["boundary_conditions"] = {
-                "interval_hours": 1,
-                "length": 0,
-                "offset": 0,
-                "path": str(placeholder),
-            }
-            driver = MPASInit(cycle=dt.datetime(2000, 1, 1), config=config)
+            cycle = dt.datetime.fromisoformat(
+                record.get("start", "2000-01-01T00:00:00")
+            )
+            if "boundary_conditions" not in config["mpas_init"]:
+                # The driver requires boundary conditions, which the static step
+                # does not read
+                placeholder = build / "boundary"
+                placeholder.mkdir()
+                (placeholder / "FILE:2000-01-01_00").touch()
+                config["mpas_init"]["boundary_conditions"] = {
+                    "interval_hours": 1,
+                    "length": 0,
+                    "offset": 0,
+                    "path": str(placeholder),
+                }
+            driver = MPASInit(cycle=cycle, config=config)
             if not driver.run().ready:
                 log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
                 return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
-            (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
+            (build / f"{record['step']}.json").write_text(
+                json.dumps(record, indent=2) + "\n"
+            )
             for temp, name in moves:
                 os.replace(temp, name)
             if final.exists():
@@ -771,18 +783,7 @@ class _ModelBehavior:
             If a resource is not defined, MPAS or the data cannot be installed,
             or init_atmosphere fails. The message has the end of its log.
         """
-        if not isinstance(overwrite, bool):
-            raise ValueError(f"overwrite must be True or False, got {overwrite!r}")
-        if not isinstance(request, dict):
-            raise ValueError(
-                f"The request must be a dict, got {type(request).__name__}"
-            )
-        unknown = sorted(str(key) for key in request if key not in STATIC_KEYS)
-        if unknown:
-            raise ValueError(
-                f"Unknown request keys: {', '.join(unknown)}. Valid keys: "
-                f"{', '.join(sorted(STATIC_KEYS))}"
-            )
+        _static.check_request(request, STATIC_KEYS, overwrite)
         mesh = self._path(request.get("mesh"), "mesh")
         if mesh.name.endswith(".static.nc"):
             if not mesh.is_file():
@@ -797,19 +798,8 @@ class _ModelBehavior:
         mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
         geog_dir = self._path(request.get("geog_dir"), "geog_dir")
         run_dir = self._path(request.get("run_dir"), "run_dir")
-        overrides = request.get("namelist", {})
-        if not isinstance(overrides, dict) or not all(
-            isinstance(group, str) and isinstance(options, dict)
-            for group, options in overrides.items()
-        ):
-            raise ValueError(
-                f"namelist must be {{group: {{option: value}}}}, got {overrides!r}"
-            )
-        for group, option in self._STATIC_FIXED:
-            if option in overrides.get(group, {}):
-                raise ValueError(
-                    f"{group}.{option} is set by the agent, and cannot be overridden"
-                )
+        overrides = _static.namelist_overrides(request)
+        _static.reject_fixed(overrides, self._STATIC_FIXED)
         name = mesh.name[: -len(".grid.nc")]
         namelist = _static.merge(
             {
@@ -849,11 +839,12 @@ class _ModelBehavior:
             record = json.loads(
                 json.dumps(
                     {
+                        "step": "static",
                         "mpas_version": self.mpas_version,
                         "geog_dir": str(geog_dir),
                         "namelist": namelist,
                         "grid": str(mesh),
-                        "grid_md5": await asyncio.to_thread(self._md5, str(mesh)),
+                        "grid_md5": await asyncio.to_thread(_static.md5, str(mesh)),
                         "run_dir": str(run_dir),
                         "static": str(static),
                         "ugwp_oro_data": str(ugwp_file) if ugwp else None,
@@ -885,7 +876,7 @@ class _ModelBehavior:
                 str(static),
                 str(ugwp_file) if ugwp else None,
             )
-            future = self._run_static(
+            future = self._run_init(
                 config,
                 str(run_dir),
                 record,
@@ -908,14 +899,344 @@ class _ModelBehavior:
             record_path.write_text(json.dumps(record, indent=2) + "\n")
             return {**result, "reused": False}
 
+    # Initial and lateral boundary conditions
+
     @staticmethod
-    def _md5(path: str) -> str:
-        """Return a file's MD5, as hex."""
-        digest = hashlib.md5(usedforsecurity=False)
-        with open(path, "rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+    def _graph(static: Path) -> str:
+        """Return the path of the graph file beside a ``<name>.static.nc``."""
+        return str(static.with_name(static.name[: -len(".static.nc")] + ".graph.info"))
+
+    @staticmethod
+    def _init_ranks(
+        request: Dict[str, Any], static: Path, graph: str, *paths: Path
+    ) -> int:
+        """Return the ranks a request asks for, checked against the mesh and paths.
+
+        Raises
+        ------
+        ValueError
+            If it is not a positive integer, is more than one and the mesh has
+            no partition for it, or a path is too long for MPAS.
+        """
+        ranks = request.get("ranks", 1)
+        if isinstance(ranks, bool) or not isinstance(ranks, int) or ranks < 1:
+            raise ValueError(f"ranks must be a positive integer, got {ranks!r}")
+        if ranks > 1 and not Path(f"{graph}.part.{ranks}").is_file():
+            raise ValueError(
+                f"{ranks} ranks need the mesh's partition {graph}.part.{ranks}. "
+                f"Make it with partition_mesh({graph!r}, {ranks})"
+            )
+        # MPAS keeps the paths it reads in 512 characters, and the partition's
+        # name is up to 20 longer than the graph's
+        longest = max((str(static), graph, *map(str, paths)), key=len)
+        if len(longest) + 20 > _MAX_PATH:
+            raise ValueError(
+                f"A path is too long for MPAS, which reads paths of up to "
+                f"{_MAX_PATH} characters: {longest}"
+            )
+        return ranks
+
+    @staticmethod
+    def _init_reusable(path: Path, wanted: Dict[str, Any], files: List[Path]) -> bool:
+        """Return whether a run's record is ``wanted`` and its files are there."""
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return False
+        return record == wanted and all(file.is_file() for file in files)
+
+    async def _init_step(
+        self,
+        mpas_dir: Path,
+        run_dir: Path,
+        ranks: int,
+        config: Dict[str, Any],
+        record: Dict[str, Any],
+        files: List[Path],
+        overwrite: bool,
+    ) -> bool:
+        """Run a step of init_atmosphere unless it has run, and return whether it had.
+
+        Requests for one run directory wait for each other.
+
+        Raises
+        ------
+        FileExistsError
+            If ``run_dir`` holds something that is not a run of the step.
+        RuntimeError
+            If a resource is not defined, MPAS cannot be installed, or the step
+            fails.
+        """
+        step = record["step"]
+        what = {"ics": "initial conditions", "lbcs": "lateral boundary conditions"}[
+            step
+        ]
+        record_path = run_dir / f"{step}.json"
+        lock = self._install_locks.setdefault(f"init:{run_dir}", asyncio.Lock())
+        async with lock:
+            if run_dir.exists() and not record_path.is_file():
+                if not run_dir.is_dir() or any(run_dir.iterdir()):
+                    raise FileExistsError(
+                        f"{run_dir} holds something that is not a run of this step, so "
+                        "it is not replaced. Choose another run_dir, or empty it"
+                    )
+            if not overwrite and self._init_reusable(record_path, record, files):
+                return True
+            self._require_resources(f"Making {what}", "service", "compute", "mpi")
+            programs = await self.install_mpas(str(mpas_dir))
+            config["mpas_init"]["execution"]["executable"] = programs["init_atmosphere"]
+            per_node = min(self.ranks_per_node or ranks, ranks)
+            future = self._run_init(
+                config,
+                str(run_dir),
+                record,
+                executor=["mpi"],
+                chiltepin_task_geometry={
+                    "num_nodes": -(-ranks // per_node),
+                    "num_ranks": ranks,
+                    "ranks_per_node": per_node,
+                },
+            )
+            try:
+                made = await asyncio.wrap_future(future)
+            except Exception as e:
+                raise RuntimeError(f"Making {what} failed: {e}") from e
+            if "error" in made:
+                raise RuntimeError(f"Making {what} failed: {made['error']}")
+            return False
+
+    @agent_action
+    async def make_ics(
+        self, request: Dict[str, Any], overwrite: bool = False
+    ) -> Dict[str, Any]:
+        """Make a run's initial conditions, unless they are made.
+
+        init_atmosphere interpolates the first-guess fields of the run's first
+        valid time, which ungrib made, to the mesh's cells and a vertical grid,
+        through uwtools' mpas_init driver, on the ``mpi`` resource, and writes
+        ``init.nc``. It reads the mesh's static fields, which ``make_static``
+        made. Only GFS data is supported. MPAS is installed first if it is
+        not installed.
+
+        init_atmosphere runs in a new directory beside ``run_dir``, which takes
+        its place when the step succeeds. ``run_dir`` gets ``ics.json``, which
+        records what the run read and made. A run with the same options,
+        static file and ungrib record is reused.
+
+        Parameters
+        ----------
+        request : dict
+            * ``static``: the path of the mesh's ``<name>.static.nc``
+            * ``ungrib``: the path of the ``ungrib.json`` of the run's ungrib
+            * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
+            * ``run_dir``: the directory to run init_atmosphere in, such as
+              ``Experiment.step(cycle, "make_ics")``
+            * ``ranks``: the MPI ranks to run with, by default 1. More than one
+              needs the mesh's partition for that many ranks, from
+              ``partition_mesh``.
+            * ``namelist``: optionally, init_atmosphere namelist options, as
+              ``{group: {option: value}}``, which are not checked and override
+              the agent's, except the ones the paths set.
+        overwrite : bool, optional
+            Whether to make them again, even if they are made, by default False
+
+        Returns
+        -------
+        dict
+            The ``init`` file, the ``static`` file it was made from, the
+            ``run_dir``, the ``record`` and whether it was ``reused``
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, a file is not there, the ungrib record is
+            not of GFS data, or ``ranks`` is more than one and the mesh has no
+            partition for it.
+        FileExistsError
+            If ``run_dir`` holds something that is not a run of this step.
+        RuntimeError
+            If a resource is not defined, MPAS cannot be installed, or
+            init_atmosphere fails. The message has the end of its log.
+        """
+        _static.check_request(request, ICS_KEYS, overwrite)
+        static = self._path(request.get("static"), "static")
+        mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
+        run_dir = self._path(request.get("run_dir"), "run_dir")
+        ungrib_path = self._path(request.get("ungrib"), "ungrib")
+        if not static.name.endswith(".static.nc") or not static.is_file():
+            raise ValueError(f"static must be a <name>.static.nc file, got {static}")
+        overrides = _static.namelist_overrides(request)
+        _static.reject_fixed(overrides, _initial.INIT_FIXED)
+        graph = self._graph(static)
+        init = run_dir / "init.nc"
+        ranks = self._init_ranks(request, static, graph, init)
+        ungrib = _initial.read_ungrib(str(ungrib_path))
+        namelist = _static.merge(_initial.ics_namelist(graph), overrides)
+        record = json.loads(
+            json.dumps(
+                {
+                    "step": "ics",
+                    "mpas_version": self.mpas_version,
+                    "namelist": namelist,
+                    "static": str(static),
+                    "static_md5": await asyncio.to_thread(_static.md5, str(static)),
+                    "ungrib": str(ungrib_path),
+                    "ungrib_md5": ungrib["md5"],
+                    "start": ungrib["times"][0].strftime("%Y-%m-%dT%H:%M:%S"),
+                    "init": str(init),
+                }
+            )
+        )
+        config = {
+            "mpas_init": {
+                "execution": {"mpicmd": "$PARSL_MPI_PREFIX"},
+                "namelist": {"update_values": namelist},
+                "streams": _initial.ics_streams(str(static)),
+                "boundary_conditions": _initial.boundary(ungrib, 0),
+            }
+        }
+        reused = await self._init_step(
+            mpas_dir, run_dir, ranks, config, record, [init], overwrite
+        )
+        return {
+            "init": str(init),
+            "static": str(static),
+            "run_dir": str(run_dir),
+            "record": str(run_dir / "ics.json"),
+            "reused": reused,
+        }
+
+    @agent_action
+    async def make_lbcs(
+        self, request: Dict[str, Any], overwrite: bool = False
+    ) -> Dict[str, Any]:
+        """Make a run's lateral boundary conditions, unless they are made.
+
+        init_atmosphere interpolates the first-guess fields of each valid time
+        of the run, which ungrib made, from the first to the last, to the
+        boundary of the mesh the initial conditions were made for, and writes a
+        file for each, ``lbc.YYYY-MM-DD_HH.00.00.nc``. It runs through uwtools'
+        mpas_init driver, on the ``mpi`` resource. The mesh and the vertical
+        levels are those of the initial conditions, which ``make_ics`` made, so
+        the two cannot differ. Only GFS data is supported. MPAS is installed
+        first if it is not installed.
+
+        init_atmosphere runs in a new directory beside ``run_dir``, which takes
+        its place when the step succeeds. ``run_dir`` gets ``lbcs.json``, which
+        records what the run read and made. A run with the same options,
+        initial conditions and ungrib record is reused.
+
+        Parameters
+        ----------
+        request : dict
+            * ``ics``: the ``run_dir`` of the run's ``make_ics``
+            * ``ungrib``: the path of the ``ungrib.json`` of the run's ungrib,
+              which must start at the time of the initial conditions and have
+              a later one
+            * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
+            * ``run_dir``: the directory to run init_atmosphere in, such as
+              ``Experiment.step(cycle, "make_lbcs")``
+            * ``ranks``: the MPI ranks to run with, by default 1. More than one
+              needs the mesh's partition for that many ranks, from
+              ``partition_mesh``.
+            * ``namelist``: optionally, init_atmosphere namelist options, as
+              ``{group: {option: value}}``, which are not checked and override
+              the agent's, except the ones the paths and the initial
+              conditions set.
+        overwrite : bool, optional
+            Whether to make them again, even if they are made, by default False
+
+        Returns
+        -------
+        dict
+            The ``lbcs`` files, in time order, the initial conditions' ``ics``
+            file, the ``run_dir``, the ``record`` and whether it was ``reused``
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, ``make_ics`` has not run in ``ics``, with
+            this agent's MPAS version, the ungrib record is not of GFS data, has
+            one time only or does not start when the initial conditions do, or
+            ``ranks`` is more than one and the mesh has no partition for it.
+        FileExistsError
+            If ``run_dir`` holds something that is not a run of this step.
+        RuntimeError
+            If a resource is not defined, MPAS cannot be installed, or
+            init_atmosphere fails. The message has the end of its log.
+        """
+        _static.check_request(request, LBCS_KEYS, overwrite)
+        ics_dir = self._path(request.get("ics"), "ics")
+        mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
+        run_dir = self._path(request.get("run_dir"), "run_dir")
+        ungrib_path = self._path(request.get("ungrib"), "ungrib")
+        overrides = _static.namelist_overrides(request)
+        _static.reject_fixed(overrides, _initial.LBC_FIXED)
+        try:
+            ics = json.loads((ics_dir / "ics.json").read_text())
+            init = Path(ics["init"])
+            static = Path(ics["static"])
+            version = ics["mpas_version"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise ValueError(
+                f"{ics_dir} has no run of make_ics. Make the initial conditions first"
+            ) from None
+        if not init.is_file() or version != self.mpas_version:
+            raise ValueError(
+                f"The initial conditions in {ics_dir} are missing, or were made with "
+                f"MPAS {version}, not {self.mpas_version}"
+            )
+        graph = self._graph(static)
+        ranks = self._init_ranks(request, static, graph, init)
+        ungrib = _initial.read_ungrib(str(ungrib_path))
+        times = ungrib["times"]
+        start = times[0].strftime("%Y-%m-%dT%H:%M:%S")
+        if len(times) < 2 or start != ics["start"]:
+            raise ValueError(
+                f"{ungrib_path} must start at {ics['start']}, as the initial "
+                f"conditions do, and have a later time, but it has {len(times)} "
+                f"from {start}"
+            )
+        step = ungrib["step_hours"]
+        hours = int((times[-1] - times[0]).total_seconds() // 3600)
+        namelist = _static.merge(
+            _initial.lbcs_namelist(ics["namelist"], graph, step), overrides
+        )
+        files = [run_dir / name for name in _initial.lbc_names(times)]
+        record = json.loads(
+            json.dumps(
+                {
+                    "step": "lbcs",
+                    "mpas_version": self.mpas_version,
+                    "namelist": namelist,
+                    "ics": str(ics_dir),
+                    "ics_md5": _static.md5(str(ics_dir / "ics.json")),
+                    "ungrib": str(ungrib_path),
+                    "ungrib_md5": ungrib["md5"],
+                    "start": start,
+                    "step_hours": step,
+                    "lbcs": [str(file) for file in files],
+                }
+            )
+        )
+        config = {
+            "mpas_init": {
+                "execution": {"mpicmd": "$PARSL_MPI_PREFIX"},
+                "namelist": {"update_values": namelist},
+                "streams": _initial.lbcs_streams(str(init), step),
+                "boundary_conditions": _initial.boundary(ungrib, hours),
+            }
+        }
+        reused = await self._init_step(
+            mpas_dir, run_dir, ranks, config, record, files, overwrite
+        )
+        return {
+            "lbcs": [str(file) for file in files],
+            "ics": str(init),
+            "run_dir": str(run_dir),
+            "record": str(run_dir / "lbcs.json"),
+            "reused": reused,
+        }
 
     @staticmethod
     def _static_reusable(
