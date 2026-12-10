@@ -274,10 +274,10 @@ builds stood in, except the last:
   the GEOG data, which is downloaded into it if it is not there, 2.3 GB that
   unpack to 30 GB. A directory that has the data already is used as it is,
   such as one from an earlier run, which saves the download. The test runs
-  ``init_atmosphere`` on the ``mpi`` resource with 4 ranks, which needs
-  MPI and PnetCDF there. It also makes the files with the optional datasets,
-  and checks an option in the wrong namelist group fails with the log's end. Each run takes about four minutes, since reading the
-  data dominates even a small mesh. CI sets the variable on the latest Python
+  ``init_atmosphere`` on the ``mpi`` resource, which needs MPI and PnetCDF
+  there. It also makes the files with the optional datasets, and checks an
+  option in the wrong namelist group fails with the log's end. Each run takes
+  about four minutes, since reading the data dominates even a small mesh. CI sets the variable on the latest Python
   only.
 
 WPS Agent Tests

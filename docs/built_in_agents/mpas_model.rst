@@ -182,8 +182,10 @@ Static Fields
 ``make_static`` reads a mesh, ``<name>.grid.nc``, and writes
 ``<name>.static.nc`` beside it, which has the grid's variables and the static
 fields. It runs ``init_atmosphere`` through uwtools' ``mpas_init`` driver. MPAS
-and the data are installed first, together, if they are not installed. A
-request has these keys:
+and the data are installed first, together, if they are not installed. The step
+runs on one MPI task, as the MPAS user guide says it must, and takes about four
+minutes even for a small mesh, since reading the data dominates it and more
+tasks would not make that faster. A request has these keys:
 
 ``mesh``
    The path of the mesh. A ``<name>.static.nc`` is returned as it is, as
@@ -199,13 +201,6 @@ request has these keys:
    The directory ``init_atmosphere`` runs in, such as
    ``Experiment.step(cycle, "static")``.
 
-``ranks``
-   The MPI ranks to run with, by default 1. More ranks need the mesh's
-   partition for that many, ``<name>.graph.info.part.<ranks>``, from the mesh
-   agent's ``partition_mesh``, and the agent's ``ranks_per_node`` sets how many
-   go on each node. The step takes about four minutes even for a small mesh,
-   since reading the data dominates it, and more ranks do not make that
-   faster.
 
 ``namelist``
    Optionally, ``init_atmosphere`` namelist options, as
@@ -241,17 +236,17 @@ files and directory, which can be removed.
 Requests for one mesh wait for each other.
 
 ``<name>.static.json`` records the MPAS version, the options, ``geog_dir``, the
-MD5 of the grid, the ranks and ``run_dir``, and ``run_dir`` has a copy as
+MD5 of the grid and ``run_dir``, and ``run_dir`` has a copy as
 ``static.json``. A request is reused if the version, options, ``geog_dir`` and
-grid match, whatever the ranks and ``run_dir``. A ``<name>.static.nc``
+grid match, whatever the ``run_dir``. A ``<name>.static.nc``
 with no matching record raises ``FileExistsError``, unless ``overwrite`` is
 true, so an earlier file of other options, or of someone else, is not replaced
 by chance.
 
 The result has the ``static`` file, the ``grid``, the ``ugwp_oro_data`` file if
 the options make one, the ``run_dir``, the ``record`` and ``reused``. A
-``ranks`` with no partition, an invalid request or a path too long for MPAS,
-which keeps paths in 512 characters, raises ``ValueError``.
+invalid request or a path too long for MPAS, which keeps paths in 512
+characters, raises ``ValueError``.
 
 Deployment Example
 ------------------

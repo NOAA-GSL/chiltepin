@@ -134,7 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     checking each download's SHA-256. Optional datasets can be added. A site's copy that has the
     datasets is used as it is. `geog_dir` has no default, so experiments can share one
   - `make_static` makes a mesh's static fields, `<name>.static.nc`, from its `<name>.grid.nc`,
-    through uwtools' `mpas_init` driver on the `mpi` resource, and records what made them in
+    through uwtools' `mpas_init` driver on one rank of the `mpi` resource, as the MPAS user
+    guide says the step must run, and records what made them in
     `<name>.static.json`. The options are fixed for the static step and a request's `namelist`
     overrides them. The optional datasets they read are downloaded, and `config_native_gwd_gsl_static`
     also writes `<name>.ugwp_oro_data.nc`. The files are renamed into place once the step

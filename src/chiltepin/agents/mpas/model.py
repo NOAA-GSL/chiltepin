@@ -30,9 +30,7 @@ MPAS_VERSION = "8.4.2"
 _VERSION_RE = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}")
 
 # The keys of a request to make a mesh's static fields
-STATIC_KEYS = frozenset(
-    ("mesh", "mpas_dir", "geog_dir", "run_dir", "ranks", "namelist")
-)
+STATIC_KEYS = frozenset(("mesh", "mpas_dir", "geog_dir", "run_dir", "namelist"))
 # The longest path MPAS reads, since it keeps file names in 512 characters
 _MAX_PATH = 400
 
@@ -101,7 +99,6 @@ class _ModelBehavior:
     _STATIC_FIXED = (
         ("nhyd_model", "config_init_case"),
         ("data_sources", "config_geog_data_path"),
-        ("decomposition", "config_block_decomp_file_prefix"),
     )
 
     # The SHA-256 of the source tarball of each release this agent checks,
@@ -751,9 +748,6 @@ class _ModelBehavior:
             * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
             * ``geog_dir``: the GEOG data directory, as for ``install_geog()``
             * ``run_dir``: the directory to run init_atmosphere in
-            * ``ranks``: the MPI ranks to run with, by default 1. More than one
-              needs the mesh's partition for that many ranks, from
-              ``partition_mesh``.
             * ``namelist``: optionally, init_atmosphere namelist options, as
               ``{group: {option: value}}``, which are not checked.
         overwrite : bool, optional
@@ -769,8 +763,7 @@ class _ModelBehavior:
         Raises
         ------
         ValueError
-            If the request is invalid, the mesh is not there, or ``ranks`` is
-            more than one and the mesh has no partition for it.
+            If the request is invalid or the mesh is not there.
         FileExistsError
             If the static file exists with no record that matches, or
             ``run_dir`` holds something that is not a run of this step.
@@ -804,9 +797,6 @@ class _ModelBehavior:
         mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
         geog_dir = self._path(request.get("geog_dir"), "geog_dir")
         run_dir = self._path(request.get("run_dir"), "run_dir")
-        ranks = request.get("ranks", 1)
-        if isinstance(ranks, bool) or not isinstance(ranks, int) or ranks < 1:
-            raise ValueError(f"ranks must be a positive integer, got {ranks!r}")
         overrides = request.get("namelist", {})
         if not isinstance(overrides, dict) or not all(
             isinstance(group, str) and isinstance(options, dict)
@@ -821,12 +811,6 @@ class _ModelBehavior:
                     f"{group}.{option} is set by the agent, and cannot be overridden"
                 )
         name = mesh.name[: -len(".grid.nc")]
-        graph = mesh.with_name(f"{name}.graph.info")
-        if ranks > 1 and not Path(f"{graph}.part.{ranks}").is_file():
-            raise ValueError(
-                f"{ranks} ranks need the mesh's partition {graph}.part.{ranks}. "
-                f"Make it with partition_mesh({str(graph)!r}, {ranks})"
-            )
         namelist = _static.merge(
             {
                 "nhyd_model": {"config_init_case": 7},
@@ -839,7 +823,6 @@ class _ModelBehavior:
                     "config_input_sst": False,
                     "config_frac_seaice": False,
                 },
-                "decomposition": {"config_block_decomp_file_prefix": f"{graph}.part."},
             },
             overrides,
         )
@@ -847,10 +830,10 @@ class _ModelBehavior:
         static = mesh.with_name(f"{name}.static.nc")
         ugwp_file = mesh.with_name(f"{name}.ugwp_oro_data.nc")
         record_path = mesh.with_name(f"{name}.static.json")
-        # The longest names MPAS reads are the partition's, ".graph.info.part.N",
-        # and a temporary file's, ".<name>.ugwp_oro_data.new-<id>.nc", which
-        # are less than 40 characters longer than the mesh's
-        if len(str(mesh)) + 40 + len(str(ranks)) > _MAX_PATH:
+        # The longest name MPAS reads is a temporary file's,
+        # ".<name>.ugwp_oro_data.new-<id>.nc", which is less than 40 characters
+        # longer than the mesh's
+        if len(str(mesh)) + 40 > _MAX_PATH:
             raise ValueError(
                 f"The mesh's path is too long for MPAS, which reads paths of "
                 f"up to {_MAX_PATH} characters: {mesh}"
@@ -871,7 +854,6 @@ class _ModelBehavior:
                         "namelist": namelist,
                         "grid": str(mesh),
                         "grid_md5": await asyncio.to_thread(self._md5, str(mesh)),
-                        "ranks": ranks,
                         "run_dir": str(run_dir),
                         "static": str(static),
                         "ugwp_oro_data": str(ugwp_file) if ugwp else None,
@@ -903,16 +885,18 @@ class _ModelBehavior:
                 str(static),
                 str(ugwp_file) if ugwp else None,
             )
-            per_node = min(self.ranks_per_node or ranks, ranks)
             future = self._run_static(
                 config,
                 str(run_dir),
                 record,
                 executor=["mpi"],
+                # The MPAS user guide says to run the static step on one task,
+                # which is no slower than on more, as it is limited by reading
+                # the data
                 chiltepin_task_geometry={
-                    "num_nodes": -(-ranks // per_node),
-                    "num_ranks": ranks,
-                    "ranks_per_node": per_node,
+                    "num_nodes": 1,
+                    "num_ranks": 1,
+                    "ranks_per_node": 1,
                 },
             )
             try:

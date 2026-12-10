@@ -102,13 +102,10 @@ def test_the_tail_of_a_log(tmp_path):
 # The action
 @pytest.fixture
 def mesh(tmp_path):
-    """Return a mesh directory with a grid, its graph and partitions for 4 and 8."""
+    """Return a mesh directory with a grid."""
     directory = tmp_path / "meshes" / "box"
     directory.mkdir(parents=True)
     (directory / "box.grid.nc").write_bytes(b"grid")
-    (directory / "box.graph.info").write_text("graph")
-    for ranks in (4, 8):
-        (directory / f"box.graph.info.part.{ranks}").write_text("part")
     return directory
 
 
@@ -155,7 +152,7 @@ async def test_static_fields_are_made_on_mpi(
     monkeypatch, behavior, mesh, request_for, tmp_path
 ):
     seen = stand_in(monkeypatch, behavior)
-    request = request_for(ranks=4)
+    request = request_for()
     result = await behavior.make_static(request)
     assert result == {
         "static": str(mesh / "box.static.nc"),
@@ -169,11 +166,11 @@ async def test_static_fields_are_made_on_mpi(
     ((args, kwargs),) = seen["task"]
     config, run_dir, record = args
     assert kwargs["executor"] == ["mpi"]
-    # All ranks on one node, unless the agent says how many go on each
+    # The step runs on one rank, as the MPAS user guide says
     assert kwargs["chiltepin_task_geometry"] == {
         "num_nodes": 1,
-        "num_ranks": 4,
-        "ranks_per_node": 4,
+        "num_ranks": 1,
+        "ranks_per_node": 1,
     }
     assert run_dir == str(tmp_path / "run" / "static")
     run = config["mpas_init"]
@@ -189,43 +186,12 @@ async def test_static_fields_are_made_on_mpi(
     assert namelist["preproc_stages"]["config_static_interp"] is True
     assert namelist["preproc_stages"]["config_native_gwd_static"] is True
     assert namelist["preproc_stages"]["config_met_interp"] is False
-    assert namelist["decomposition"] == {
-        "config_block_decomp_file_prefix": f"{mesh / 'box.graph.info'}.part."
-    }
+    assert "decomposition" not in namelist
     assert record["mpas_version"] == "8.4.2"
-    assert record["ranks"] == 4
+    assert "ranks" not in record
     assert record["ugwp_oro_data"] is None
     assert record["grid_md5"] == hashlib.md5(b"grid").hexdigest()
     assert record["namelist"] == namelist
-
-
-@pytest.mark.parametrize(
-    ("per_node", "ranks", "geometry"),
-    [
-        (None, 1, (1, 1, 1)),
-        (2, 4, (2, 4, 2)),
-        (3, 4, (2, 4, 3)),
-        (8, 4, (1, 4, 4)),
-    ],
-)
-async def test_ranks_go_on_the_nodes_the_agent_says(
-    monkeypatch, mesh, request_for, per_node, ranks, geometry
-):
-    monkeypatch.setattr(
-        _ModelBehavior,
-        "_configured_resources",
-        staticmethod(lambda: {"service", "compute", "mpi"}),
-    )
-    behavior = _ModelBehavior(ranks_per_node=per_node)
-    seen = stand_in(monkeypatch, behavior)
-    await behavior.make_static(request_for(ranks=ranks))
-    ((_, kwargs),) = seen["task"]
-    nodes, total, each = geometry
-    assert kwargs["chiltepin_task_geometry"] == {
-        "num_nodes": nodes,
-        "num_ranks": total,
-        "ranks_per_node": each,
-    }
 
 
 async def test_the_options_the_namelist_sets_choose_the_data_and_files(
@@ -247,8 +213,6 @@ async def test_the_options_the_namelist_sets_choose_the_data_and_files(
         mesh / "box.ugwp_oro_data.nc"
     )
     assert record["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
-    # One rank needs no partition
-    assert kwargs["chiltepin_task_geometry"]["num_ranks"] == 1
 
 
 async def test_a_static_mesh_is_returned_as_made(behavior, mesh):
@@ -263,11 +227,7 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
     seen = stand_in(monkeypatch, behavior)
     link = mesh.parent / "link"
     link.symlink_to(mesh)
-    for name in ("box.graph.info",):
-        (mesh / name).write_text("graph")
-    result = await behavior.make_static(
-        request_for(mesh=str(link / "box.grid.nc"), ranks=4)
-    )
+    result = await behavior.make_static(request_for(mesh=str(link / "box.grid.nc")))
     assert result["static"] == str(link / "box.static.nc")
     ((args, _),) = seen["task"]
     assert args[0]["mpas_init"]["streams"]["input"]["filename_template"] == str(
@@ -284,10 +244,7 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
         ({"mpas_dir": ""}, "mpas_dir must be a non-empty path"),
         ({"geog_dir": None}, "geog_dir must be a non-empty path"),
         ({"run_dir": 3}, "run_dir must be a non-empty path"),
-        ({"ranks": 0}, "ranks must be a positive integer"),
-        ({"ranks": True}, "ranks must be a positive integer"),
-        ({"ranks": "4"}, "ranks must be a positive integer"),
-        ({"ranks": 3}, r"3 ranks need the mesh's partition .*part\.3.*partition_mesh"),
+        ({"ranks": 4}, "Unknown request keys: ranks"),
         ({"namelist": []}, "namelist must be"),
         ({"namelist": {"g": 1}}, "namelist must be"),
         ({"namelist": {1: {}}}, "namelist must be"),
@@ -299,10 +256,6 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
         (
             {"namelist": {"nhyd_model": {"config_init_case": 8}}},
             "nhyd_model.config_init_case is set by the agent",
-        ),
-        (
-            {"namelist": {"decomposition": {"config_block_decomp_file_prefix": "p"}}},
-            "decomposition.config_block_decomp_file_prefix is set by the agent",
         ),
     ],
 )

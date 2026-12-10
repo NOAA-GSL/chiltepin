@@ -31,7 +31,6 @@ pytestmark = pytest.mark.skipif(
 REGION = {
     "resolution": "50km",
     "name": "statictest",
-    "forecast_ranks": 4,
     "regional": {
         "project_hexes": {
             "center_lat": 40.0,
@@ -63,7 +62,6 @@ async def test_real_static_fields(
         "mpas_dir": str(experiment.tools / "mpas"),
         "geog_dir": GEOG,
         "run_dir": str(experiment.step("2024060112", "static")),
-        "ranks": 4,
     }
     static = grid.with_name("statictest.static.nc")
     ugwp = grid.with_name("statictest.ugwp_oro_data.nc")
@@ -80,9 +78,6 @@ async def test_real_static_fields(
 
         made = await model.make_static(request)
         again = await model.make_static(request)
-        # The partition for another number of ranks is not there
-        with pytest.raises(ValueError, match="partition_mesh"):
-            await model.make_static({**request, "ranks": 3})
         # Other options than the record's need overwrite
         with pytest.raises(FileExistsError, match="overwrite"):
             await model.make_static({**request, "namelist": OPTIONAL})
@@ -105,7 +100,7 @@ async def test_real_static_fields(
         "config_geog_data_path": f"{Path(GEOG)}/",
         **OPTIONAL["data_sources"],
     }
-    assert record["ranks"] == 4 and record["mpas_version"] == "8.4.2"
+    assert record["mpas_version"] == "8.4.2"
     assert (run / "static.json").is_file()
     assert (run / "log.init_atmosphere.0000.out").is_file()
     # The files are written under temporary names, which are all renamed
