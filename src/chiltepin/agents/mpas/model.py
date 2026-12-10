@@ -702,9 +702,7 @@ class _ModelBehavior:
             # made and recorded
             for temp, name in moves:
                 os.replace(temp, name)
-            pending = f"{record_path}.new"
-            Path(pending).write_text(json.dumps(record, indent=2) + "\n")
-            os.replace(pending, record_path)
+            Path(record_path).write_text(json.dumps(record, indent=2) + "\n")
             if final.exists():
                 old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:8]}")
                 final.rename(old)
