@@ -49,8 +49,9 @@ def test_optional_datasets_follow_the_options():
                 "config_landuse_data": "MODIFIED_IGBP_MODIS_NOAH_15s",
                 "config_soilcat_data": "BNU",
             },
+            "preproc_stages": {"config_native_gwd_gsl_static": True},
         }
-    ) == ["modis_landuse_20class_15s", "bnu_soiltype_top"]
+    ) == ["modis_landuse_20class_15s", "bnu_soiltype_top", "topo_ugwp"]
     assert (
         _static.optional_datasets(
             {
@@ -64,8 +65,15 @@ def test_optional_datasets_follow_the_options():
     )
 
 
+def test_the_options_choose_the_extra_file():
+    assert _static.writes_ugwp({}) is False
+    assert _static.writes_ugwp({"preproc_stages": {"config_native_gwd_gsl_static": 1}})
+
+
 def test_the_configuration_has_the_streams(tmp_path):
-    config = _static.config_of({"g": {"o": 1}}, "/bin/init", "/m/a.grid.nc", "/m/s")
+    config = _static.config_of(
+        {"g": {"o": 1}}, "/bin/init", "/m/a.grid.nc", "/m/s", None
+    )
     run = config["mpas_init"]
     assert run["execution"] == {
         "executable": "/bin/init",
@@ -76,6 +84,11 @@ def test_the_configuration_has_the_streams(tmp_path):
     assert run["streams"]["output"]["filename_template"] == "/m/s"
     assert run["streams"]["output"]["io_type"] == "pnetcdf,cdf5"
     assert set(run["streams"]) == {"input", "output"}
+    with_ugwp = _static.config_of({}, "/bin/init", "/m/a.grid.nc", "/m/s", "/m/u")
+    assert (
+        with_ugwp["mpas_init"]["streams"]["ugwp_oro_data"]["filename_template"]
+        == "/m/u"
+    )
 
 
 def test_the_tail_of_a_log(tmp_path):
@@ -124,10 +137,12 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
 
     def task(*args, **kwargs):
         seen["task"].append((args, kwargs))
-        config, run_dir, record, record_path, temp, final = args
+        config, run_dir, record, record_path = args
         if error is None and answer is None:
             # What the task leaves when it succeeds
-            Path(final).write_text("made")
+            for stream in config["mpas_init"]["streams"].values():
+                if stream["type"] == "output":
+                    Path(stream["filename_template"]).write_text("made")
             Path(record_path).write_text(json.dumps(record))
         return done_future(result=answer or record, error=error)
 
@@ -153,7 +168,7 @@ async def test_static_fields_are_made_on_mpi(
     seen["mpas"].assert_awaited_once_with(str(tmp_path / "mpas"))
     seen["geog"].assert_awaited_once_with(str(tmp_path / "geog"), [])
     ((args, kwargs),) = seen["task"]
-    config, run_dir, record, record_path, temp, final = args
+    config, run_dir, record, record_path = args
     assert kwargs["executor"] == ["mpi"]
     # All ranks on one node, unless the agent says how many go on each
     assert kwargs["chiltepin_task_geometry"] == {
@@ -163,14 +178,11 @@ async def test_static_fields_are_made_on_mpi(
     }
     assert run_dir == str(tmp_path / "run" / "static")
     assert record_path == str(mesh / "box.static.json")
-    assert final == str(mesh / "box.static.nc")
-    assert Path(temp).parent == mesh
-    assert Path(temp).name.startswith(".box.static.new-")
-    assert Path(temp).name.endswith(".nc")
     run = config["mpas_init"]
     assert run["execution"]["executable"] == "/mpas/bin/mpas_init_atmosphere"
     assert run["streams"]["input"]["filename_template"] == str(mesh / "box.grid.nc")
-    assert run["streams"]["output"]["filename_template"] == temp
+    assert run["streams"]["output"]["filename_template"] == str(mesh / "box.static.nc")
+    assert set(run["streams"]) == {"input", "output"}
     namelist = run["namelist"]["update_values"]
     assert namelist["nhyd_model"] == {"config_init_case": 7}
     assert namelist["data_sources"] == {
@@ -184,6 +196,7 @@ async def test_static_fields_are_made_on_mpi(
     }
     assert record["mpas_version"] == "8.4.2"
     assert record["ranks"] == 4
+    assert record["ugwp_oro_data"] is None
     assert record["grid_md5"] == hashlib.md5(b"grid").hexdigest()
     assert record["namelist"] == namelist
 
@@ -217,19 +230,25 @@ async def test_ranks_go_on_the_nodes_the_agent_says(
     }
 
 
-async def test_the_options_the_namelist_sets_choose_the_data(
-    monkeypatch, behavior, request_for
+async def test_the_options_the_namelist_sets_choose_the_data_and_files(
+    monkeypatch, behavior, mesh, request_for
 ):
     seen = stand_in(monkeypatch, behavior)
     namelist = {
         "data_sources": {"config_soilcat_data": "BNU", "config_noahmp_static": False},
+        "preproc_stages": {"config_native_gwd_gsl_static": True},
     }
-    await behavior.make_static(request_for(namelist=namelist))
-    assert seen["geog"].await_args.args[1] == ["bnu_soiltype_top"]
+    result = await behavior.make_static(request_for(namelist=namelist))
+    assert result["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
+    assert seen["geog"].await_args.args[1] == ["bnu_soiltype_top", "topo_ugwp"]
     ((args, kwargs),) = seen["task"]
-    sources = args[0]["mpas_init"]["namelist"]["update_values"]["data_sources"]
-    assert sources["config_soilcat_data"] == "BNU"
-    assert sources["config_noahmp_static"] is False
+    config, _, record, _ = args
+    streams = config["mpas_init"]["streams"]
+    assert streams["output"]["filename_template"] == str(mesh / "box.static.nc")
+    assert streams["ugwp_oro_data"]["filename_template"] == str(
+        mesh / "box.ugwp_oro_data.nc"
+    )
+    assert record["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
     # One rank needs no partition
     assert kwargs["chiltepin_task_geometry"]["num_ranks"] == 1
 
@@ -408,6 +427,21 @@ async def test_files_without_a_matching_record_are_not_replaced(
     assert len(seen["task"]) == 1
 
 
+async def test_reuse_needs_every_file_the_options_make(
+    monkeypatch, behavior, mesh, request_for
+):
+    stand_in(monkeypatch, behavior)
+    request = request_for(
+        namelist={"preproc_stages": {"config_native_gwd_gsl_static": True}}
+    )
+    await behavior.make_static(request)
+    (mesh / "box.ugwp_oro_data.nc").write_text("made")
+    assert (await behavior.make_static(request))["reused"] is True
+    (mesh / "box.ugwp_oro_data.nc").unlink()
+    with pytest.raises(FileExistsError):
+        await behavior.make_static(request)
+
+
 async def test_making_static_fields_needs_the_resources(
     monkeypatch, behavior, request_for
 ):
@@ -463,8 +497,9 @@ class FakeInit:
         (rundir / "log.init_atmosphere.0000.out").write_text("the log\nthe end of it")
         ready = FakeInit.behaviour.get("ready", True)
         if ready:
-            output = self.config["mpas_init"]["streams"]["output"]
-            Path(output["filename_template"]).write_text("static")
+            for stream in self.config["mpas_init"]["streams"].values():
+                if stream["type"] == "output":
+                    Path(stream["filename_template"]).write_text("made")
         return Mock(ready=ready)
 
 
@@ -482,7 +517,8 @@ def task_arguments(tmp_path):
     mesh = tmp_path / "meshes"
     mesh.mkdir()
     streams = {
-        "output": {"type": "output", "filename_template": str(mesh / ".s.new.nc")},
+        "output": {"type": "output", "filename_template": str(mesh / "s.nc")},
+        "ugwp": {"type": "output", "filename_template": str(mesh / "u.nc")},
         "input": {"type": "input", "filename_template": str(mesh / "a.grid.nc")},
     }
     config = {"mpas_init": {"execution": {}, "streams": streams}}
@@ -492,8 +528,6 @@ def task_arguments(tmp_path):
         str(tmp_path / "run" / "static"),
         record,
         str(mesh / "s.json"),
-        str(mesh / ".s.new.nc"),
-        str(mesh / "s.nc"),
     )
 
 
@@ -515,7 +549,14 @@ def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path
     assert json.loads((run / "static.json").read_text()) == record
     assert (run / "boundary" / "FILE:2000-01-01_00").is_file()
     meshes = tmp_path / "meshes"
-    assert sorted(path.name for path in meshes.iterdir()) == ["s.json", "s.nc"]
+    assert sorted(path.name for path in meshes.iterdir()) == ["s.json", "s.nc", "u.nc"]
+    # The step wrote temporary files beside the final names
+    streams = config["streams"]
+    for stream, name in ((streams["output"], "s"), (streams["ugwp"], "u")):
+        assert Path(stream["filename_template"]).parent == meshes
+        assert Path(stream["filename_template"]).name.startswith(f".{name}.new-")
+        assert Path(stream["filename_template"]).suffix == ".nc"
+    assert streams["input"]["filename_template"] == str(meshes / "a.grid.nc")
     assert json.loads((meshes / "s.json").read_text()) == record
 
 
@@ -557,6 +598,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
     assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == [
         "s.json",
         "s.nc",
+        "u.nc",
     ]
 
 

@@ -2,7 +2,7 @@
 """Helpers for making a mesh's static fields with MPAS's init_atmosphere."""
 
 import copy
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 def merge(base: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str, Any]:
@@ -18,6 +18,13 @@ def option(namelist: Dict[str, Any], group: str, name: str, default: Any) -> Any
     return namelist.get(group, {}).get(name, default)
 
 
+def writes_ugwp(namelist: Dict[str, Any]) -> bool:
+    """Return whether the options make the separate ``ugwp_oro_data`` file."""
+    return bool(
+        option(namelist, "preproc_stages", "config_native_gwd_gsl_static", False)
+    )
+
+
 def optional_datasets(namelist: Dict[str, Any]) -> List[str]:
     """Return the optional GEOG datasets a namelist's options read."""
     needed = []
@@ -28,38 +35,53 @@ def optional_datasets(namelist: Dict[str, Any]) -> List[str]:
         needed.append("modis_landuse_20class_15s")
     if option(namelist, "data_sources", "config_soilcat_data", None) == "BNU":
         needed.append("bnu_soiltype_top")
+    if writes_ugwp(namelist):
+        needed.append("topo_ugwp")
     return needed
 
 
+def stream(path: str) -> Dict[str, Any]:
+    """Return an output stream of init_atmosphere that writes one file once."""
+    return {
+        "filename_template": path,
+        "output_interval": "initial_only",
+        "mutable": False,
+        "type": "output",
+        "clobber_mode": "overwrite",
+        # CDF-5, which the model reads
+        "io_type": "pnetcdf,cdf5",
+    }
+
+
 def config_of(
-    namelist: Dict[str, Any], executable: str, grid: str, static: str
+    namelist: Dict[str, Any],
+    executable: str,
+    grid: str,
+    static: str,
+    ugwp: Optional[str],
 ) -> Dict[str, Any]:
     """Return uwtools' mpas_init configuration for the static step.
 
-    The run directory and the boundary conditions' placeholder, which the
-    driver requires, are set where the run is made.
+    The output streams name the files the step makes. The run directory and
+    the boundary conditions' placeholder, which the driver requires, are set
+    where the run is made, as are the files' temporary names.
     """
+    streams = {
+        "input": {
+            "filename_template": grid,
+            "input_interval": "initial_only",
+            "mutable": False,
+            "type": "input",
+        },
+        "output": stream(static),
+    }
+    if ugwp is not None:
+        streams["ugwp_oro_data"] = stream(ugwp)
     return {
         "mpas_init": {
             "execution": {"executable": executable, "mpicmd": "$PARSL_MPI_PREFIX"},
             "namelist": {"update_values": namelist},
-            "streams": {
-                "input": {
-                    "filename_template": grid,
-                    "input_interval": "initial_only",
-                    "mutable": False,
-                    "type": "input",
-                },
-                "output": {
-                    "filename_template": static,
-                    "output_interval": "initial_only",
-                    "mutable": False,
-                    "type": "output",
-                    "clobber_mode": "overwrite",
-                    # CDF-5, which the model reads
-                    "io_type": "pnetcdf,cdf5",
-                },
-            },
+            "streams": streams,
         }
     }
 

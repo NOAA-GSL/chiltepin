@@ -227,14 +227,17 @@ reads:
 * ``config_landuse_data = "MODIFIED_IGBP_MODIS_NOAH_15s"`` and
   ``config_soilcat_data = "BNU"`` read the optional datasets of 15 arc second
   land use and BNU soil type.
+* ``config_native_gwd_gsl_static``, which is in ``preproc_stages``, reads
+  ``topo_ugwp`` and makes ``init_atmosphere`` write a second file,
+  ``<name>.ugwp_oro_data.nc``, for which the agent defines a second output
+  stream.
 
-The static file is written beside the mesh under a temporary name, which is
-renamed once uwtools reports that ``init_atmosphere`` ran successfully. The
-step makes only that file, so options that make other files are not supported.
-The run is in a new directory beside ``run_dir``,
+The files are written beside the mesh under temporary names, whose names start
+with a dot, and are renamed once uwtools reports that ``init_atmosphere`` ran
+successfully. The run is in a new directory beside ``run_dir``,
 which takes its place last, so a run that fails leaves ``run_dir``, the mesh
-and its earlier file as they were. A run that is killed leaves its temporary
-file and directory, whose names start with a dot, which can be removed.
+and its earlier files as they were. A run that is killed leaves its temporary
+files and directory, which can be removed.
 Requests for one mesh wait for each other.
 
 ``<name>.static.json`` records the MPAS version, the options, ``geog_dir``, the
@@ -245,8 +248,8 @@ with no matching record raises ``FileExistsError``, unless ``overwrite`` is
 true, so an earlier file of other options, or of someone else, is not replaced
 by chance.
 
-The result has the ``static`` file, the ``grid``, the ``run_dir``, the
-``record`` and ``reused``. A
+The result has the ``static`` file, the ``grid``, the ``ugwp_oro_data`` file if
+the options make one, the ``run_dir``, the ``record`` and ``reused``. A
 ``ranks`` with no partition, an invalid request or a path too long for MPAS,
 which keeps paths in 512 characters, raises ``ValueError``.
 

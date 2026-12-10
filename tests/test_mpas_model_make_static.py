@@ -46,6 +46,7 @@ OPTIONAL = {
         "config_landuse_data": "MODIFIED_IGBP_MODIS_NOAH_15s",
         "config_soilcat_data": "BNU",
     },
+    "preproc_stages": {"config_native_gwd_gsl_static": True},
 }
 
 
@@ -65,6 +66,7 @@ async def test_real_static_fields(
         "ranks": 4,
     }
     static = grid.with_name("statictest.static.nc")
+    ugwp = grid.with_name("statictest.ugwp_oro_data.nc")
     run = Path(request["run_dir"])
     async with launch_model_agent("model", with_mpi=True) as model:
         # An option in the wrong group fails in init_atmosphere's namelist
@@ -97,6 +99,7 @@ async def test_real_static_fields(
     }
     assert {**again, "reused": False} == made
     assert optional["reused"] is False
+    assert optional["ugwp_oro_data"] == str(ugwp)
     record = json.loads(static.with_suffix(".json").read_text())
     assert record["namelist"]["data_sources"] == {
         "config_geog_data_path": f"{Path(GEOG)}/",
@@ -116,3 +119,5 @@ async def test_real_static_fields(
         assert 0 < result["landmask"][:].mean() <= 1
         assert result["ter"][:].max() > 1000
         assert result.data_model == "NETCDF3_64BIT_DATA"
+    with Dataset(ugwp) as gwd:
+        assert "oa1ls" in gwd.variables

@@ -655,24 +655,32 @@ class _ModelBehavior:
         run_dir: str,
         record: Dict[str, Any],
         record_path: str,
-        temp: str,
-        static: str,
     ) -> Dict[str, Any]:
         """Run init_atmosphere's static step on ``mpi``, in a new directory.
 
         The new directory is beside ``run_dir`` and takes its place once the
         step has made the files, so a run that fails leaves ``run_dir`` as it
-        was. The static file is written as ``temp``, which is renamed
-        ``static`` once the step succeeds. Returns the record, written in the run
-        directory and at ``record_path``, or ``{"error": ...}``, since the
-        exception does not cross the executor as it is raised.
+        was. The files the config's output streams name are written under
+        temporary names beside them, and renamed once the step succeeds.
+        Returns the record, written in the run directory and at
+        ``record_path``, or ``{"error": ...}``, since the exception does not
+        cross the executor as it is raised.
         """
         from uwtools.api.mpas_init import MPASInit
 
         final = Path(run_dir)
         build = final.with_name(f".{final.name}.new-{uuid.uuid4().hex[:8]}")
         build.mkdir(parents=True)
+        moves = []
         try:
+            for stream in config["mpas_init"]["streams"].values():
+                if stream["type"] == "output":
+                    name = Path(stream["filename_template"])
+                    temp = name.with_name(
+                        f".{name.stem}.new-{uuid.uuid4().hex[:8]}{name.suffix}"
+                    )
+                    moves.append((str(temp), str(name)))
+                    stream["filename_template"] = str(temp)
             # The driver requires boundary conditions, which the step does not read
             placeholder = build / "boundary"
             placeholder.mkdir()
@@ -689,10 +697,11 @@ class _ModelBehavior:
                 log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
                 return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
             (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
-            # The file and its record first, and the run directory last, so a
-            # run directory that cannot be replaced leaves a file that is made
-            # and recorded
-            os.replace(temp, static)
+            # The files and their record first, and the run directory last, so
+            # a run directory that cannot be replaced leaves files that are
+            # made and recorded
+            for temp, name in moves:
+                os.replace(temp, name)
             pending = f"{record_path}.new"
             Path(pending).write_text(json.dumps(record, indent=2) + "\n")
             os.replace(pending, record_path)
@@ -714,7 +723,8 @@ class _ModelBehavior:
         finally:
             if build.exists():
                 shutil.rmtree(build, ignore_errors=True)
-            Path(temp).unlink(missing_ok=True)
+            for temp, _ in moves:
+                Path(temp).unlink(missing_ok=True)
 
     @agent_action
     async def make_static(
@@ -733,9 +743,10 @@ class _ModelBehavior:
 
         The options are fixed here, for the static step, and a request's
         ``namelist`` overrides them. The optional datasets the options read are
-        downloaded.
+        downloaded. With ``config_native_gwd_gsl_static`` the step also writes
+        ``<name>.ugwp_oro_data.nc``.
 
-        The static file is written under a temporary name beside the mesh and
+        The files are written under temporary names beside the mesh and
         renamed once the step succeeds. The step runs in a new directory beside
         ``run_dir``, which takes its place when the step succeeds.
 
@@ -758,8 +769,9 @@ class _ModelBehavior:
         Returns
         -------
         dict
-            The ``static`` file, the ``grid`` it was made from, the ``run_dir``,
-            the ``record``, and whether it was ``reused``
+            The ``static`` file, the ``grid`` it was made from, the
+            ``ugwp_oro_data`` file if the options make one, the ``run_dir``, the
+            ``record``, and whether it was ``reused``
 
         Raises
         ------
@@ -838,11 +850,14 @@ class _ModelBehavior:
             },
             overrides,
         )
+        ugwp = _static.writes_ugwp(namelist)
         static = mesh.with_name(f"{name}.static.nc")
+        ugwp_file = mesh.with_name(f"{name}.ugwp_oro_data.nc")
         record_path = mesh.with_name(f"{name}.static.json")
-        temp = mesh.with_name(f".{name}.static.new-{uuid.uuid4().hex[:8]}.nc")
-        longest = max(len(str(path)) for path in (mesh, temp, graph))
-        if longest + len(".part.") + len(str(ranks)) > _MAX_PATH:
+        # The longest names MPAS reads are the partition's, ".graph.info.part.N",
+        # and a temporary file's, ".<name>.ugwp_oro_data.new-<id>.nc", which
+        # are less than 40 characters longer than the mesh's
+        if len(str(mesh)) + 40 + len(str(ranks)) > _MAX_PATH:
             raise ValueError(
                 f"The mesh's path is too long for MPAS, which reads paths of "
                 f"up to {_MAX_PATH} characters: {mesh}"
@@ -866,21 +881,20 @@ class _ModelBehavior:
                         "ranks": ranks,
                         "run_dir": str(run_dir),
                         "static": str(static),
+                        "ugwp_oro_data": str(ugwp_file) if ugwp else None,
                     }
                 )
             )
-            result = {
-                "static": str(static),
-                "grid": str(mesh),
-                "run_dir": str(run_dir),
-                "record": str(record_path),
-            }
+            result = {"static": str(static), "grid": str(mesh)}
+            if ugwp:
+                result["ugwp_oro_data"] = str(ugwp_file)
+            result.update(run_dir=str(run_dir), record=str(record_path))
             if not overwrite and static.exists():
                 kept = self._static_reusable(record_path, record)
                 if kept is None:
                     raise FileExistsError(
                         f"{static} exists, but {record_path} does not record that this "
-                        "step made it with these options. "
+                        "step made it and its other files with these options. "
                         "Use overwrite=True to make it again"
                     )
                 return {**result, "reused": True}
@@ -893,7 +907,8 @@ class _ModelBehavior:
                 namelist,
                 programs["init_atmosphere"],
                 str(mesh),
-                str(temp),
+                str(static),
+                str(ugwp_file) if ugwp else None,
             )
             per_node = min(self.ranks_per_node or ranks, ranks)
             future = self._run_static(
@@ -901,8 +916,6 @@ class _ModelBehavior:
                 str(run_dir),
                 record,
                 str(record_path),
-                str(temp),
-                str(static),
                 executor=["mpi"],
                 chiltepin_task_geometry={
                     "num_nodes": -(-ranks // per_node),
@@ -931,7 +944,7 @@ class _ModelBehavior:
     def _static_reusable(
         path: Path, wanted: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
-        """Return the record of a run that made what ``wanted`` would, or None."""
+        """Return the record of a run that made what ``wanted`` would, and made it all."""
         try:
             record = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -940,6 +953,11 @@ class _ModelBehavior:
             return None
         same = ("mpas_version", "geog_dir", "namelist", "grid_md5")
         if any(record.get(key) != wanted[key] for key in same):
+            return None
+        files = [wanted["static"]]
+        if wanted["ugwp_oro_data"] is not None:
+            files.append(wanted["ugwp_oro_data"])
+        if not all(os.path.isfile(name) for name in files):
             return None
         return record
 
