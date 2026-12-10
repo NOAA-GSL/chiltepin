@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests of the MPAS model agent's static fields, with its tasks stood in."""
 
+import asyncio
+import hashlib
 import json
 from concurrent.futures import Future
 from pathlib import Path
@@ -209,7 +211,8 @@ async def test_static_fields_are_made_on_mpi(
     }
     assert "ter" in expected and "soilcl1" in expected
     assert record["mpas_version"] == "8.4.2"
-    assert record["ranks"] == 4 and record["grid_size"] == 4
+    assert record["ranks"] == 4
+    assert record["grid_md5"] == hashlib.md5(b"grid").hexdigest()
     assert record["ugwp_oro_data"] is None
     assert record["namelist"] == namelist
 
@@ -309,6 +312,18 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
         ({"namelist": {"g": 1}}, "namelist must be"),
         ({"namelist": {1: {}}}, "namelist must be"),
         ({"extra": 1}, "Unknown request keys: extra"),
+        (
+            {"namelist": {"data_sources": {"config_geog_data_path": "/x/"}}},
+            "data_sources.config_geog_data_path is set by the agent",
+        ),
+        (
+            {"namelist": {"nhyd_model": {"config_init_case": 8}}},
+            "nhyd_model.config_init_case is set by the agent",
+        ),
+        (
+            {"namelist": {"decomposition": {"config_block_decomp_file_prefix": "p"}}},
+            "decomposition.config_block_decomp_file_prefix is set by the agent",
+        ),
     ],
 )
 async def test_an_invalid_request_is_refused_before_any_work(
@@ -404,7 +419,8 @@ async def test_a_changed_grid_or_version_is_not_reused(
 ):
     stand_in(monkeypatch, behavior)
     await behavior.make_static(request_for())
-    (mesh / "box.grid.nc").write_bytes(b"another grid")
+    # Another mesh of the same size is another mesh
+    (mesh / "box.grid.nc").write_bytes(b"gred")
     with pytest.raises(FileExistsError):
         await behavior.make_static(request_for())
     (mesh / "box.grid.nc").write_bytes(b"grid")
@@ -603,7 +619,12 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
     assert answer == {"error": "OSError: cannot"}
     assert (run / "old").read_text() == "from before"
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
-    assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == []
+    # The files were made and recorded before the run directory was swapped
+    assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == [
+        "s.json",
+        "s.nc",
+        "u.nc",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -633,3 +654,14 @@ def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
     (run / "old").write_text("from before")
     assert "error" in _ModelBehavior._run_static.func(behavior, *args)
     assert (run / "old").read_text() == "from before"
+
+
+async def test_requests_for_one_mesh_wait_for_each_other(
+    monkeypatch, behavior, request_for
+):
+    seen = stand_in(monkeypatch, behavior)
+    results = await asyncio.gather(
+        *[behavior.make_static(request_for()) for _ in range(3)]
+    )
+    assert sorted(result["reused"] for result in results) == [False, True, True]
+    assert len(seen["task"]) == 1

@@ -3,6 +3,7 @@
 
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -95,6 +96,13 @@ class _ModelBehavior:
             "provides": ("ugwp_limb_tau.nc",),
         },
     }
+
+    # The namelist options the static step sets from the request's paths
+    _STATIC_FIXED = (
+        ("nhyd_model", "config_init_case"),
+        ("data_sources", "config_geog_data_path"),
+        ("decomposition", "config_block_decomp_file_prefix"),
+    )
 
     # The SHA-256 of the source tarball of each release this agent checks,
     # which GitHub lists in the release's notes
@@ -696,6 +704,14 @@ class _ModelBehavior:
                 log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
                 return {"error": f"{problem}. The end of its log:\n{log}"}
             (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
+            # The files and their record first, and the run directory last, so
+            # a run directory that cannot be replaced leaves files that are
+            # made and recorded
+            for temp, name in moves:
+                os.replace(temp, name)
+            pending = f"{record_path}.new"
+            Path(pending).write_text(json.dumps(record, indent=2) + "\n")
+            os.replace(pending, record_path)
             if final.exists():
                 old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:8]}")
                 final.rename(old)
@@ -708,11 +724,6 @@ class _ModelBehavior:
                 shutil.rmtree(old, ignore_errors=True)
             else:
                 build.rename(final)
-            for temp, name in moves:
-                os.replace(temp, name)
-            pending = f"{record_path}.new"
-            Path(pending).write_text(json.dumps(record, indent=2) + "\n")
-            os.replace(pending, record_path)
             return record
         except Exception as e:
             return {"error": f"{type(e).__name__}: {e}"}
@@ -819,6 +830,11 @@ class _ModelBehavior:
             raise ValueError(
                 f"namelist must be {{group: {{option: value}}}}, got {overrides!r}"
             )
+        for group, option in self._STATIC_FIXED:
+            if option in overrides.get(group, {}):
+                raise ValueError(
+                    f"{group}.{option} is set by the agent, and cannot be overridden"
+                )
         name = mesh.name[: -len(".grid.nc")]
         graph = mesh.with_name(f"{name}.graph.info")
         if ranks > 1 and not Path(f"{graph}.part.{ranks}").is_file():
@@ -855,76 +871,88 @@ class _ModelBehavior:
                 f"The mesh's path is too long for MPAS, which reads paths of "
                 f"up to {_MAX_PATH} characters: {mesh}"
             )
-        if run_dir.exists() and not (run_dir / "static.json").is_file():
-            if not run_dir.is_dir() or any(run_dir.iterdir()):
-                raise FileExistsError(
-                    f"{run_dir} holds something that is not a run of this step, so "
-                    "it is not replaced. Choose another run_dir, or empty it"
+        lock = self._install_locks.setdefault(f"static:{mesh}", asyncio.Lock())
+        async with lock:
+            if run_dir.exists() and not (run_dir / "static.json").is_file():
+                if not run_dir.is_dir() or any(run_dir.iterdir()):
+                    raise FileExistsError(
+                        f"{run_dir} holds something that is not a run of this step, so "
+                        "it is not replaced. Choose another run_dir, or empty it"
+                    )
+            record = json.loads(
+                json.dumps(
+                    {
+                        "mpas_version": self.mpas_version,
+                        "geog_dir": str(geog_dir),
+                        "namelist": namelist,
+                        "grid": str(mesh),
+                        "grid_md5": await asyncio.to_thread(self._md5, str(mesh)),
+                        "ranks": ranks,
+                        "run_dir": str(run_dir),
+                        "static": str(static),
+                        "ugwp_oro_data": str(ugwp_file) if ugwp else None,
+                    }
                 )
-        record = json.loads(
-            json.dumps(
-                {
-                    "mpas_version": self.mpas_version,
-                    "geog_dir": str(geog_dir),
-                    "namelist": namelist,
-                    "grid": str(mesh),
-                    "grid_size": mesh.stat().st_size,
-                    "ranks": ranks,
-                    "run_dir": str(run_dir),
-                    "static": str(static),
-                    "ugwp_oro_data": str(ugwp_file) if ugwp else None,
-                }
             )
-        )
-        result = {"static": str(static), "grid": str(mesh)}
-        if ugwp:
-            result["ugwp_oro_data"] = str(ugwp_file)
-        result.update(run_dir=str(run_dir), record=str(record_path))
-        if not overwrite and static.exists():
-            kept = self._static_reusable(record_path, record)
-            if kept is None:
-                raise FileExistsError(
-                    f"{static} exists, but {record_path} does not record that this "
-                    "step made it with these options. Use overwrite=True to make it again"
-                )
-            return {**result, "reused": True}
-        self._require_resources("Making static fields", "service", "compute", "mpi")
-        programs, _ = await asyncio.gather(
-            self.install_mpas(str(mpas_dir)),
-            self.install_geog(str(geog_dir), _static.optional_datasets(namelist)),
-        )
-        config = _static.config_of(
-            namelist,
-            programs["init_atmosphere"],
-            str(mesh),
-            str(temp_static),
-            str(temp_ugwp) if ugwp else None,
-        )
-        per_node = min(self.ranks_per_node or ranks, ranks)
-        moves = [[str(temp_static), str(static)]]
-        if ugwp:
-            moves.append([str(temp_ugwp), str(ugwp_file)])
-        future = self._run_static(
-            config,
-            str(run_dir),
-            record,
-            str(record_path),
-            moves,
-            _static.expected_variables(namelist),
-            executor=["mpi"],
-            chiltepin_task_geometry={
-                "num_nodes": -(-ranks // per_node),
-                "num_ranks": ranks,
-                "ranks_per_node": per_node,
-            },
-        )
-        try:
-            made = await asyncio.wrap_future(future)
-        except Exception as e:
-            raise RuntimeError(f"Making static fields failed: {e}") from e
-        if "error" in made:
-            raise RuntimeError(f"Making static fields failed: {made['error']}")
-        return {**result, "reused": False}
+            result = {"static": str(static), "grid": str(mesh)}
+            if ugwp:
+                result["ugwp_oro_data"] = str(ugwp_file)
+            result.update(run_dir=str(run_dir), record=str(record_path))
+            if not overwrite and static.exists():
+                kept = self._static_reusable(record_path, record)
+                if kept is None:
+                    raise FileExistsError(
+                        f"{static} exists, but {record_path} does not record that this "
+                        "step made it and its other files with these options. "
+                        "Use overwrite=True to make it again"
+                    )
+                return {**result, "reused": True}
+            self._require_resources("Making static fields", "service", "compute", "mpi")
+            programs, _ = await asyncio.gather(
+                self.install_mpas(str(mpas_dir)),
+                self.install_geog(str(geog_dir), _static.optional_datasets(namelist)),
+            )
+            config = _static.config_of(
+                namelist,
+                programs["init_atmosphere"],
+                str(mesh),
+                str(temp_static),
+                str(temp_ugwp) if ugwp else None,
+            )
+            per_node = min(self.ranks_per_node or ranks, ranks)
+            moves = [[str(temp_static), str(static)]]
+            if ugwp:
+                moves.append([str(temp_ugwp), str(ugwp_file)])
+            future = self._run_static(
+                config,
+                str(run_dir),
+                record,
+                str(record_path),
+                moves,
+                _static.expected_variables(namelist),
+                executor=["mpi"],
+                chiltepin_task_geometry={
+                    "num_nodes": -(-ranks // per_node),
+                    "num_ranks": ranks,
+                    "ranks_per_node": per_node,
+                },
+            )
+            try:
+                made = await asyncio.wrap_future(future)
+            except Exception as e:
+                raise RuntimeError(f"Making static fields failed: {e}") from e
+            if "error" in made:
+                raise RuntimeError(f"Making static fields failed: {made['error']}")
+            return {**result, "reused": False}
+
+    @staticmethod
+    def _md5(path: str) -> str:
+        """Return a file's MD5, as hex."""
+        digest = hashlib.md5(usedforsecurity=False)
+        with open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     @staticmethod
     def _static_reusable(
@@ -937,7 +965,7 @@ class _ModelBehavior:
             return None
         if not isinstance(record, dict):
             return None
-        same = ("mpas_version", "geog_dir", "namelist", "grid_size")
+        same = ("mpas_version", "geog_dir", "namelist", "grid_md5")
         if any(record.get(key) != wanted[key] for key in same):
             return None
         files = [wanted["static"]]

@@ -188,8 +188,9 @@ request has these keys:
 
 ``mesh``
    The path of the mesh. A ``<name>.static.nc`` is returned as it is, as
-   already made, after a check that it exists. A path is not resolved, so a
-   link to a directory keeps the files beside the link.
+   already made, after a check that it exists, with only the ``static`` file
+   and ``reused`` in the result. A path is not resolved, so a link to a
+   directory keeps the files beside the link.
 
 ``mpas_dir``, ``geog_dir``
    The directories of MPAS and the GEOG data, as for ``install_mpas`` and
@@ -209,7 +210,9 @@ request has these keys:
 
 ``namelist``
    Optionally, ``init_atmosphere`` namelist options, as
-   ``{group: {option: value}}``, which override the agent's. The options are
+   ``{group: {option: value}}``, which override the agent's, except the ones
+   the paths set: ``config_init_case``, ``config_geog_data_path`` and
+   ``config_block_decomp_file_prefix``, which raise ``ValueError``. The options are
    not checked, by the agent or by uwtools, so an option in the wrong group, or
    a misspelled one, fails in ``init_atmosphere``, which reads the namelist
    first, and the error has the end of its log.
@@ -230,14 +233,16 @@ reads:
 
 The files are written beside the mesh under temporary names, which are renamed
 once ``init_atmosphere`` has exited without error and the static file has the
-variables the options need. The run is in a new directory beside ``run_dir``
-that takes its place on success, so a run that fails leaves ``run_dir``, the
-mesh and its earlier files as they were.
+variables the options need. The run is in a new directory beside ``run_dir``,
+which takes its place last, so a run that fails leaves ``run_dir``, the mesh
+and its earlier files as they were. A run that is killed leaves its temporary
+files and directory, whose names start with a dot, which can be removed.
+Requests for one mesh wait for each other.
 
 ``<name>.static.json`` records the MPAS version, the options, ``geog_dir``, the
-size of the grid, the ranks and ``run_dir``, and ``run_dir`` has a copy as
+MD5 of the grid, the ranks and ``run_dir``, and ``run_dir`` has a copy as
 ``static.json``. A request is reused if the version, options, ``geog_dir`` and
-grid size match, whatever the ranks and ``run_dir``. A ``<name>.static.nc``
+grid match, whatever the ranks and ``run_dir``. A ``<name>.static.nc``
 with no matching record raises ``FileExistsError``, unless ``overwrite`` is
 true, so an earlier file of other options, or of someone else, is not replaced
 by chance.
