@@ -4,7 +4,9 @@ MPAS Model Agent
 ``chiltepin.agents.mpas.ModelAgent`` builds MPAS-Atmosphere and runs it. MPAS
 builds two programs, called cores. ``init_atmosphere`` makes a mesh's static
 fields and a run's initial and lateral boundary conditions, and ``atmosphere``
-is the forecast model. This agent builds both, with MPAS's CMake build.
+is the forecast model. This agent builds both, with MPAS's CMake build,
+downloads the geographical data the static fields are made from, and makes a
+mesh's static fields.
 
 For the API reference, see :doc:`../api/agents/mpas_model`.
 
@@ -26,6 +28,10 @@ Requirements
   its own I/O library, SMIOL, so PIO is not needed.
 * The directory MPAS is built in at the same path on the agent, the
   ``service`` resource and the ``compute`` resource.
+* To make static fields, on the ``mpi`` resource: the modules MPAS was built
+  with, uwtools, and the chiltepin ``mpas`` extra, whose netCDF4 checks the
+  files. The GEOG data directory is at the same path on the agent, the
+  ``service`` resource and the ``mpi`` resource, with room for 30 GB.
 
 Launch Arguments
 ----------------
@@ -39,6 +45,10 @@ Launch Arguments
 ``build_jobs``
    How many compiles the build runs at once, from 1 to 64, by default 4.
 
+``ranks_per_node``
+   How many MPI ranks of a run go on each node of the ``mpi`` resource, by
+   default all of them on one node.
+
 Agent Configuration
 -------------------
 
@@ -49,6 +59,10 @@ The agent workflow configuration must contain these resources:
 
 ``compute``
    Builds MPAS. It needs no internet access.
+
+``mpi``
+   Runs ``init_atmosphere`` for ``make_static``. It is needed only for that,
+   and uses MPI through the ``$PARSL_MPI_PREFIX`` the resource sets.
 
 For local execution:
 
@@ -72,6 +86,14 @@ Actions
    ``RuntimeError``, naming the log, and keeps the source and data in
    ``mpas_dir/src-<version>`` and ``mpas_dir/data-<version>`` to debug. A ``mpas_dir`` that is not a path
    raises ``ValueError``.
+
+``install_geog(geog_dir, datasets=None)``
+   Downloads the geographical data MPAS interpolates to a mesh, on the
+   ``service`` resource, into ``geog_dir``, unless it is there. See
+   `Geographical Data`_.
+
+``make_static(request, overwrite=False)``
+   Makes a mesh's static fields on the ``mpi`` resource. See `Static Fields`_.
 
 Building MPAS
 -------------
@@ -130,6 +152,100 @@ each other, but two agents must not build in one ``mpas_dir`` at once.
 
 Each experiment can build its own MPAS, in its tools directory, as in
 `Deployment Example`_, so the experiment keeps the MPAS it was run with.
+
+Geographical Data
+-----------------
+
+``init_atmosphere`` makes static fields by interpolating geographical data to a
+mesh. ``install_geog`` downloads UCAR's ``mpas_static`` bundle, which has the
+data of the default options: 2.3 GB to download and 30 GB unpacked. Each
+download is checked against a SHA-256 the agent knows, and a download that does
+not match is removed and fails. ``geog_dir`` has no default, since
+experiments can share one, and two installs of one directory must not run at
+once.
+
+The agent's ``geog_dir/.installed`` lists the datasets it unpacked, with their
+checksums, and ``.downloading`` is there while a download runs. A dataset that
+``geog_dir`` already has, such as in a site's copy, is not downloaded: a
+dataset is there if its directories have ``index`` files, or its file is
+there. After an interrupted download, only the datasets ``.installed`` lists are
+there. The logs are in ``geog_dir/logs``.
+
+Some options read optional datasets, which ``datasets`` adds to the bundle:
+``modis_landuse_20class_15s``, ``bnu_soiltype_top``, ``topo_ugwp`` and
+``ugwp_limb_tau``, which the forecast reads. ``make_static`` installs the ones
+its options read, and ``install_geog`` returns the ``geog_dir`` and the
+``datasets`` it has.
+
+Static Fields
+-------------
+
+``make_static`` reads a mesh, ``<name>.grid.nc``, and writes
+``<name>.static.nc`` beside it, which has the grid's variables and the static
+fields. It runs ``init_atmosphere`` through uwtools' ``mpas_init`` driver. MPAS
+and the data are installed first, together, if they are not installed. A
+request has these keys:
+
+``mesh``
+   The path of the mesh. A ``<name>.static.nc`` is returned as it is, as
+   already made, after a check that it exists. A path is not resolved, so a
+   link to a directory keeps the files beside the link.
+
+``mpas_dir``, ``geog_dir``
+   The directories of MPAS and the GEOG data, as for ``install_mpas`` and
+   ``install_geog``.
+
+``run_dir``
+   The directory ``init_atmosphere`` runs in, such as
+   ``Experiment.step(cycle, "static")``.
+
+``ranks``
+   The MPI ranks to run with, by default 1. More ranks need the mesh's
+   partition for that many, ``<name>.graph.info.part.<ranks>``, from the mesh
+   agent's ``partition_mesh``, and the agent's ``ranks_per_node`` sets how many
+   go on each node. The step takes about four minutes even for a small mesh,
+   since reading the data dominates it, and more ranks do not make that
+   faster.
+
+``namelist``
+   Optionally, ``init_atmosphere`` namelist options, as
+   ``{group: {option: value}}``, which override the agent's. The options are
+   not checked, by the agent or by uwtools, so an option in the wrong group, or
+   a misspelled one, fails in ``init_atmosphere``, which reads the namelist
+   first, and the error has the end of its log.
+
+The agent's options are ``config_init_case = 7`` for the static step,
+``config_static_interp`` and ``config_native_gwd_static``, and the other steps
+of ``init_atmosphere`` off. The options select what the result has and what it
+reads:
+
+* ``config_noahmp_static``, which is in ``data_sources`` and is on by default,
+  adds the soil composition variables. ``config_native_gwd_static`` adds the
+  gravity wave drag variables.
+* ``config_landuse_data = "MODIFIED_IGBP_MODIS_NOAH_15s"`` and
+  ``config_soilcat_data = "BNU"`` read the optional datasets of 15 arc second
+  land use and BNU soil type.
+* ``config_native_gwd_gsl_static``, which is in ``preproc_stages``, reads
+  ``topo_ugwp`` and writes a second file, ``<name>.ugwp_oro_data.nc``.
+
+The files are written beside the mesh under temporary names, which are renamed
+once ``init_atmosphere`` has exited without error and the static file has the
+variables the options need. The run is in a new directory beside ``run_dir``
+that takes its place on success, so a run that fails leaves ``run_dir``, the
+mesh and its earlier files as they were.
+
+``<name>.static.json`` records the MPAS version, the options, ``geog_dir``, the
+size of the grid, the ranks and ``run_dir``, and ``run_dir`` has a copy as
+``static.json``. A request is reused if the version, options, ``geog_dir`` and
+grid size match, whatever the ranks and ``run_dir``. A ``<name>.static.nc``
+with no matching record raises ``FileExistsError``, unless ``overwrite`` is
+true, so an earlier file of other options, or of someone else, is not replaced
+by chance.
+
+The result has the ``static`` file, the ``grid``, the ``ugwp_oro_data`` file if
+the options make one, the ``run_dir``, the ``record`` and ``reused``. A
+``ranks`` with no partition, an invalid request or a path too long for MPAS,
+which keeps paths in 512 characters, raises ``ValueError``.
 
 Deployment Example
 ------------------

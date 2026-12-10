@@ -153,8 +153,11 @@ jobs:
           CHILTEPIN_TEST_LLM_ENV: ${{ matrix.python-version == env.LATEST_PYTHON_VERSION && '/home/admin/ollama/ollama.env' || '' }}
           CHILTEPIN_TEST_LLM_MODEL: ollama_chat/chiltepin-test
           CHILTEPIN_TEST_LLM_REASONING: none
+          # The static fields test downloads 2.3 GB of GEOG data, 30 GB
+          # unpacked, so it runs on the latest Python only
+          CHILTEPIN_TEST_GEOG: ${{ matrix.python-version == env.LATEST_PYTHON_VERSION && '/home/admin/work/geog' || '' }}
         run: |
-          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml"
+          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING -e CHILTEPIN_TEST_GEOG chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml"
       -
         name: Show the local model's log
         if: failure() && matrix.python-version == env.LATEST_PYTHON_VERSION

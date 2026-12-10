@@ -225,7 +225,8 @@ def launch_model_agent(config_file, mesh_test_directory):
     """Return a function that launches a ModelAgent with the platform's resources.
 
     The agent's tasks run on the platform's ``service`` resource, for
-    downloads, and ``compute``, for the build. Each launch has its
+    downloads, and ``compute``, for the build. ``with_mpi`` adds the ``mpi``
+    resource, where the static step runs. Each launch has its
     own run directories, named after its ``tag``, in ``mesh_test_directory``.
     ``compute_environment`` adds commands to the ``compute`` resource's
     environment. Extra keyword arguments are passed to the agent.
@@ -237,11 +238,11 @@ def launch_model_agent(config_file, mesh_test_directory):
     directory = mesh_test_directory
 
     @asynccontextmanager
-    async def launch(tag, compute_environment=(), **agent_kwargs):
+    async def launch(tag, compute_environment=(), with_mpi=False, **agent_kwargs):
         platform = chiltepin.configure.parse_file(config_file)
         src = Path(__file__).parent.parent.resolve() / "src"
         agent_config = {}
-        for name in ("service", "compute"):
+        for name in ("service", "compute", *(("mpi",) if with_mpi else ())):
             resource = dict(platform[name])
             resource["environment"] = list(resource.get("environment", [])) + [
                 f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
