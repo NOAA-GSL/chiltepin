@@ -129,6 +129,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `service` resource checks them out and replaces MPAS's `checkout_externals` script with
     one that does nothing, and the `compute` resource needs no network. `.installed` records
     the compilers and the repositories' commits
+  - `install_geog` downloads the geographical data `init_atmosphere` interpolates to a mesh,
+    UCAR's `mpas_static` bundle, 2.3 GB to download and 30 GB unpacked, on the `service` resource,
+    checking each download's SHA-256. Optional datasets can be added. A site's copy that has the
+    datasets is used as it is. `geog_dir` has no default, so experiments can share one
+  - `make_static` makes a mesh's static fields, `<name>.static.nc`, from its `<name>.grid.nc`,
+    through uwtools' `mpas_init` driver on the `mpi` resource, and records what made them in
+    `<name>.static.json`. The options are fixed for the static step and a request's `namelist`
+    overrides them. The optional datasets they read are downloaded, and `config_native_gwd_gsl_static`
+    also writes `<name>.ugwp_oro_data.nc`. The files are renamed into place once the step
+    succeeds. The same options reuse the files
+  - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on

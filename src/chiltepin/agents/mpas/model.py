@@ -2,20 +2,26 @@
 """Build MPAS-Atmosphere, and run its init_atmosphere and atmosphere cores."""
 
 import asyncio
+import datetime as dt
+import hashlib
+import json
 import logging
 import os
 import re
 import shlex
+import shutil
 import textwrap
+import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import parsl
 from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.tasks import bash_task
+from chiltepin.agents.mpas import _static
+from chiltepin.tasks import bash_task, python_task
 
 logger = logging.getLogger(__name__)
 
@@ -23,14 +29,80 @@ logger = logging.getLogger(__name__)
 MPAS_VERSION = "8.4.2"
 _VERSION_RE = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){1,2}")
 
+# The keys of a request to make a mesh's static fields
+STATIC_KEYS = frozenset(
+    ("mesh", "mpas_dir", "geog_dir", "run_dir", "ranks", "namelist")
+)
+# The longest path MPAS reads, since it keeps file names in 512 characters
+_MAX_PATH = 400
+
 
 class _ModelBehavior:
     """MPAS model behavior: building MPAS, and running its cores.
 
     ``install_mpas()`` builds MPAS-Atmosphere's ``init_atmosphere`` and
     ``atmosphere`` cores with MPAS's CMake build, in a directory of an
-    experiment's own.
+    experiment's own. ``install_geog()`` downloads the geographical data
+    ``init_atmosphere`` interpolates to a mesh, and ``make_static()`` makes a
+    mesh's static fields with it, through uwtools' mpas_init driver.
     """
+
+    # The GEOG datasets, which UCAR publishes at
+    # https://www2.mmm.ucar.edu/projects/mpas/. Each is a file to download, its
+    # SHA-256, the leading directories its tarball's members have, which are
+    # removed, and what it provides in the GEOG directory: directories with an
+    # ``index`` file, or a file named ``.nc``.
+    _GEOG_DATASETS = {
+        "mpas_static": {
+            "file": "mpas_static.tar.bz2",
+            "sha256": "fd946d3f46ea0ea7a3d49b6cc89822dc3b834c52acb44fabf62d4444dfc2e327",
+            "strip": 1,
+            "provides": (
+                "topo_gmted2010_30s",
+                "modis_landuse_20class_30s",
+                "soiltype_top_30s",
+                "albedo_modis",
+                "maxsnowalb_modis",
+                "greenfrac_fpar_modis",
+                "soilgrids/soilcomp",
+                "soilgrids/texture_layer1",
+                "soilgrids/texture_layer2",
+                "soilgrids/texture_layer3",
+                "soilgrids/texture_layer4",
+            ),
+        },
+        "modis_landuse_20class_15s": {
+            "file": "modis_landuse_20class_15s.tar.bz2",
+            "sha256": "d2e79aaa1a16d638167c7f8815771af35fbc79f3439a151c7a4f959a14d1adac",
+            "strip": 0,
+            "provides": ("modis_landuse_20class_15s",),
+        },
+        "bnu_soiltype_top": {
+            "file": "bnu_soiltype_top.tar.bz2",
+            "sha256": "d9eb40037c83ce2f2721e83975c23fb76d9d464019d6555d0c3cdb941d525e17",
+            "strip": 0,
+            "provides": ("bnu_soiltype_top",),
+        },
+        "topo_ugwp": {
+            "file": "topo_ugwp.tar.gz",
+            "sha256": "5045ef264a52c557a7a1f6a05fc26f367087c53380a3fa3bef10a6daac7498ce",
+            "strip": 0,
+            "provides": ("topo_ugwp_2.5m", "topo_ugwp_30s"),
+        },
+        "ugwp_limb_tau": {
+            "file": "ugwp_limb_tau.nc",
+            "sha256": "559af18fcfce99cc0a64e5535b77326fa132a0aa166149970b03c6210e90e5c5",
+            "strip": 0,
+            "provides": ("ugwp_limb_tau.nc",),
+        },
+    }
+
+    # The namelist options the static step sets from the request's paths
+    _STATIC_FIXED = (
+        ("nhyd_model", "config_init_case"),
+        ("data_sources", "config_geog_data_path"),
+        ("decomposition", "config_block_decomp_file_prefix"),
+    )
 
     # The SHA-256 of the source tarball of each release this agent checks,
     # which GitHub lists in the release's notes
@@ -38,7 +110,12 @@ class _ModelBehavior:
         "8.4.2": "03e2d518c2f32eccbfa84a48d2c7efa223967819f4f72856f36b87c3b1a796f5",
     }
 
-    def __init__(self, mpas_version: str = MPAS_VERSION, build_jobs: int = 4):
+    def __init__(
+        self,
+        mpas_version: str = MPAS_VERSION,
+        build_jobs: int = 4,
+        ranks_per_node: Optional[int] = None,
+    ):
         """Initialize the MPAS model behavior.
 
         Parameters
@@ -48,12 +125,16 @@ class _ModelBehavior:
             written, ``"8.4.2"``
         build_jobs : int, optional
             How many compiles the build runs at once, by default 4
+        ranks_per_node : int, optional
+            How many MPI ranks of a run go on each node of the ``mpi``
+            resource, by default all of them on one node
 
         Raises
         ------
         ValueError
             If ``mpas_version`` is not a release number from 8.0 on, such as
-            ``"8.4.2"``, or ``build_jobs`` is not a whole number from 1 to 64.
+            ``"8.4.2"``, ``build_jobs`` is not a whole number from 1 to 64, or
+            ``ranks_per_node`` is not a positive integer.
         """
         if (
             not isinstance(mpas_version, str)
@@ -73,8 +154,17 @@ class _ModelBehavior:
             raise ValueError(
                 f"build_jobs must be a whole number from 1 to 64, got {build_jobs!r}"
             )
+        if ranks_per_node is not None and (
+            isinstance(ranks_per_node, bool)
+            or not isinstance(ranks_per_node, int)
+            or ranks_per_node < 1
+        ):
+            raise ValueError(
+                f"ranks_per_node must be a positive integer, got {ranks_per_node!r}"
+            )
         self.mpas_version = mpas_version
         self.build_jobs = build_jobs
+        self.ranks_per_node = ranks_per_node
         # Serializes the builds of each MPAS directory
         self._install_locks: Dict[str, asyncio.Lock] = {}
 
@@ -382,6 +472,488 @@ class _ModelBehavior:
                 )
             return programs
 
+    # GEOG data
+
+    @staticmethod
+    def _geog_has(geog: Path, entry: str) -> bool:
+        """Return whether a dataset's directory, with its index, or file is there."""
+        if entry.endswith(".nc"):
+            return (geog / entry).is_file()
+        return (geog / entry / "index").is_file()
+
+    def _geog_missing(self, geog: Path, names: List[str]) -> List[str]:
+        """Return those of the datasets that ``geog`` does not have.
+
+        A dataset is there if its files are. But an interrupted download leaves
+        ``.downloading``, and the datasets it was extracting may be partly
+        there, so then only the datasets ``.installed`` lists are.
+        """
+        try:
+            lines = (geog / ".installed").read_text().splitlines()
+        except OSError:
+            lines = []
+        installed = {line.split(" ")[0] for line in lines}
+        interrupted = (geog / ".downloading").exists()
+        return [
+            name
+            for name in names
+            if (interrupted and name not in installed)
+            or not all(
+                self._geog_has(geog, e) for e in self._GEOG_DATASETS[name]["provides"]
+            )
+        ]
+
+    @bash_task
+    def _download_geog(self, geog_dir: str, names: List[str]) -> str:
+        """Download and unpack GEOG datasets into a directory, on ``service``.
+
+        Each download is checked against its SHA-256, and a mismatch removes it
+        and fails. ``.downloading`` is there while the script runs, and
+        ``.installed`` lists each dataset with its checksum once it is unpacked.
+        """
+        entries = [
+            ":".join(
+                (
+                    name,
+                    self._GEOG_DATASETS[name]["file"],
+                    self._GEOG_DATASETS[name]["sha256"],
+                    str(self._GEOG_DATASETS[name]["strip"]),
+                )
+            )
+            for name in names
+        ]
+        return textwrap.dedent(
+            f"""\
+            set -eu -o pipefail
+            echo "Started download at $(date)"
+            echo "Executing on $(hostname)"
+            geog={shlex.quote(geog_dir)}
+            mkdir -p "$geog"
+            cd "$geog"
+            touch .downloading
+            # name, file, SHA-256 and the leading directories to remove
+            fetch() {{
+                local name="$1" file="$2" sha="$3" strip="$4" sum
+                echo "Downloading $name"
+                wget -nv -T 30 -t 3 -O ".download.$file" "https://www2.mmm.ucar.edu/projects/mpas/$file"
+                sum=$(sha256sum ".download.$file" | cut -d' ' -f1)
+                if [ "$sum" != "$sha" ]; then
+                    echo "$file has SHA-256 $sum, not the expected $sha" >&2
+                    rm -f ".download.$file"
+                    exit 1
+                fi
+                case "$file" in
+                    *.tar.*)
+                        tar -xf ".download.$file" --strip-components="$strip" --exclude='._*'
+                        rm -f ".download.$file"
+                        ;;
+                    *)
+                        mv ".download.$file" "$file"
+                        ;;
+                esac
+                {{
+                    grep -v "^$name " .installed 2>/dev/null || true
+                    echo "$name sha256 $sum"
+                }} > .installed.tmp
+                mv .installed.tmp .installed
+            }}
+            for entry in {shlex.join(entries)}; do
+                IFS=: read -r name file sha strip <<< "$entry"
+                fetch "$name" "$file" "$sha" "$strip"
+            done
+            rm -f .downloading
+            echo "Completed download at $(date)"
+            """
+        )
+
+    @agent_action
+    async def install_geog(
+        self, geog_dir: str, datasets: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """Download the geographical data MPAS interpolates to a mesh, unless it is there.
+
+        The default datasets, UCAR's ``mpas_static`` bundle, are about 2.3 GB to
+        download and 30 GB unpacked. They are downloaded on the ``service``
+        resource, checked against their published SHA-256, and unpacked into
+        ``geog_dir``. A dataset that is already in ``geog_dir``, such as in a
+        site's copy, is not downloaded. ``geog_dir`` has no default, since
+        experiments can share one. Run one install of a directory at a time.
+
+        Parameters
+        ----------
+        geog_dir : str
+            The directory the data is in, or is downloaded to
+        datasets : list of str, optional
+            Optional datasets to have as well, from ``"modis_landuse_20class_15s"``,
+            ``"bnu_soiltype_top"``, ``"topo_ugwp"`` and ``"ugwp_limb_tau"``.
+            ``make_static()`` installs the ones its options read.
+
+        Returns
+        -------
+        dict
+            The ``geog_dir`` and the ``datasets`` it has, the default one first
+
+        Raises
+        ------
+        ValueError
+            If ``geog_dir`` is not a path, or ``datasets`` names an unknown dataset.
+        RuntimeError
+            If the ``service`` resource is not defined, or the download fails.
+            The message names the log.
+        """
+        directory = self._path(geog_dir, "geog_dir")
+        optional = [name for name in self._GEOG_DATASETS if name != "mpas_static"]
+        if datasets is None:
+            datasets = []
+        if (
+            not isinstance(datasets, (list, tuple))
+            or not all(isinstance(name, str) for name in datasets)
+            or not set(datasets) <= set(optional)
+        ):
+            raise ValueError(
+                f"datasets must be a list of names from {', '.join(optional)}, "
+                f"got {datasets!r}"
+            )
+        names = ["mpas_static"] + [name for name in optional if name in datasets]
+        lock = self._install_locks.setdefault(f"geog:{directory}", asyncio.Lock())
+        async with lock:
+            missing = self._geog_missing(directory, names)
+            if missing:
+                self._require_resources("Installing GEOG data", "service")
+                logs = directory / "logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                future = self._download_geog(
+                    str(directory),
+                    missing,
+                    executor=["service"],
+                    stdout=str(logs / "geog_download.stdout"),
+                    stderr=str(logs / "geog_download.stderr"),
+                )
+                try:
+                    await asyncio.wrap_future(future)
+                except BashExitFailure as e:
+                    raise RuntimeError(
+                        f"The GEOG download failed (exit {e.exitcode}), see "
+                        f"{logs}/geog_download.stderr"
+                    ) from e
+                except Exception as e:
+                    raise RuntimeError(f"The GEOG download failed: {e}") from e
+                if self._geog_missing(directory, names):
+                    raise RuntimeError(
+                        f"The GEOG download finished but {directory} lacks "
+                        f"{', '.join(self._geog_missing(directory, names))}, see "
+                        f"{logs}/geog_download.stderr"
+                    )
+            return {"geog_dir": str(directory), "datasets": names}
+
+    # Making static fields
+
+    @python_task
+    def _run_static(
+        self,
+        config: Dict[str, Any],
+        run_dir: str,
+        record: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Run init_atmosphere's static step on ``mpi``, in a new directory.
+
+        The new directory is beside ``run_dir`` and takes its place once the
+        step has made the files, so a run that fails leaves ``run_dir`` as it
+        was. The files the config's output streams name are written under
+        temporary names beside them, and renamed once the step succeeds.
+        Returns the record, which it writes in the run directory, or
+        ``{"error": ...}``, since the exception does not cross the executor as
+        it is raised.
+        """
+        from uwtools.api.mpas_init import MPASInit
+
+        final = Path(run_dir)
+        build = final.with_name(f".{final.name}.new-{uuid.uuid4().hex[:8]}")
+        build.mkdir(parents=True)
+        moves = []
+        try:
+            for stream in config["mpas_init"]["streams"].values():
+                if stream["type"] == "output":
+                    name = Path(stream["filename_template"])
+                    temp = name.with_name(
+                        f".{name.stem}.new-{uuid.uuid4().hex[:8]}{name.suffix}"
+                    )
+                    moves.append((str(temp), str(name)))
+                    stream["filename_template"] = str(temp)
+            # The driver requires boundary conditions, which the step does not read
+            placeholder = build / "boundary"
+            placeholder.mkdir()
+            (placeholder / "FILE:2000-01-01_00").touch()
+            config["mpas_init"]["rundir"] = str(build)
+            config["mpas_init"]["boundary_conditions"] = {
+                "interval_hours": 1,
+                "length": 0,
+                "offset": 0,
+                "path": str(placeholder),
+            }
+            driver = MPASInit(cycle=dt.datetime(2000, 1, 1), config=config)
+            if not driver.run().ready:
+                log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
+                return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
+            (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
+            for temp, name in moves:
+                os.replace(temp, name)
+            if final.exists():
+                old = final.with_name(f".{final.name}.old-{uuid.uuid4().hex[:8]}")
+                final.rename(old)
+                try:
+                    build.rename(final)
+                except OSError:
+                    # Put the earlier run back, so run_dir is as it was
+                    old.rename(final)
+                    raise
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                build.rename(final)
+            return record
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+        finally:
+            if build.exists():
+                shutil.rmtree(build, ignore_errors=True)
+            for temp, _ in moves:
+                Path(temp).unlink(missing_ok=True)
+
+    @agent_action
+    async def make_static(
+        self, request: Dict[str, Any], overwrite: bool = False
+    ) -> Dict[str, Any]:
+        """Make a mesh's static fields, unless they are made.
+
+        init_atmosphere interpolates the geographical data in ``geog_dir`` to a
+        mesh's cells, through uwtools' mpas_init driver, on the ``mpi`` resource.
+        MPAS and the data are installed first if they are not installed. The
+        mesh, ``<name>.grid.nc``, is read and ``<name>.static.nc`` is written
+        beside it, with ``<name>.static.json``, which records what made it. A
+        run is reused if the MPAS version, the options, the data directory and
+        the mesh are the same. The step takes about four minutes even for a
+        small mesh, since reading the data dominates it.
+
+        The options are fixed here, for the static step, and a request's
+        ``namelist`` overrides them. The optional datasets the options read are
+        downloaded. With ``config_native_gwd_gsl_static`` the step also writes
+        ``<name>.ugwp_oro_data.nc``.
+
+        The files are written under temporary names beside the mesh and
+        renamed once the step succeeds. The step runs in a new directory beside
+        ``run_dir``, which takes its place when the step succeeds.
+
+        Parameters
+        ----------
+        request : dict
+            * ``mesh``: the path of the mesh, ``<name>.grid.nc``. A
+              ``<name>.static.nc`` is returned as it is, as already made.
+            * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
+            * ``geog_dir``: the GEOG data directory, as for ``install_geog()``
+            * ``run_dir``: the directory to run init_atmosphere in
+            * ``ranks``: the MPI ranks to run with, by default 1. More than one
+              needs the mesh's partition for that many ranks, from
+              ``partition_mesh``.
+            * ``namelist``: optionally, init_atmosphere namelist options, as
+              ``{group: {option: value}}``, which are not checked.
+        overwrite : bool, optional
+            Whether to make the files again, even if they are made, by default False
+
+        Returns
+        -------
+        dict
+            The ``static`` file, the ``grid`` it was made from, the
+            ``ugwp_oro_data`` file if the options make one, the ``run_dir``, the
+            ``record``, and whether it was ``reused``
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, the mesh is not there, or ``ranks`` is
+            more than one and the mesh has no partition for it.
+        FileExistsError
+            If the static file exists with no record that matches, or
+            ``run_dir`` holds something that is not a run of this step.
+        RuntimeError
+            If a resource is not defined, MPAS or the data cannot be installed,
+            or init_atmosphere fails. The message has the end of its log.
+        """
+        if not isinstance(overwrite, bool):
+            raise ValueError(f"overwrite must be True or False, got {overwrite!r}")
+        if not isinstance(request, dict):
+            raise ValueError(
+                f"The request must be a dict, got {type(request).__name__}"
+            )
+        unknown = sorted(str(key) for key in request if key not in STATIC_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unknown request keys: {', '.join(unknown)}. Valid keys: "
+                f"{', '.join(sorted(STATIC_KEYS))}"
+            )
+        mesh = self._path(request.get("mesh"), "mesh")
+        if mesh.name.endswith(".static.nc"):
+            if not mesh.is_file():
+                raise ValueError(f"There is no mesh at {mesh}")
+            return {"static": str(mesh), "reused": True}
+        if not mesh.name.endswith(".grid.nc") or mesh.name == ".grid.nc":
+            raise ValueError(
+                f"mesh must be a <name>.grid.nc or <name>.static.nc file, got {mesh}"
+            )
+        if not mesh.is_file():
+            raise ValueError(f"There is no mesh at {mesh}")
+        mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
+        geog_dir = self._path(request.get("geog_dir"), "geog_dir")
+        run_dir = self._path(request.get("run_dir"), "run_dir")
+        ranks = request.get("ranks", 1)
+        if isinstance(ranks, bool) or not isinstance(ranks, int) or ranks < 1:
+            raise ValueError(f"ranks must be a positive integer, got {ranks!r}")
+        overrides = request.get("namelist", {})
+        if not isinstance(overrides, dict) or not all(
+            isinstance(group, str) and isinstance(options, dict)
+            for group, options in overrides.items()
+        ):
+            raise ValueError(
+                f"namelist must be {{group: {{option: value}}}}, got {overrides!r}"
+            )
+        for group, option in self._STATIC_FIXED:
+            if option in overrides.get(group, {}):
+                raise ValueError(
+                    f"{group}.{option} is set by the agent, and cannot be overridden"
+                )
+        name = mesh.name[: -len(".grid.nc")]
+        graph = mesh.with_name(f"{name}.graph.info")
+        if ranks > 1 and not Path(f"{graph}.part.{ranks}").is_file():
+            raise ValueError(
+                f"{ranks} ranks need the mesh's partition {graph}.part.{ranks}. "
+                f"Make it with partition_mesh({str(graph)!r}, {ranks})"
+            )
+        namelist = _static.merge(
+            {
+                "nhyd_model": {"config_init_case": 7},
+                "data_sources": {"config_geog_data_path": f"{geog_dir}/"},
+                "preproc_stages": {
+                    "config_static_interp": True,
+                    "config_native_gwd_static": True,
+                    "config_vertical_grid": False,
+                    "config_met_interp": False,
+                    "config_input_sst": False,
+                    "config_frac_seaice": False,
+                },
+                "decomposition": {"config_block_decomp_file_prefix": f"{graph}.part."},
+            },
+            overrides,
+        )
+        ugwp = _static.writes_ugwp(namelist)
+        static = mesh.with_name(f"{name}.static.nc")
+        ugwp_file = mesh.with_name(f"{name}.ugwp_oro_data.nc")
+        record_path = mesh.with_name(f"{name}.static.json")
+        # The longest names MPAS reads are the partition's, ".graph.info.part.N",
+        # and a temporary file's, ".<name>.ugwp_oro_data.new-<id>.nc", which
+        # are less than 40 characters longer than the mesh's
+        if len(str(mesh)) + 40 + len(str(ranks)) > _MAX_PATH:
+            raise ValueError(
+                f"The mesh's path is too long for MPAS, which reads paths of "
+                f"up to {_MAX_PATH} characters: {mesh}"
+            )
+        lock = self._install_locks.setdefault(f"static:{mesh}", asyncio.Lock())
+        async with lock:
+            if run_dir.exists() and not (run_dir / "static.json").is_file():
+                if not run_dir.is_dir() or any(run_dir.iterdir()):
+                    raise FileExistsError(
+                        f"{run_dir} holds something that is not a run of this step, so "
+                        "it is not replaced. Choose another run_dir, or empty it"
+                    )
+            record = json.loads(
+                json.dumps(
+                    {
+                        "mpas_version": self.mpas_version,
+                        "geog_dir": str(geog_dir),
+                        "namelist": namelist,
+                        "grid": str(mesh),
+                        "grid_md5": await asyncio.to_thread(self._md5, str(mesh)),
+                        "ranks": ranks,
+                        "run_dir": str(run_dir),
+                        "static": str(static),
+                        "ugwp_oro_data": str(ugwp_file) if ugwp else None,
+                    }
+                )
+            )
+            result = {"static": str(static), "grid": str(mesh)}
+            if ugwp:
+                result["ugwp_oro_data"] = str(ugwp_file)
+            result.update(run_dir=str(run_dir), record=str(record_path))
+            if not overwrite and static.exists():
+                kept = self._static_reusable(record_path, record)
+                if kept is None:
+                    raise FileExistsError(
+                        f"{static} exists, but {record_path} does not record that this "
+                        "step made it and its other files with these options. "
+                        "Use overwrite=True to make it again"
+                    )
+                return {**result, "reused": True}
+            self._require_resources("Making static fields", "service", "compute", "mpi")
+            programs, _ = await asyncio.gather(
+                self.install_mpas(str(mpas_dir)),
+                self.install_geog(str(geog_dir), _static.optional_datasets(namelist)),
+            )
+            config = _static.config_of(
+                namelist,
+                programs["init_atmosphere"],
+                str(mesh),
+                str(static),
+                str(ugwp_file) if ugwp else None,
+            )
+            per_node = min(self.ranks_per_node or ranks, ranks)
+            future = self._run_static(
+                config,
+                str(run_dir),
+                record,
+                executor=["mpi"],
+                chiltepin_task_geometry={
+                    "num_nodes": -(-ranks // per_node),
+                    "num_ranks": ranks,
+                    "ranks_per_node": per_node,
+                },
+            )
+            try:
+                made = await asyncio.wrap_future(future)
+            except Exception as e:
+                raise RuntimeError(f"Making static fields failed: {e}") from e
+            if "error" in made:
+                raise RuntimeError(f"Making static fields failed: {made['error']}")
+            record_path.write_text(json.dumps(record, indent=2) + "\n")
+            return {**result, "reused": False}
+
+    @staticmethod
+    def _md5(path: str) -> str:
+        """Return a file's MD5, as hex."""
+        digest = hashlib.md5(usedforsecurity=False)
+        with open(path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @staticmethod
+    def _static_reusable(
+        path: Path, wanted: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Return the record of a run that made what ``wanted`` would, and made it all."""
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(record, dict):
+            return None
+        same = ("mpas_version", "geog_dir", "namelist", "grid_md5")
+        if any(record.get(key) != wanted[key] for key in same):
+            return None
+        files = [wanted["static"]]
+        if wanted["ugwp_oro_data"] is not None:
+            files.append(wanted["ugwp_oro_data"])
+        if not all(os.path.isfile(name) for name in files):
+            return None
+        return record
+
 
 @chiltepin_agent()
 class ModelAgent(_ModelBehavior):
@@ -393,4 +965,7 @@ class ModelAgent(_ModelBehavior):
         The MPAS release to build, by default ``"8.4.2"``
     build_jobs : int, optional
         How many compiles the build runs at once, by default 4
+    ranks_per_node : int, optional
+        How many MPI ranks of a run go on each node of the ``mpi`` resource, by
+        default all of them on one node
     """

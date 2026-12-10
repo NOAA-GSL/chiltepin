@@ -256,6 +256,10 @@ builds stood in, except the last:
 * ``test_mpas_model_agent.py`` - The agent's actions. It also runs the scripts
   of the download and build tasks, in a temporary directory, with stand-ins for
   ``wget`` and ``cmake``.
+* ``test_mpas_model_geog.py`` - The GEOG data install. It also runs the
+  download task's script, with a stand-in for ``wget`` and small datasets.
+* ``test_mpas_model_static_agent.py`` - The static fields' actions and task,
+  with uwtools' ``mpas_init`` driver stood in.
 * ``test_mpas_model_install.py`` - A real build of MPAS by a launched agent,
   which runs only with ``--config``. The ``service`` resource downloads MPAS's
   source and its MPAS-Data tables from GitHub. The ``compute`` resource builds
@@ -264,6 +268,17 @@ builds stood in, except the last:
   internet access to GitHub. The test makes git unable to reach any server
   from the ``compute`` resource, which is what MPAS's build would use the
   network for, as on a cluster whose compute nodes have no internet.
+* ``test_mpas_model_make_static.py`` - Real static fields of a small regional
+  mesh, made by a mesh agent and a model agent, which runs only with
+  ``--config`` and ``CHILTEPIN_TEST_GEOG``. The variable names the directory of
+  the GEOG data, which is downloaded into it if it is not there, 2.3 GB that
+  unpack to 30 GB. A directory that has the data already is used as it is,
+  such as one from an earlier run, which saves the download. The test runs
+  ``init_atmosphere`` on the ``mpi`` resource with 4 ranks, which needs
+  MPI and PnetCDF there. It also makes the files with the optional datasets,
+  and checks an option in the wrong namelist group fails with the log's end. Each run takes about four minutes, since reading the
+  data dominates even a small mesh. CI sets the variable on the latest Python
+  only.
 
 WPS Agent Tests
 ---------------
