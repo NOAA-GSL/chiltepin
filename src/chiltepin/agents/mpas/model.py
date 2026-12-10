@@ -655,20 +655,18 @@ class _ModelBehavior:
         run_dir: str,
         record: Dict[str, Any],
         record_path: str,
-        moves: List[List[str]],
-        expected: List[str],
+        temp: str,
+        static: str,
     ) -> Dict[str, Any]:
         """Run init_atmosphere's static step on ``mpi``, in a new directory.
 
         The new directory is beside ``run_dir`` and takes its place once the
         step has made the files, so a run that fails leaves ``run_dir`` as it
-        was. The files are written under temporary names, and ``moves`` pairs
-        each with its final name, the static file first, which must have the
-        ``expected`` variables. Returns the record, written in the run
+        was. The static file is written as ``temp``, which is renamed
+        ``static`` once the step succeeds. Returns the record, written in the run
         directory and at ``record_path``, or ``{"error": ...}``, since the
         exception does not cross the executor as it is raised.
         """
-        from netCDF4 import Dataset
         from uwtools.api.mpas_init import MPASInit
 
         final = Path(run_dir)
@@ -687,28 +685,14 @@ class _ModelBehavior:
                 "path": str(placeholder),
             }
             driver = MPASInit(cycle=dt.datetime(2000, 1, 1), config=config)
-            driver.provisioned_rundir()
-            node = driver.run()
-            problem = None
-            # uwtools writes the done file only if init_atmosphere exits 0
-            if not (node.ready and (build / "runscript.mpas_init.done").is_file()):
-                problem = "init_atmosphere failed"
-            elif any(not os.path.isfile(temp) for temp, _ in moves):
-                problem = "init_atmosphere made no output file"
-            else:
-                with Dataset(moves[0][0]) as data:
-                    absent = [name for name in expected if name not in data.variables]
-                if absent:
-                    problem = f"The static file lacks {', '.join(absent)}"
-            if problem is not None:
+            if not driver.run().ready:
                 log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
-                return {"error": f"{problem}. The end of its log:\n{log}"}
+                return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
             (build / "static.json").write_text(json.dumps(record, indent=2) + "\n")
-            # The files and their record first, and the run directory last, so
-            # a run directory that cannot be replaced leaves files that are
-            # made and recorded
-            for temp, name in moves:
-                os.replace(temp, name)
+            # The file and its record first, and the run directory last, so a
+            # run directory that cannot be replaced leaves a file that is made
+            # and recorded
+            os.replace(temp, static)
             pending = f"{record_path}.new"
             Path(pending).write_text(json.dumps(record, indent=2) + "\n")
             os.replace(pending, record_path)
@@ -730,8 +714,7 @@ class _ModelBehavior:
         finally:
             if build.exists():
                 shutil.rmtree(build, ignore_errors=True)
-            for temp, _ in moves:
-                Path(temp).unlink(missing_ok=True)
+            Path(temp).unlink(missing_ok=True)
 
     @agent_action
     async def make_static(
@@ -750,13 +733,11 @@ class _ModelBehavior:
 
         The options are fixed here, for the static step, and a request's
         ``namelist`` overrides them. The optional datasets the options read are
-        downloaded. With ``config_native_gwd_gsl_static`` the step also writes
-        ``<name>.ugwp_oro_data.nc``.
+        downloaded.
 
-        The files are written under temporary names and renamed once the
-        step has made all of them, with the variables expected. The step runs in
-        a new directory beside ``run_dir``, which takes its place when the
-        step succeeds.
+        The static file is written under a temporary name beside the mesh and
+        renamed once the step succeeds. The step runs in a new directory beside
+        ``run_dir``, which takes its place when the step succeeds.
 
         Parameters
         ----------
@@ -777,9 +758,8 @@ class _ModelBehavior:
         Returns
         -------
         dict
-            The ``static`` file, the ``grid`` it was made from, the
-            ``ugwp_oro_data`` file if the options make one, the ``run_dir``, the
-            ``record``, and whether it was ``reused``
+            The ``static`` file, the ``grid`` it was made from, the ``run_dir``,
+            the ``record``, and whether it was ``reused``
 
         Raises
         ------
@@ -858,14 +838,10 @@ class _ModelBehavior:
             },
             overrides,
         )
-        ugwp = _static.writes_ugwp(namelist)
         static = mesh.with_name(f"{name}.static.nc")
-        ugwp_file = mesh.with_name(f"{name}.ugwp_oro_data.nc")
         record_path = mesh.with_name(f"{name}.static.json")
-        token = uuid.uuid4().hex[:8]
-        temp_static = mesh.with_name(f".{name}.static.new-{token}.nc")
-        temp_ugwp = mesh.with_name(f".{name}.ugwp_oro_data.new-{token}.nc")
-        longest = max(len(str(path)) for path in (mesh, temp_static, temp_ugwp, graph))
+        temp = mesh.with_name(f".{name}.static.new-{uuid.uuid4().hex[:8]}.nc")
+        longest = max(len(str(path)) for path in (mesh, temp, graph))
         if longest + len(".part.") + len(str(ranks)) > _MAX_PATH:
             raise ValueError(
                 f"The mesh's path is too long for MPAS, which reads paths of "
@@ -890,20 +866,21 @@ class _ModelBehavior:
                         "ranks": ranks,
                         "run_dir": str(run_dir),
                         "static": str(static),
-                        "ugwp_oro_data": str(ugwp_file) if ugwp else None,
                     }
                 )
             )
-            result = {"static": str(static), "grid": str(mesh)}
-            if ugwp:
-                result["ugwp_oro_data"] = str(ugwp_file)
-            result.update(run_dir=str(run_dir), record=str(record_path))
+            result = {
+                "static": str(static),
+                "grid": str(mesh),
+                "run_dir": str(run_dir),
+                "record": str(record_path),
+            }
             if not overwrite and static.exists():
                 kept = self._static_reusable(record_path, record)
                 if kept is None:
                     raise FileExistsError(
                         f"{static} exists, but {record_path} does not record that this "
-                        "step made it and its other files with these options. "
+                        "step made it with these options. "
                         "Use overwrite=True to make it again"
                     )
                 return {**result, "reused": True}
@@ -916,20 +893,16 @@ class _ModelBehavior:
                 namelist,
                 programs["init_atmosphere"],
                 str(mesh),
-                str(temp_static),
-                str(temp_ugwp) if ugwp else None,
+                str(temp),
             )
             per_node = min(self.ranks_per_node or ranks, ranks)
-            moves = [[str(temp_static), str(static)]]
-            if ugwp:
-                moves.append([str(temp_ugwp), str(ugwp_file)])
             future = self._run_static(
                 config,
                 str(run_dir),
                 record,
                 str(record_path),
-                moves,
-                _static.expected_variables(namelist),
+                str(temp),
+                str(static),
                 executor=["mpi"],
                 chiltepin_task_geometry={
                     "num_nodes": -(-ranks // per_node),
@@ -958,7 +931,7 @@ class _ModelBehavior:
     def _static_reusable(
         path: Path, wanted: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
-        """Return a record of a run that made what ``wanted`` would, and made it all."""
+        """Return the record of a run that made what ``wanted`` would, or None."""
         try:
             record = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -967,11 +940,6 @@ class _ModelBehavior:
             return None
         same = ("mpas_version", "geog_dir", "namelist", "grid_md5")
         if any(record.get(key) != wanted[key] for key in same):
-            return None
-        files = [wanted["static"]]
-        if wanted["ugwp_oro_data"] is not None:
-            files.append(wanted["ugwp_oro_data"])
-        if not all(os.path.isfile(name) for name in files):
             return None
         return record
 

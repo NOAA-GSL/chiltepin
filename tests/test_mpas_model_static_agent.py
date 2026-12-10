@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from netCDF4 import Dataset
 
 from chiltepin.agents.mpas import _static
 from chiltepin.agents.mpas.model import _ModelBehavior
@@ -50,9 +49,8 @@ def test_optional_datasets_follow_the_options():
                 "config_landuse_data": "MODIFIED_IGBP_MODIS_NOAH_15s",
                 "config_soilcat_data": "BNU",
             },
-            "preproc_stages": {"config_native_gwd_gsl_static": True},
         }
-    ) == ["modis_landuse_20class_15s", "bnu_soiltype_top", "topo_ugwp"]
+    ) == ["modis_landuse_20class_15s", "bnu_soiltype_top"]
     assert (
         _static.optional_datasets(
             {
@@ -66,26 +64,8 @@ def test_optional_datasets_follow_the_options():
     )
 
 
-def test_the_expected_variables_follow_the_options():
-    base = _static.expected_variables({})
-    assert {"ter", "soilcomp", "soilcl4", "var2d", "oa4", "ol1"} <= set(base)
-    assert "defc_a" not in base
-    no_noahmp = _static.expected_variables(
-        {"data_sources": {"config_noahmp_static": False}}
-    )
-    assert "soilcomp" not in no_noahmp and "var2d" in no_noahmp
-    no_gwd = _static.expected_variables(
-        {"preproc_stages": {"config_native_gwd_static": False}}
-    )
-    assert "var2d" not in no_gwd and "soilcomp" in no_gwd
-    assert _static.writes_ugwp({}) is False
-    assert _static.writes_ugwp({"preproc_stages": {"config_native_gwd_gsl_static": 1}})
-
-
 def test_the_configuration_has_the_streams(tmp_path):
-    config = _static.config_of(
-        {"g": {"o": 1}}, "/bin/init", "/m/a.grid.nc", "/m/s", None
-    )
+    config = _static.config_of({"g": {"o": 1}}, "/bin/init", "/m/a.grid.nc", "/m/s")
     run = config["mpas_init"]
     assert run["execution"] == {
         "executable": "/bin/init",
@@ -96,11 +76,6 @@ def test_the_configuration_has_the_streams(tmp_path):
     assert run["streams"]["output"]["filename_template"] == "/m/s"
     assert run["streams"]["output"]["io_type"] == "pnetcdf,cdf5"
     assert set(run["streams"]) == {"input", "output"}
-    with_ugwp = _static.config_of({}, "/bin/init", "/m/a.grid.nc", "/m/s", "/m/u")
-    assert (
-        with_ugwp["mpas_init"]["streams"]["ugwp_oro_data"]["filename_template"]
-        == "/m/u"
-    )
 
 
 def test_the_tail_of_a_log(tmp_path):
@@ -149,11 +124,10 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
 
     def task(*args, **kwargs):
         seen["task"].append((args, kwargs))
-        config, run_dir, record, record_path, moves, expected = args
+        config, run_dir, record, record_path, temp, final = args
         if error is None and answer is None:
             # What the task leaves when it succeeds
-            for _, final in moves:
-                Path(final).write_text("made")
+            Path(final).write_text("made")
             Path(record_path).write_text(json.dumps(record))
         return done_future(result=answer or record, error=error)
 
@@ -179,7 +153,7 @@ async def test_static_fields_are_made_on_mpi(
     seen["mpas"].assert_awaited_once_with(str(tmp_path / "mpas"))
     seen["geog"].assert_awaited_once_with(str(tmp_path / "geog"), [])
     ((args, kwargs),) = seen["task"]
-    config, run_dir, record, record_path, moves, expected = args
+    config, run_dir, record, record_path, temp, final = args
     assert kwargs["executor"] == ["mpi"]
     # All ranks on one node, unless the agent says how many go on each
     assert kwargs["chiltepin_task_geometry"] == {
@@ -189,7 +163,6 @@ async def test_static_fields_are_made_on_mpi(
     }
     assert run_dir == str(tmp_path / "run" / "static")
     assert record_path == str(mesh / "box.static.json")
-    ((temp, final),) = moves
     assert final == str(mesh / "box.static.nc")
     assert Path(temp).parent == mesh
     assert Path(temp).name.startswith(".box.static.new-")
@@ -209,11 +182,9 @@ async def test_static_fields_are_made_on_mpi(
     assert namelist["decomposition"] == {
         "config_block_decomp_file_prefix": f"{mesh / 'box.graph.info'}.part."
     }
-    assert "ter" in expected and "soilcl1" in expected
     assert record["mpas_version"] == "8.4.2"
     assert record["ranks"] == 4
     assert record["grid_md5"] == hashlib.md5(b"grid").hexdigest()
-    assert record["ugwp_oro_data"] is None
     assert record["namelist"] == namelist
 
 
@@ -246,27 +217,19 @@ async def test_ranks_go_on_the_nodes_the_agent_says(
     }
 
 
-async def test_the_options_the_namelist_sets_choose_the_data_and_files(
-    monkeypatch, behavior, mesh, request_for
+async def test_the_options_the_namelist_sets_choose_the_data(
+    monkeypatch, behavior, request_for
 ):
     seen = stand_in(monkeypatch, behavior)
     namelist = {
         "data_sources": {"config_soilcat_data": "BNU", "config_noahmp_static": False},
-        "preproc_stages": {"config_native_gwd_gsl_static": True},
     }
-    result = await behavior.make_static(request_for(namelist=namelist))
-    assert result["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
-    assert seen["geog"].await_args.args[1] == ["bnu_soiltype_top", "topo_ugwp"]
+    await behavior.make_static(request_for(namelist=namelist))
+    assert seen["geog"].await_args.args[1] == ["bnu_soiltype_top"]
     ((args, kwargs),) = seen["task"]
-    config, _, record, _, moves, expected = args
-    assert [final for _, final in moves] == [
-        str(mesh / "box.static.nc"),
-        str(mesh / "box.ugwp_oro_data.nc"),
-    ]
-    streams = config["mpas_init"]["streams"]
-    assert streams["ugwp_oro_data"]["filename_template"] == moves[1][0]
-    assert "soilcomp" not in expected
-    assert record["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
+    sources = args[0]["mpas_init"]["namelist"]["update_values"]["data_sources"]
+    assert sources["config_soilcat_data"] == "BNU"
+    assert sources["config_noahmp_static"] is False
     # One rank needs no partition
     assert kwargs["chiltepin_task_geometry"]["num_ranks"] == 1
 
@@ -445,21 +408,6 @@ async def test_files_without_a_matching_record_are_not_replaced(
     assert len(seen["task"]) == 1
 
 
-async def test_reuse_needs_every_file_the_options_make(
-    monkeypatch, behavior, mesh, request_for
-):
-    stand_in(monkeypatch, behavior)
-    request = request_for(
-        namelist={"preproc_stages": {"config_native_gwd_gsl_static": True}}
-    )
-    await behavior.make_static(request)
-    (mesh / "box.ugwp_oro_data.nc").write_text("made")
-    assert (await behavior.make_static(request))["reused"] is True
-    (mesh / "box.ugwp_oro_data.nc").unlink()
-    with pytest.raises(FileExistsError):
-        await behavior.make_static(request)
-
-
 async def test_making_static_fields_needs_the_resources(
     monkeypatch, behavior, request_for
 ):
@@ -497,7 +445,10 @@ async def test_a_failed_step_is_reported(
 
 # The task
 class FakeInit:
-    """Stands in for uwtools' mpas_init driver, and writes what the step does."""
+    """Stands in for uwtools' mpas_init driver, and writes what the step does.
+
+    As in uwtools, ``run()`` provisions the run directory itself.
+    """
 
     runs = []
     behaviour = {}
@@ -505,27 +456,16 @@ class FakeInit:
     def __init__(self, cycle, config):
         self.cycle, self.config = cycle, config
 
-    def provisioned_rundir(self):
-        rundir = Path(self.config["mpas_init"]["rundir"])
-        (rundir / "namelist.init_atmosphere").write_text("&nhyd_model\n/\n")
-        return self
-
     def run(self):
         FakeInit.runs.append(self)
         rundir = Path(self.config["mpas_init"]["rundir"])
-        how = FakeInit.behaviour
+        (rundir / "namelist.init_atmosphere").write_text("&nhyd_model\n/\n")
         (rundir / "log.init_atmosphere.0000.out").write_text("the log\nthe end of it")
-        if not how.get("no_files"):
-            for name, stream in self.config["mpas_init"]["streams"].items():
-                if stream["type"] == "output":
-                    names = how.get("variables", ["ter", "soilcl1", "var2d"])
-                    with Dataset(stream["filename_template"], "w") as data:
-                        data.createDimension("nCells", 2)
-                        for variable in names:
-                            data.createVariable(variable, "f4", ("nCells",))
-        if how.get("done", True):
-            (rundir / "runscript.mpas_init.done").write_text("")
-        return Mock(ready=how.get("ready", True))
+        ready = FakeInit.behaviour.get("ready", True)
+        if ready:
+            output = self.config["mpas_init"]["streams"]["output"]
+            Path(output["filename_template"]).write_text("static")
+        return Mock(ready=ready)
 
 
 @pytest.fixture
@@ -543,22 +483,17 @@ def task_arguments(tmp_path):
     mesh.mkdir()
     streams = {
         "output": {"type": "output", "filename_template": str(mesh / ".s.new.nc")},
-        "ugwp": {"type": "output", "filename_template": str(mesh / ".u.new.nc")},
         "input": {"type": "input", "filename_template": str(mesh / "a.grid.nc")},
     }
     config = {"mpas_init": {"execution": {}, "streams": streams}}
-    moves = [
-        [str(mesh / ".s.new.nc"), str(mesh / "s.nc")],
-        [str(mesh / ".u.new.nc"), str(mesh / "u.nc")],
-    ]
     record = {"ranks": 4}
     return (
         config,
         str(tmp_path / "run" / "static"),
         record,
         str(mesh / "s.json"),
-        moves,
-        ["ter", "soilcl1", "var2d"],
+        str(mesh / ".s.new.nc"),
+        str(mesh / "s.nc"),
     )
 
 
@@ -580,7 +515,7 @@ def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path
     assert json.loads((run / "static.json").read_text()) == record
     assert (run / "boundary" / "FILE:2000-01-01_00").is_file()
     meshes = tmp_path / "meshes"
-    assert sorted(path.name for path in meshes.iterdir()) == ["s.json", "s.nc", "u.nc"]
+    assert sorted(path.name for path in meshes.iterdir()) == ["s.json", "s.nc"]
     assert json.loads((meshes / "s.json").read_text()) == record
 
 
@@ -594,7 +529,6 @@ def test_the_task_replaces_an_earlier_run(fake_init, behavior, tmp_path):
         "boundary",
         "log.init_atmosphere.0000.out",
         "namelist.init_atmosphere",
-        "runscript.mpas_init.done",
         "static.json",
     ]
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
@@ -623,31 +557,23 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
     assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == [
         "s.json",
         "s.nc",
-        "u.nc",
     ]
 
 
-@pytest.mark.parametrize(
-    ("how", "message"),
-    [
-        ({"done": False}, "init_atmosphere failed. The end of its log:\nthe log"),
-        ({"ready": False}, "init_atmosphere failed"),
-        ({"no_files": True}, "init_atmosphere made no output file"),
-        ({"variables": ["ter"]}, "static file lacks soilcl1, var2d"),
-    ],
-)
-def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path, how, message):
-    fake_init.behaviour = how
+def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path):
+    fake_init.behaviour = {"ready": False}
     args = task_arguments(tmp_path)
     answer = _ModelBehavior._run_static.func(behavior, *args)
-    assert message in answer["error"]
+    assert answer["error"].startswith(
+        "init_atmosphere failed. The end of its log:\nthe log"
+    )
     assert not (tmp_path / "run" / "static").exists()
     assert sorted(path.name for path in (tmp_path / "run").iterdir()) == []
     assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == []
 
 
 def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
-    fake_init.behaviour = {"done": False}
+    fake_init.behaviour = {"ready": False}
     args = task_arguments(tmp_path)
     run = Path(args[1])
     run.mkdir(parents=True)
