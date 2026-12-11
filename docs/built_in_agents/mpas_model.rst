@@ -352,8 +352,10 @@ of ``make_lbcs``, through uwtools' MPAS driver. It starts from MPAS's default
 namelist, with the ``mesoscale_reference`` physics suite, and links the
 physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
-``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``, from the start of the forecast
-to its end, every interval, as CDF-5. The model runs in a new directory beside
+``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``, as CDF-5, from the start of the
+forecast every interval, up to the last whole interval. For a file at the end,
+choose a length that is a multiple of the interval: a 4 hour forecast with
+6 hourly history writes only the first. The model runs in a new directory beside
 ``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
 ``forecast.json``, which records the MPAS version, the options, the time step,
 the intervals, the MD5 of ``ics.json`` and ``lbcs.json``, and the files, and a
@@ -384,9 +386,11 @@ The request has these keys:
 ``time_step``
    Optionally, the time step, in whole seconds. It must divide 3600, so every
    output time is a step, and must be at most 6 s per kilometer of the mesh's
-   finest spacing, ``nominalMinDc``, which the MPAS user guide gives as stable.
-   Otherwise the request raises ``ValueError`` before any work. By default it
-   is the longest that does both, such as 60 s at 10 km and 720 s at 120 km.
+   finest spacing, ``nominalMinDc``, which the MPAS user guide gives as stable,
+   with 1% to spare, since ``nominalMinDc`` is a little under the mesh's
+   nominal spacing. Otherwise the request raises ``ValueError`` before any work.
+   By default it is the longest that does both, such as 60 s at 10 km and 720 s
+   at 120 km.
 
 ``geog_dir``
    The GEOG data directory, as for ``install_geog``, which the UGWP

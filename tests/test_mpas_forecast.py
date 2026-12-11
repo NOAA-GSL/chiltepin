@@ -45,6 +45,9 @@ def test_a_file_without_the_spacing_is_refused(tmp_path):
         (120000.0, 720),
         (50000.0, 300),
         (10000.0, 60),
+        # A spacing a little under the nominal one, as nominalMinDc is
+        (9986.44, 60),
+        (49900.0, 300),
         (3000.0, 18),
         (12000.0, 72),
         (100.0, 1),
@@ -64,9 +67,13 @@ def test_a_requested_time_step_is_checked(tmp_path):
         ):
             _forecast.check_step(bad, 10000.0)
     with pytest.raises(
-        ValueError, match=r"120 s is not stable .* 10 km, .* at most 60 s"
+        ValueError, match=r"120 s is not stable .* 10 km, .* at most 61 s"
     ):
         _forecast.check_step(120, 10000.0)
+    assert _forecast.check_step(60, 9986.44) == 60
+    # More than 1% over is refused
+    with pytest.raises(ValueError, match="is not stable"):
+        _forecast.check_step(60, 9800.0)
 
 
 def test_the_output_files():

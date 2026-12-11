@@ -266,11 +266,15 @@ async def test_the_ugwp_options_read_their_files(
         "physics": {"config_gwdo_scheme": "bl_ugwp_gwdo", "config_ngw_scheme": True}
     }
     orography = tmp_path / "meshes" / "box" / "box.ugwp_oro_data.nc"
+    long = tmp_path / ("g" * 200) / ("e" * 200)
     with pytest.raises(ValueError, match="UGWP orographic drag reads .*make_static"):
         await behavior.forecast(forecast_request(namelist=namelist))
     orography.write_text("ugwp")
     with pytest.raises(ValueError, match="geog_dir must be a non-empty path"):
         await behavior.forecast(forecast_request(namelist=namelist))
+    # The table's path is read by MPAS, so it is checked
+    with pytest.raises(ValueError, match="A path is too long for MPAS"):
+        await behavior.forecast(forecast_request(namelist=namelist, geog_dir=str(long)))
     geog = tmp_path / "geog"
     await behavior.forecast(forecast_request(namelist=namelist, geog_dir=str(geog)))
     seen["geog"].assert_awaited_once_with(str(geog), ["ugwp_limb_tau"])

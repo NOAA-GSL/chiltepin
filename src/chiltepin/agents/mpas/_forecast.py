@@ -8,6 +8,9 @@ from typing import Any, Dict, List, Optional
 # The longest time step, in seconds, for each kilometer of the mesh's finest
 # spacing, which the MPAS user guide gives as a stable choice
 SECONDS_PER_KM = 6
+# nominalMinDc is the mesh's finest spacing, a little under its nominal one,
+# such as 9,986 m for 10 km, so the limit allows this much more
+_TOLERANCE = 1.01
 
 # The files of the install's share/MPAS/core_atmosphere that uwtools writes
 # itself, which are not linked into a run
@@ -47,9 +50,14 @@ def mesh_of(init: str) -> Dict[str, Any]:
     return {"spacing_m": spacing, "regional": regional}
 
 
+def _limit(spacing_m: float) -> float:
+    """Return the longest stable time step at a spacing, in seconds."""
+    return SECONDS_PER_KM * spacing_m / 1000 * _TOLERANCE
+
+
 def safe_step(spacing_m: float) -> int:
     """Return the largest divisor of 3600 s that is a stable time step at a spacing."""
-    limit = SECONDS_PER_KM * spacing_m / 1000
+    limit = _limit(spacing_m)
     return max(
         (step for step in range(1, 3601) if 3600 % step == 0 and step <= limit),
         default=1,
@@ -70,7 +78,7 @@ def check_step(step: Any, spacing_m: float) -> int:
             f"time_step must be a whole number of seconds that divides 3600, "
             f"got {step!r}"
         )
-    limit = SECONDS_PER_KM * spacing_m / 1000
+    limit = _limit(spacing_m)
     if step > limit:
         raise ValueError(
             f"A time step of {step} s is not stable on a mesh whose finest spacing "

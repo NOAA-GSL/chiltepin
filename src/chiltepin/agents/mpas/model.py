@@ -1316,8 +1316,10 @@ class _ModelBehavior:
         MPAS is installed first if it is not installed.
 
         The time step is the longest that divides an hour and is at most 6
-        seconds per kilometer of the mesh's finest spacing, unless the request
-        gives one, which is checked against that limit. The model runs in a new
+        seconds per kilometer of the mesh's finest spacing, with 1% to spare,
+        unless the request gives one, which is checked against that limit.
+        History and diagnostics files are written from the start, every
+        interval, up to the last whole interval of the forecast. The model runs in a new
         directory beside ``run_dir``, which takes its place when it succeeds.
         ``run_dir`` gets ``forecast.json``, which records what the run read and
         made. A run of the same request, conditions and MPAS version is reused.
@@ -1381,7 +1383,6 @@ class _ModelBehavior:
         ics = self._read_ics(ics_dir)
         init, static = Path(ics["init"]), Path(ics["static"])
         graph = self._graph(static)
-        ranks = self._init_ranks(request, static, graph, init)
         # Not in a thread: netCDF4 cannot read files in two threads at once, and
         # this reads a number and the boundary mask
         mesh = _forecast.mesh_of(str(init))
@@ -1446,6 +1447,15 @@ class _ModelBehavior:
         geog_dir = None
         if uses["non_stationary"]:
             geog_dir = self._path(request.get("geog_dir"), "geog_dir")
+        # The UGWP files are read from where they are, so their paths are checked too
+        ranks = self._init_ranks(
+            request,
+            static,
+            graph,
+            init,
+            *([orography] if uses["orography"] else []),
+            *([geog_dir / "ugwp_limb_tau.nc"] if geog_dir is not None else []),
+        )
         history = [
             run_dir / name
             for name in _forecast.output_names(
