@@ -1537,11 +1537,17 @@ class _ModelBehavior:
                 }
             }
             if mesh["regional"]:
-                # Every boundary file is linked, since the model reads the one
-                # after the end of a forecast that ends between two
+                # uwtools' MPAS driver links only the boundary files up to the
+                # forecast's length. A forecast that ends between two boundary
+                # times also needs the one after its end, which the model
+                # reads to interpolate to it, so every file is linked here as
+                # well. uwtools skips the links that are already there.
                 links.update({file.name: str(file) for file in files})
                 config["mpas"]["lateral_boundary_conditions"] = {
                     "interval_hours": lbc_hours,
+                    # The driver requires an offset but does not use it. The
+                    # boundary files are named by valid time, which an offset
+                    # of the input data does not change, so 0 is right anyway
                     "offset": 0,
                     "path": str(lbcs_dir),
                 }
