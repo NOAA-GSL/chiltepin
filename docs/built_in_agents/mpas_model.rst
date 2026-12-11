@@ -6,8 +6,8 @@ builds two programs, called cores. ``init_atmosphere`` makes a mesh's static
 fields and a run's initial and lateral boundary conditions, and ``atmosphere``
 is the forecast model. This agent builds both, with MPAS's CMake build,
 downloads the geographical data the static fields are made from, makes a
-mesh's static fields, and makes a run's initial and lateral boundary
-conditions from ungrib's output.
+mesh's static fields, makes a run's initial and lateral boundary
+conditions from ungrib's output, and runs forecasts.
 
 For the API reference, see :doc:`../api/agents/mpas_model`.
 
@@ -15,7 +15,8 @@ Requirements
 ------------
 
 * Chiltepin installed in the agent and task execution environments. The agent
-  needs no extra.
+  needs the ``mpas`` extra for ``forecast``, which reads the initial
+  conditions' mesh with netCDF4, and no extra for its other actions.
 * Authentication via ``chiltepin login`` before launching the agent.
 * Network access to the Academy Exchange from the agent, and from the
   ``service`` resource to GitHub, for MPAS's source, its MPAS-Data tables and
@@ -61,8 +62,9 @@ The agent workflow configuration must contain these resources:
    Builds MPAS. It needs no internet access.
 
 ``mpi``
-   Runs ``init_atmosphere`` for ``make_static``. It is needed only for that,
-   and uses MPI through the ``$PARSL_MPI_PREFIX`` the resource sets.
+   Runs ``init_atmosphere`` for ``make_static``, ``make_ics`` and
+   ``make_lbcs``, and the model for ``forecast``, with MPI through the
+   ``$PARSL_MPI_PREFIX`` the resource sets.
 
 For local execution:
 
@@ -98,6 +100,10 @@ Actions
 ``make_ics(request, overwrite=False)``, ``make_lbcs(request, overwrite=False)``
    Make a run's initial and lateral boundary conditions on the ``mpi``
    resource. See `Initial and Lateral Boundary Conditions`_.
+
+``forecast(request, overwrite=False)``
+   Runs the model from a run's conditions on the ``mpi`` resource. See
+   `Forecasts`_.
 
 Building MPAS
 -------------
@@ -336,6 +342,84 @@ Limits of the first version:
   used, so ``init_atmosphere`` sets the aerosols to zero, which matters only
   for aerosol-aware Thompson microphysics.
 * The surface update file, of the SST and sea ice of a long run, is not made.
+
+Forecasts
+---------
+
+``forecast`` runs the model, ``atmosphere``, from the initial conditions of a
+run of ``make_ics`` and, on a regional mesh, the boundary conditions of a run
+of ``make_lbcs``, through uwtools' MPAS driver. It starts from MPAS's default
+namelist, with the ``mesoscale_reference`` physics suite, and links the
+physics tables of the MPAS install. It writes history files,
+``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
+``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``, from the start of the forecast
+to its end, every interval, as CDF-5. The model runs in a new directory beside
+``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
+``forecast.json``, which records the MPAS version, the options, the time step,
+the intervals, the MD5 of ``ics.json`` and ``lbcs.json``, and the files, and a
+request is reused if all of them are the same and the files are there. A
+failure raises ``RuntimeError`` with the end of the model's log. A 6 hour
+forecast on a 10 km mesh of 6,000 cells takes about 15 minutes on 4 ranks.
+
+The request has these keys:
+
+``ics``, ``lbcs``
+   The ``run_dir`` of ``make_ics``, and of ``make_lbcs``, which a regional mesh
+   needs and a global one refuses. The agent tells which a mesh is from the
+   boundary cells in ``init.nc``. The boundary conditions must have been made
+   from these initial conditions, and must reach the end of the forecast. A
+   forecast may end between two of them, since every one is linked.
+
+``mpas_dir``, ``run_dir``, ``ranks``
+   As for ``make_ics``, with ``run_dir`` such as
+   ``Experiment.step(cycle, "forecast")``.
+
+``length_hours``
+   The forecast's length, in whole hours.
+
+``history_interval_hours``, ``diagnostics_interval_hours``
+   The hours between history files, by default 6, and between diagnostics
+   files, by default 1.
+
+``time_step``
+   Optionally, the time step, in whole seconds. It must divide 3600, so every
+   output time is a step, and must be at most 6 s per kilometer of the mesh's
+   finest spacing, ``nominalMinDc``, which the MPAS user guide gives as stable.
+   Otherwise the request raises ``ValueError`` before any work. By default it
+   is the longest that does both, such as 60 s at 10 km and 720 s at 120 km.
+
+``geog_dir``
+   The GEOG data directory, as for ``install_geog``, which the UGWP
+   non-stationary drag needs.
+
+``namelist``
+   Optionally, namelist options of ``namelist.atmosphere``, as
+   ``{group: {option: value}}``, which override MPAS's defaults and are not
+   checked. ``config_dt``, ``config_start_time``, ``config_run_duration``,
+   ``config_apply_lbcs`` and ``config_block_decomp_file_prefix`` are set by the
+   agent and raise ``ValueError``.
+
+The UGWP gravity wave drag of the physics, which ``namelist`` turns on, reads
+files the agent adds streams for:
+
+* ``{"physics": {"config_gwdo_scheme": "bl_ugwp_gwdo"}}`` reads the mesh's
+  ``<name>.ugwp_oro_data.nc``, which ``make_static`` makes with
+  ``config_native_gwd_gsl_static``. A request raises ``ValueError`` if it is not
+  beside the mesh's static file.
+* ``{"physics": {"config_ngw_scheme": True}}`` reads ``ugwp_limb_tau.nc`` from
+  ``geog_dir``, which is downloaded there if it is not.
+
+The result has the ``history`` and ``diagnostics`` files, in time order, the
+``run_dir``, the ``record`` and ``reused``.
+
+Limits of the first version:
+
+* Only the ``mesoscale_reference`` physics suite runs. The
+  ``convection_permitting`` suite's Thompson microphysics needs tables that
+  MPAS's ``build_tables`` program makes, which the agent does not build.
+* The radiation interval is MPAS's default, 30 minutes, which MPAS suggests
+  shortening on fine meshes, with ``namelist``.
+* Forecasts do not write restart files or start from them.
 
 Deployment Example
 ------------------

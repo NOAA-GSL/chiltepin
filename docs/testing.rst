@@ -260,6 +260,9 @@ builds stood in, except the last:
   download task's script, with a stand-in for ``wget`` and small datasets.
 * ``test_mpas_model_static_agent.py`` - The static fields' actions and task,
   with uwtools' ``mpas_init`` driver stood in.
+* ``test_mpas_forecast.py`` and ``test_mpas_model_forecast_agent.py`` - The
+  forecast's time step, streams and files, and the ``forecast`` action, with
+  the task stood in.
 * ``test_mpas_initial.py`` and ``test_mpas_model_init_agent.py`` - Reading
   ungrib records, the options of the initial and boundary conditions steps, and
   the ``make_ics`` and ``make_lbcs`` actions, with the task stood in.
@@ -287,7 +290,9 @@ builds stood in, except the last:
   Services, about 90 MB, a WPS agent builds WPS and runs ``ungrib``, and the
   model agent runs ``init_atmosphere`` on 4 ranks for each step, and again
   to check they are reused. It also checks that too few first-guess levels fail
-  with the end of the log. CI sets the variable on the latest Python only.
+  with the end of the log. Then it runs two 6 hour forecasts on 4 ranks, one
+  with the UGWP drag, checks a forecast is reused, and that an unstable time
+  step is refused. CI sets the variable on the latest Python only.
 
 WPS Agent Tests
 ---------------

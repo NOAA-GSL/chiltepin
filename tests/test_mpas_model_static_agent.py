@@ -142,7 +142,7 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
                     Path(stream["filename_template"]).write_text("made")
         return done_future(result=answer or record, error=error)
 
-    monkeypatch.setattr(behavior, "_run_init", Mock(side_effect=task))
+    monkeypatch.setattr(behavior, "_run_mpas", Mock(side_effect=task))
     seen["mpas"] = behavior.install_mpas
     seen["geog"] = behavior.install_geog
     return seen
@@ -480,7 +480,7 @@ def task_arguments(tmp_path):
 
 def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path):
     args = task_arguments(tmp_path)
-    record = _ModelBehavior._run_init.func(behavior, *args)
+    record = _ModelBehavior._run_mpas.func(behavior, *args)
     assert record == {"step": "static"}
     (driver,) = fake_init.runs
     assert driver.cycle.year == 2000
@@ -511,7 +511,7 @@ def test_the_task_replaces_an_earlier_run(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    _ModelBehavior._run_init.func(behavior, *args)
+    _ModelBehavior._run_mpas.func(behavior, *args)
     assert sorted(path.name for path in run.iterdir()) == [
         "boundary",
         "log.init_atmosphere.0000.out",
@@ -536,7 +536,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
         return original(self, target)
 
     monkeypatch.setattr(Path, "rename", rename)
-    answer = _ModelBehavior._run_init.func(behavior, *args)
+    answer = _ModelBehavior._run_mpas.func(behavior, *args)
     assert answer == {"error": "OSError: cannot"}
     assert (run / "old").read_text() == "from before"
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
@@ -550,7 +550,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
 def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path):
     fake_init.behaviour = {"ready": False}
     args = task_arguments(tmp_path)
-    answer = _ModelBehavior._run_init.func(behavior, *args)
+    answer = _ModelBehavior._run_mpas.func(behavior, *args)
     assert answer["error"].startswith(
         "init_atmosphere failed. The end of its log:\nthe log"
     )
@@ -565,7 +565,7 @@ def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    assert "error" in _ModelBehavior._run_init.func(behavior, *args)
+    assert "error" in _ModelBehavior._run_mpas.func(behavior, *args)
     assert (run / "old").read_text() == "from before"
 
 
@@ -595,7 +595,7 @@ def test_the_task_keeps_files_with_relative_names_in_the_run_dir(
         }
     }
     record = {"step": "ics", "start": "2024-06-01T12:00:00"}
-    assert _ModelBehavior._run_init.func(behavior, config, str(run), record) == record
+    assert _ModelBehavior._run_mpas.func(behavior, config, str(run), record) == record
     (driver,) = fake_init.runs
     assert driver.cycle.isoformat() == "2024-06-01T12:00:00"
     # The boundary conditions are the config's own, and the file is not renamed

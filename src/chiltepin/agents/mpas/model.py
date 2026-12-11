@@ -19,7 +19,7 @@ from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents.mpas import _initial, _static
+from chiltepin.agents.mpas import _forecast, _initial, _static
 from chiltepin.tasks import bash_task, python_task
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,21 @@ STATIC_KEYS = frozenset(("mesh", "mpas_dir", "geog_dir", "run_dir", "namelist"))
 # The keys of requests to make initial and lateral boundary conditions
 ICS_KEYS = frozenset(("static", "ungrib", "mpas_dir", "run_dir", "ranks", "namelist"))
 LBCS_KEYS = frozenset(("ics", "ungrib", "mpas_dir", "run_dir", "ranks", "namelist"))
+FORECAST_KEYS = frozenset(
+    (
+        "ics",
+        "lbcs",
+        "mpas_dir",
+        "geog_dir",
+        "run_dir",
+        "length_hours",
+        "history_interval_hours",
+        "diagnostics_interval_hours",
+        "time_step",
+        "ranks",
+        "namelist",
+    )
+)
 # The longest path MPAS reads, since it keeps file names in 512 characters
 _MAX_PATH = 400
 
@@ -45,6 +60,9 @@ class _ModelBehavior:
     experiment's own. ``install_geog()`` downloads the geographical data
     ``init_atmosphere`` interpolates to a mesh, and ``make_static()`` makes a
     mesh's static fields with it, through uwtools' mpas_init driver.
+    ``make_ics()`` and ``make_lbcs()`` make a run's initial and lateral boundary
+    conditions, and ``forecast()`` runs the model from them, through uwtools'
+    MPAS driver.
     """
 
     # The GEOG datasets, which UCAR publishes at
@@ -678,7 +696,7 @@ class _ModelBehavior:
 
     @staticmethod
     async def _finished(future: Any, what: str) -> Dict[str, Any]:
-        """Wait for a run of ``_run_init`` and return its record.
+        """Wait for a run of ``_run_mpas`` and return its record.
 
         Raises
         ------
@@ -695,15 +713,16 @@ class _ModelBehavior:
         return made
 
     @python_task
-    def _run_init(
+    def _run_mpas(
         self,
         config: Dict[str, Any],
         run_dir: str,
         record: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Run a step of init_atmosphere on ``mpi``, in a new directory.
+        """Run init_atmosphere or the model on ``mpi``, in a new directory.
 
-        The new directory is beside ``run_dir`` and takes its place once the
+        The config's key says which uwtools driver runs: ``mpas_init`` for
+        init_atmosphere, and ``mpas`` for the model, atmosphere. The new directory is beside ``run_dir`` and takes its place once the
         step has made the files, so a run that fails leaves ``run_dir`` as it
         was. The files the config's output streams name with a path are
         written under temporary names beside them, and renamed once the step
@@ -712,14 +731,17 @@ class _ModelBehavior:
         ``{"error": ...}``, since the exception does not cross the executor as
         it is raised.
         """
+        from uwtools.api.mpas import MPAS
         from uwtools.api.mpas_init import MPASInit
 
+        key = "mpas" if "mpas" in config else "mpas_init"
+        program = {"mpas": "atmosphere", "mpas_init": "init_atmosphere"}[key]
         final = Path(run_dir)
         build = final.with_name(f".{final.name}.new-{uuid.uuid4().hex[:8]}")
         build.mkdir(parents=True)
         moves = []
         try:
-            for stream in config["mpas_init"]["streams"].values():
+            for stream in config[key]["streams"].values():
                 if stream["type"] == "output" and os.path.isabs(
                     stream["filename_template"]
                 ):
@@ -729,11 +751,11 @@ class _ModelBehavior:
                     )
                     moves.append((str(temp), str(name)))
                     stream["filename_template"] = str(temp)
-            config["mpas_init"]["rundir"] = str(build)
+            config[key]["rundir"] = str(build)
             cycle = dt.datetime.fromisoformat(
                 record.get("start", "2000-01-01T00:00:00")
             )
-            if "boundary_conditions" not in config["mpas_init"]:
+            if key == "mpas_init" and "boundary_conditions" not in config[key]:
                 # The driver requires boundary conditions, which the static step
                 # does not read
                 placeholder = build / "boundary"
@@ -745,10 +767,10 @@ class _ModelBehavior:
                     "offset": 0,
                     "path": str(placeholder),
                 }
-            driver = MPASInit(cycle=cycle, config=config)
+            driver = (MPAS if key == "mpas" else MPASInit)(cycle=cycle, config=config)
             if not driver.run().ready:
-                log = _static.tail(str(build / "log.init_atmosphere.0000.out"))
-                return {"error": f"init_atmosphere failed. The end of its log:\n{log}"}
+                log = _static.tail(str(build / f"log.{program}.0000.out"))
+                return {"error": f"{program} failed. The end of its log:\n{log}"}
             (build / f"{record['step']}.json").write_text(
                 json.dumps(record, indent=2) + "\n"
             )
@@ -920,7 +942,7 @@ class _ModelBehavior:
                 str(static),
                 str(ugwp_file) if ugwp else None,
             )
-            future = self._run_init(
+            future = self._run_mpas(
                 config,
                 str(run_dir),
                 record,
@@ -1089,7 +1111,7 @@ class _ModelBehavior:
                     "boundary_conditions": _initial.boundary(ungrib, 0),
                 }
             }
-            future = self._run_init(
+            future = self._run_mpas(
                 config,
                 str(run_dir),
                 record,
@@ -1165,20 +1187,8 @@ class _ModelBehavior:
         ungrib_path = self._path(request.get("ungrib"), "ungrib")
         overrides = _static.namelist_overrides(request)
         _static.reject_fixed(overrides, _initial.LBC_FIXED)
-        try:
-            ics = json.loads((ics_dir / "ics.json").read_text())
-            init = Path(ics["init"])
-            static = Path(ics["static"])
-            version = ics["mpas_version"]
-        except (OSError, ValueError, KeyError, TypeError):
-            raise ValueError(
-                f"{ics_dir} has no run of make_ics. Make the initial conditions first"
-            ) from None
-        if not init.is_file() or version != self.mpas_version:
-            raise ValueError(
-                f"The initial conditions in {ics_dir} are missing, or were made with "
-                f"MPAS {version}, not {self.mpas_version}"
-            )
+        ics = self._read_ics(ics_dir)
+        init, static = Path(ics["init"]), Path(ics["static"])
         graph = self._graph(static)
         ranks = self._init_ranks(request, static, graph, init)
         ungrib = _initial.read_ungrib(str(ungrib_path))
@@ -1239,7 +1249,7 @@ class _ModelBehavior:
                     "boundary_conditions": _initial.boundary(ungrib, hours),
                 }
             }
-            future = self._run_init(
+            future = self._run_mpas(
                 config,
                 str(run_dir),
                 record,
@@ -1247,6 +1257,293 @@ class _ModelBehavior:
                 chiltepin_task_geometry=self._geometry(ranks),
             )
             await self._finished(future, "Making lateral boundary conditions")
+            return {**result, "reused": False}
+
+    # Forecasts
+
+    def _read_ics(self, ics_dir: Path) -> Dict[str, Any]:
+        """Return the record of a run of ``make_ics``, checked to be usable.
+
+        Raises
+        ------
+        ValueError
+            If ``ics_dir`` has no run of ``make_ics``, its ``init.nc`` is not
+            there, or it was made with another MPAS version.
+        """
+        try:
+            ics = json.loads((ics_dir / "ics.json").read_text())
+            init = Path(ics["init"])
+            str(ics["static"])
+            version = ics["mpas_version"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise ValueError(
+                f"{ics_dir} has no run of make_ics. Make the initial conditions first"
+            ) from None
+        if not init.is_file() or version != self.mpas_version:
+            raise ValueError(
+                f"The initial conditions in {ics_dir} are missing, or were made with "
+                f"MPAS {version}, not {self.mpas_version}"
+            )
+        return ics
+
+    @staticmethod
+    def _hours(request: Dict[str, Any], key: str, default: Optional[int]) -> int:
+        """Return a request's whole number of hours, checked to be positive.
+
+        Raises
+        ------
+        ValueError
+            If it is missing and has no default, or is not a positive integer.
+        """
+        value = request.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(
+                f"{key} must be a positive whole number of hours, got {value!r}"
+            )
+        return value
+
+    @agent_action
+    async def forecast(
+        self, request: Dict[str, Any], overwrite: bool = False
+    ) -> Dict[str, Any]:
+        """Run MPAS-Atmosphere's model from a run's conditions, unless it has run.
+
+        The model, atmosphere, starts from the initial conditions ``make_ics``
+        made and, on a regional mesh, reads the lateral boundary conditions
+        ``make_lbcs`` made. It runs through uwtools' MPAS driver, on the ``mpi``
+        resource, with MPAS's default namelist and the ``mesoscale_reference``
+        physics suite, and writes history and diagnostics files in ``run_dir``.
+        MPAS is installed first if it is not installed.
+
+        The time step is the longest that divides an hour and is at most 6
+        seconds per kilometer of the mesh's finest spacing, unless the request
+        gives one, which is checked against that limit. The model runs in a new
+        directory beside ``run_dir``, which takes its place when it succeeds.
+        ``run_dir`` gets ``forecast.json``, which records what the run read and
+        made. A run of the same request, conditions and MPAS version is reused.
+
+        The agent reads the initial conditions' mesh spacing with netCDF4, so
+        it needs the ``mpas`` extra.
+
+        Parameters
+        ----------
+        request : dict
+            * ``ics``: the ``run_dir`` of the run's ``make_ics``
+            * ``lbcs``: the ``run_dir`` of the run's ``make_lbcs``, for a
+              regional mesh only, which must reach the end of the forecast
+            * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
+            * ``run_dir``: the directory to run the model in, such as
+              ``Experiment.step(cycle, "forecast")``
+            * ``length_hours``: the forecast's length, in hours
+            * ``history_interval_hours``: the hours between history files, by
+              default 6
+            * ``diagnostics_interval_hours``: the hours between diagnostics
+              files, by default 1
+            * ``time_step``: optionally, the time step, in seconds
+            * ``ranks``: the MPI ranks to run with, by default 1. More than one
+              needs the mesh's partition for that many ranks, from
+              ``partition_mesh``.
+            * ``geog_dir``: the GEOG data directory, as for ``install_geog()``,
+              which the UGWP non-stationary drag, ``config_ngw_scheme``, needs
+            * ``namelist``: optionally, namelist options, as
+              ``{group: {option: value}}``, which are not checked and override
+              MPAS's defaults, except the ones the request sets.
+        overwrite : bool, optional
+            Whether to run it again, even if it has run, by default False
+
+        Returns
+        -------
+        dict
+            The ``history`` and ``diagnostics`` files, in time order, the
+            ``run_dir``, the ``record`` and whether it was ``reused``
+
+        Raises
+        ------
+        ValueError
+            If the request is invalid, the conditions are not there or do not
+            fit the forecast, the time step is not stable, or ``ranks`` is more
+            than one and the mesh has no partition for it.
+        FileExistsError
+            If ``run_dir`` holds something that is not a run of a forecast.
+        RuntimeError
+            If a resource is not defined, MPAS or the GEOG data cannot be
+            installed, or the model fails. The message has the end of its log.
+        """
+        _static.check_request(request, FORECAST_KEYS, overwrite)
+        ics_dir = self._path(request.get("ics"), "ics")
+        mpas_dir = self._path(request.get("mpas_dir"), "mpas_dir")
+        run_dir = self._path(request.get("run_dir"), "run_dir")
+        length = self._hours(request, "length_hours", None)
+        history_hours = self._hours(request, "history_interval_hours", 6)
+        diagnostics_hours = self._hours(request, "diagnostics_interval_hours", 1)
+        overrides = _static.namelist_overrides(request)
+        _static.reject_fixed(overrides, _forecast.FIXED)
+        ics = self._read_ics(ics_dir)
+        init, static = Path(ics["init"]), Path(ics["static"])
+        graph = self._graph(static)
+        ranks = self._init_ranks(request, static, graph, init)
+        # Not in a thread: netCDF4 cannot read files in two threads at once, and
+        # this reads a number and the boundary mask
+        mesh = _forecast.mesh_of(str(init))
+        if "time_step" in request:
+            step = _forecast.check_step(request["time_step"], mesh["spacing_m"])
+        else:
+            step = _forecast.safe_step(mesh["spacing_m"])
+        start = dt.datetime.fromisoformat(ics["start"])
+        lbcs_dir = None
+        lbcs: Dict[str, Any] = {}
+        if mesh["regional"]:
+            if request.get("lbcs") is None:
+                raise ValueError(
+                    f"The mesh of {init} is regional, so the forecast needs lbcs, "
+                    "the run_dir of make_lbcs"
+                )
+            lbcs_dir = self._path(request.get("lbcs"), "lbcs")
+            try:
+                lbcs = json.loads((lbcs_dir / "lbcs.json").read_text())
+                files = [Path(name) for name in lbcs["lbcs"]]
+                lbc_hours = int(lbcs["step_hours"])
+                made_from = (lbcs["ics"], lbcs["ics_md5"])
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ValueError(
+                    f"{lbcs_dir} has no run of make_lbcs. Make the boundary "
+                    "conditions first"
+                ) from None
+            if made_from != (str(ics_dir), _static.md5(str(ics_dir / "ics.json"))):
+                raise ValueError(
+                    f"The boundary conditions in {lbcs_dir} were not made from the "
+                    f"initial conditions in {ics_dir}. Make them again with make_lbcs"
+                )
+            if not all(file.is_file() for file in files):
+                raise ValueError(f"The boundary conditions in {lbcs_dir} are missing")
+            if (len(files) - 1) * lbc_hours < length:
+                raise ValueError(
+                    f"The boundary conditions in {lbcs_dir} reach "
+                    f"{(len(files) - 1) * lbc_hours} hours, not the {length} of the "
+                    "forecast"
+                )
+        elif "lbcs" in request:
+            raise ValueError(
+                f"The mesh of {init} is global, so the forecast reads no lbcs"
+            )
+        namelist = _static.merge(
+            {
+                "nhyd_model": {"config_dt": float(step)},
+                "limited_area": {"config_apply_lbcs": mesh["regional"]},
+                "decomposition": {"config_block_decomp_file_prefix": f"{graph}.part."},
+            },
+            overrides,
+        )
+        uses = _forecast.ugwp(namelist)
+        orography = static.with_name(
+            static.name[: -len(".static.nc")] + ".ugwp_oro_data.nc"
+        )
+        if uses["orography"] and not orography.is_file():
+            raise ValueError(
+                f"The UGWP orographic drag reads {orography}, which is not there. "
+                "Make it with make_static and config_native_gwd_gsl_static"
+            )
+        geog_dir = None
+        if uses["non_stationary"]:
+            geog_dir = self._path(request.get("geog_dir"), "geog_dir")
+        history = [
+            run_dir / name
+            for name in _forecast.output_names(
+                "history", _forecast.output_times(start, length, history_hours)
+            )
+        ]
+        diagnostics = [
+            run_dir / name
+            for name in _forecast.output_names(
+                "diag", _forecast.output_times(start, length, diagnostics_hours)
+            )
+        ]
+        record = json.loads(
+            json.dumps(
+                {
+                    "step": "forecast",
+                    "mpas_version": self.mpas_version,
+                    "namelist": namelist,
+                    "ics": str(ics_dir),
+                    "ics_md5": _static.md5(str(ics_dir / "ics.json")),
+                    "lbcs": None if lbcs_dir is None else str(lbcs_dir),
+                    "lbcs_md5": None
+                    if lbcs_dir is None
+                    else _static.md5(str(lbcs_dir / "lbcs.json")),
+                    "ugwp_oro_data": str(orography) if uses["orography"] else None,
+                    "geog_dir": None if geog_dir is None else str(geog_dir),
+                    "start": ics["start"],
+                    "length_hours": length,
+                    "history_interval_hours": history_hours,
+                    "diagnostics_interval_hours": diagnostics_hours,
+                    "time_step": step,
+                    "history": [str(file) for file in history],
+                    "diagnostics": [str(file) for file in diagnostics],
+                }
+            )
+        )
+        record_path = run_dir / "forecast.json"
+        result = {
+            "history": record["history"],
+            "diagnostics": record["diagnostics"],
+            "run_dir": str(run_dir),
+            "record": str(record_path),
+        }
+        lock = self._install_locks.setdefault(f"init:{run_dir}", asyncio.Lock())
+        async with lock:
+            self._check_run_dir(run_dir, "forecast.json")
+            if not overwrite and self._init_reusable(
+                record_path, record, history + diagnostics
+            ):
+                return {**result, "reused": True}
+            self._require_resources("Running a forecast", "service", "compute", "mpi")
+            programs = await self.install_mpas(str(mpas_dir))
+            if geog_dir is not None:
+                await self.install_geog(str(geog_dir), ["ugwp_limb_tau"])
+            share = Path(programs["prefix"]) / "share" / "MPAS" / "core_atmosphere"
+            links = _forecast.tables(str(share))
+            config = {
+                "mpas": {
+                    "domain": "regional" if mesh["regional"] else "global",
+                    "execution": {
+                        "executable": programs["atmosphere"],
+                        "mpicmd": "$PARSL_MPI_PREFIX",
+                    },
+                    "length": length,
+                    "namelist": {
+                        "base_file": str(share / "namelist.atmosphere"),
+                        "update_values": namelist,
+                    },
+                    "streams": _forecast.streams(
+                        str(init),
+                        history_hours,
+                        diagnostics_hours,
+                        lbc_hours if mesh["regional"] else None,
+                        str(orography) if uses["orography"] else None,
+                        str(geog_dir / "ugwp_limb_tau.nc")
+                        if geog_dir is not None
+                        else None,
+                    ),
+                }
+            }
+            if mesh["regional"]:
+                # Every boundary file is linked, since the model reads the one
+                # after the end of a forecast that ends between two
+                links.update({file.name: str(file) for file in files})
+                config["mpas"]["lateral_boundary_conditions"] = {
+                    "interval_hours": lbc_hours,
+                    "offset": 0,
+                    "path": str(lbcs_dir),
+                }
+            config["mpas"]["files_to_link"] = links
+            future = self._run_mpas(
+                config,
+                str(run_dir),
+                record,
+                executor=["mpi"],
+                chiltepin_task_geometry=self._geometry(ranks),
+            )
+            await self._finished(future, "Running a forecast")
             return {**result, "reused": False}
 
     @staticmethod
