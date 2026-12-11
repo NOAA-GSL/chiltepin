@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Real static fields of a mesh, made by a launched model agent.
+"""Real static fields, initial and boundary conditions, by launched agents.
 
 Runs only with ``--config=<platform config>`` and ``CHILTEPIN_TEST_GEOG`` set to
 the directory of the GEOG data, which is downloaded into it if it is not there.
@@ -63,7 +63,6 @@ async def test_real_static_fields(
         "mpas_dir": str(experiment.tools / "mpas"),
         "geog_dir": GEOG,
         "run_dir": str(experiment.step("2024060112", "static")),
-        "ranks": 4,
     }
     static = grid.with_name("statictest.static.nc")
     ugwp = grid.with_name("statictest.ugwp_oro_data.nc")
@@ -80,9 +79,6 @@ async def test_real_static_fields(
 
         made = await model.make_static(request)
         again = await model.make_static(request)
-        # The partition for another number of ranks is not there
-        with pytest.raises(ValueError, match="partition_mesh"):
-            await model.make_static({**request, "ranks": 3})
         # Other options than the record's need overwrite
         with pytest.raises(FileExistsError, match="overwrite"):
             await model.make_static({**request, "namelist": OPTIONAL})
@@ -105,7 +101,7 @@ async def test_real_static_fields(
         "config_geog_data_path": f"{Path(GEOG)}/",
         **OPTIONAL["data_sources"],
     }
-    assert record["ranks"] == 4 and record["mpas_version"] == "8.4.2"
+    assert record["mpas_version"] == "8.4.2"
     assert (run / "static.json").is_file()
     assert (run / "log.init_atmosphere.0000.out").is_file()
     # The files are written under temporary names, which are all renamed
@@ -121,3 +117,115 @@ async def test_real_static_fields(
         assert result.data_model == "NETCDF3_64BIT_DATA"
     with Dataset(ugwp) as gwd:
         assert "oa1ls" in gwd.variables
+
+
+@pytest.mark.asyncio
+async def test_real_initial_and_boundary_conditions(
+    mesh_test_directory,
+    launch_mesh_agent,
+    launch_input_data_agent,
+    launch_wps_agent,
+    launch_model_agent,
+):
+    """Make a GFS run's conditions on the mesh, from its input data to the boundaries."""
+    experiment = Experiment(mesh_test_directory / "experiment")
+    cycle = "2024060112"
+    async with launch_input_data_agent("data") as data:
+        staged = await data.fetch_input_data(
+            {
+                "yyyymmddhh": cycle,
+                "ics_or_lbcs": "both",
+                "forecast_length": 6,
+                "lbc_interval_hours": 6,
+                "grid": "1p00",
+                "stores": ["aws"],
+                "output_path": str(experiment.root),
+            }
+        )
+    assert staged["complete"] is True
+    ungrib = experiment.step(cycle, "ungrib")
+    async with launch_wps_agent("wps") as wps:
+        await wps.run_ungrib(
+            {
+                "input_data": str(experiment.input_data(cycle)),
+                "run_dir": str(ungrib),
+                "wps_dir": str(experiment.tools / "wps"),
+            }
+        )
+    async with launch_mesh_agent("mesh-again") as mesher:
+        mesh = await mesher.generate_mesh(REGION, str(mesh_test_directory / "meshes"))
+    mpas_dir = str(experiment.tools / "mpas")
+    ics_dir = experiment.step(cycle, "make_ics")
+    lbcs_dir = experiment.step(cycle, "make_lbcs")
+    async with launch_model_agent("conditions", with_mpi=True) as model:
+        # The static fields are those the first test made, or are made now
+        static = await model.make_static(
+            {
+                "mesh": mesh["grid"],
+                "mpas_dir": mpas_dir,
+                "geog_dir": GEOG,
+                "run_dir": str(experiment.step(cycle, "static")),
+                "namelist": OPTIONAL,
+            }
+        )
+        ics_request = {
+            "static": static["static"],
+            "ungrib": str(ungrib / "ungrib.json"),
+            "mpas_dir": mpas_dir,
+            "run_dir": str(ics_dir),
+            "ranks": 4,
+        }
+        lbcs_request = {
+            "ics": str(ics_dir),
+            "ungrib": str(ungrib / "ungrib.json"),
+            "mpas_dir": mpas_dir,
+            "run_dir": str(lbcs_dir),
+            "ranks": 4,
+        }
+        # Too few first-guess levels fail in init_atmosphere, with the end of its log
+        with pytest.raises(RuntimeError, match="config_nfglevels"):
+            await model.make_ics(
+                {
+                    **ics_request,
+                    "run_dir": str(experiment.step(cycle, "make_ics-bad")),
+                    "namelist": {"dimensions": {"config_nfglevels": 5}},
+                }
+            )
+        assert not experiment.step(cycle, "make_ics-bad").exists()
+        with pytest.raises(ValueError, match="has no run of make_ics"):
+            await model.make_lbcs(lbcs_request)
+        ics = await model.make_ics(ics_request)
+        ics_again = await model.make_ics(ics_request)
+        lbcs = await model.make_lbcs(lbcs_request)
+        lbcs_again = await model.make_lbcs(lbcs_request)
+    assert ics["reused"] is False and ics_again["reused"] is True
+    assert lbcs["reused"] is False and lbcs_again["reused"] is True
+    assert ics["init"] == str(ics_dir / "init.nc")
+    assert lbcs["lbcs"] == [
+        str(lbcs_dir / "lbc.2024-06-01_12.00.00.nc"),
+        str(lbcs_dir / "lbc.2024-06-01_18.00.00.nc"),
+    ]
+    record = json.loads((ics_dir / "ics.json").read_text())
+    assert record["start"] == "2024-06-01T12:00:00"
+    assert record["namelist"]["dimensions"]["config_nvertlevels"] == 55
+    assert json.loads((lbcs_dir / "lbcs.json").read_text())["lbcs"] == lbcs["lbcs"]
+    # The runs are in their directories, and nothing else is beside them
+    assert (
+        sorted(path.name for path in ics_dir.parent.iterdir() if path.name[0] == ".")
+        == []
+    )
+    with Dataset(ics["init"]) as init, Dataset(static["static"]) as fields:
+        assert init.dimensions["nCells"].size == fields.dimensions["nCells"].size
+        assert init.dimensions["nVertLevels"].size == 55
+        # The static fields are kept, and the atmosphere and soil are there
+        assert set(fields.variables) <= set(init.variables)
+        for name in ("theta", "rho", "qv", "u", "zgrid", "tslb", "smois", "sst"):
+            assert name in init.variables
+        theta = init["theta"][:]
+        assert 200 < theta.min() and theta.max() < 1500
+        assert 0 <= init["qv"][:].min() and init["qv"][:].max() < 0.1
+        assert init.data_model == "NETCDF3_64BIT_DATA"
+    for name in lbcs["lbcs"]:
+        with Dataset(name) as lbc:
+            assert {"lbc_theta", "lbc_u", "lbc_qv", "lbc_rho"} <= set(lbc.variables)
+            assert lbc["lbc_theta"][:].min() > 200

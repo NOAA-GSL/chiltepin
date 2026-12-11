@@ -2,6 +2,7 @@
 """Helpers for making a mesh's static fields with MPAS's init_atmosphere."""
 
 import copy
+import hashlib
 from typing import Any, Dict, List, Optional
 
 
@@ -11,6 +12,51 @@ def merge(base: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str, Any]:
     for group, options in overrides.items():
         merged.setdefault(group, {}).update(copy.deepcopy(options))
     return merged
+
+
+def md5(path: str) -> str:
+    """Return a file's MD5, as hex."""
+    digest = hashlib.md5(usedforsecurity=False)
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_request(request: Any, keys: Any, overwrite: Any) -> None:
+    """Raise ValueError if a request or its ``overwrite`` is not valid."""
+    if not isinstance(overwrite, bool):
+        raise ValueError(f"overwrite must be True or False, got {overwrite!r}")
+    if not isinstance(request, dict):
+        raise ValueError(f"The request must be a dict, got {type(request).__name__}")
+    unknown = sorted(str(key) for key in request if key not in keys)
+    if unknown:
+        raise ValueError(
+            f"Unknown request keys: {', '.join(unknown)}. Valid keys: "
+            f"{', '.join(sorted(keys))}"
+        )
+
+
+def namelist_overrides(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a request's namelist options, checked to be ``{group: {option: value}}``."""
+    overrides = request.get("namelist", {})
+    if not isinstance(overrides, dict) or not all(
+        isinstance(group, str) and isinstance(options, dict)
+        for group, options in overrides.items()
+    ):
+        raise ValueError(
+            f"namelist must be {{group: {{option: value}}}}, got {overrides!r}"
+        )
+    return overrides
+
+
+def reject_fixed(overrides: Dict[str, Any], fixed: Any) -> None:
+    """Raise ValueError if overrides set an option that a step sets itself."""
+    for group, name in fixed:
+        if name in overrides.get(group, {}):
+            raise ValueError(
+                f"{group}.{name} is set by the agent, and cannot be overridden"
+            )
 
 
 def option(namelist: Dict[str, Any], group: str, name: str, default: Any) -> Any:

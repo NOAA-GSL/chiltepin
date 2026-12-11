@@ -102,13 +102,10 @@ def test_the_tail_of_a_log(tmp_path):
 # The action
 @pytest.fixture
 def mesh(tmp_path):
-    """Return a mesh directory with a grid, its graph and partitions for 4 and 8."""
+    """Return a mesh directory with a grid."""
     directory = tmp_path / "meshes" / "box"
     directory.mkdir(parents=True)
     (directory / "box.grid.nc").write_bytes(b"grid")
-    (directory / "box.graph.info").write_text("graph")
-    for ranks in (4, 8):
-        (directory / f"box.graph.info.part.{ranks}").write_text("part")
     return directory
 
 
@@ -145,7 +142,7 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
                     Path(stream["filename_template"]).write_text("made")
         return done_future(result=answer or record, error=error)
 
-    monkeypatch.setattr(behavior, "_run_static", Mock(side_effect=task))
+    monkeypatch.setattr(behavior, "_run_init", Mock(side_effect=task))
     seen["mpas"] = behavior.install_mpas
     seen["geog"] = behavior.install_geog
     return seen
@@ -155,7 +152,7 @@ async def test_static_fields_are_made_on_mpi(
     monkeypatch, behavior, mesh, request_for, tmp_path
 ):
     seen = stand_in(monkeypatch, behavior)
-    request = request_for(ranks=4)
+    request = request_for()
     result = await behavior.make_static(request)
     assert result == {
         "static": str(mesh / "box.static.nc"),
@@ -169,11 +166,11 @@ async def test_static_fields_are_made_on_mpi(
     ((args, kwargs),) = seen["task"]
     config, run_dir, record = args
     assert kwargs["executor"] == ["mpi"]
-    # All ranks on one node, unless the agent says how many go on each
+    # The step runs on one rank, as the MPAS user guide says
     assert kwargs["chiltepin_task_geometry"] == {
         "num_nodes": 1,
-        "num_ranks": 4,
-        "ranks_per_node": 4,
+        "num_ranks": 1,
+        "ranks_per_node": 1,
     }
     assert run_dir == str(tmp_path / "run" / "static")
     run = config["mpas_init"]
@@ -189,43 +186,12 @@ async def test_static_fields_are_made_on_mpi(
     assert namelist["preproc_stages"]["config_static_interp"] is True
     assert namelist["preproc_stages"]["config_native_gwd_static"] is True
     assert namelist["preproc_stages"]["config_met_interp"] is False
-    assert namelist["decomposition"] == {
-        "config_block_decomp_file_prefix": f"{mesh / 'box.graph.info'}.part."
-    }
+    assert "decomposition" not in namelist
     assert record["mpas_version"] == "8.4.2"
-    assert record["ranks"] == 4
+    assert "ranks" not in record
     assert record["ugwp_oro_data"] is None
     assert record["grid_md5"] == hashlib.md5(b"grid").hexdigest()
     assert record["namelist"] == namelist
-
-
-@pytest.mark.parametrize(
-    ("per_node", "ranks", "geometry"),
-    [
-        (None, 1, (1, 1, 1)),
-        (2, 4, (2, 4, 2)),
-        (3, 4, (2, 4, 3)),
-        (8, 4, (1, 4, 4)),
-    ],
-)
-async def test_ranks_go_on_the_nodes_the_agent_says(
-    monkeypatch, mesh, request_for, per_node, ranks, geometry
-):
-    monkeypatch.setattr(
-        _ModelBehavior,
-        "_configured_resources",
-        staticmethod(lambda: {"service", "compute", "mpi"}),
-    )
-    behavior = _ModelBehavior(ranks_per_node=per_node)
-    seen = stand_in(monkeypatch, behavior)
-    await behavior.make_static(request_for(ranks=ranks))
-    ((_, kwargs),) = seen["task"]
-    nodes, total, each = geometry
-    assert kwargs["chiltepin_task_geometry"] == {
-        "num_nodes": nodes,
-        "num_ranks": total,
-        "ranks_per_node": each,
-    }
 
 
 async def test_the_options_the_namelist_sets_choose_the_data_and_files(
@@ -247,8 +213,6 @@ async def test_the_options_the_namelist_sets_choose_the_data_and_files(
         mesh / "box.ugwp_oro_data.nc"
     )
     assert record["ugwp_oro_data"] == str(mesh / "box.ugwp_oro_data.nc")
-    # One rank needs no partition
-    assert kwargs["chiltepin_task_geometry"]["num_ranks"] == 1
 
 
 async def test_a_static_mesh_is_returned_as_made(behavior, mesh):
@@ -263,11 +227,7 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
     seen = stand_in(monkeypatch, behavior)
     link = mesh.parent / "link"
     link.symlink_to(mesh)
-    for name in ("box.graph.info",):
-        (mesh / name).write_text("graph")
-    result = await behavior.make_static(
-        request_for(mesh=str(link / "box.grid.nc"), ranks=4)
-    )
+    result = await behavior.make_static(request_for(mesh=str(link / "box.grid.nc")))
     assert result["static"] == str(link / "box.static.nc")
     ((args, _),) = seen["task"]
     assert args[0]["mpas_init"]["streams"]["input"]["filename_template"] == str(
@@ -284,10 +244,7 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
         ({"mpas_dir": ""}, "mpas_dir must be a non-empty path"),
         ({"geog_dir": None}, "geog_dir must be a non-empty path"),
         ({"run_dir": 3}, "run_dir must be a non-empty path"),
-        ({"ranks": 0}, "ranks must be a positive integer"),
-        ({"ranks": True}, "ranks must be a positive integer"),
-        ({"ranks": "4"}, "ranks must be a positive integer"),
-        ({"ranks": 3}, r"3 ranks need the mesh's partition .*part\.3.*partition_mesh"),
+        ({"ranks": 4}, "Unknown request keys: ranks"),
         ({"namelist": []}, "namelist must be"),
         ({"namelist": {"g": 1}}, "namelist must be"),
         ({"namelist": {1: {}}}, "namelist must be"),
@@ -299,10 +256,6 @@ async def test_the_paths_are_not_resolved(monkeypatch, behavior, mesh, request_f
         (
             {"namelist": {"nhyd_model": {"config_init_case": 8}}},
             "nhyd_model.config_init_case is set by the agent",
-        ),
-        (
-            {"namelist": {"decomposition": {"config_block_decomp_file_prefix": "p"}}},
-            "decomposition.config_block_decomp_file_prefix is set by the agent",
         ),
     ],
 )
@@ -497,7 +450,8 @@ class FakeInit:
         if ready:
             for stream in self.config["mpas_init"]["streams"].values():
                 if stream["type"] == "output":
-                    Path(stream["filename_template"]).write_text("made")
+                    # A relative name is in the run directory
+                    (rundir / stream["filename_template"]).write_text("made")
         return Mock(ready=ready)
 
 
@@ -520,14 +474,14 @@ def task_arguments(tmp_path):
         "input": {"type": "input", "filename_template": str(mesh / "a.grid.nc")},
     }
     config = {"mpas_init": {"execution": {}, "streams": streams}}
-    record = {"ranks": 4}
+    record = {"step": "static"}
     return config, str(tmp_path / "run" / "static"), record
 
 
 def test_the_task_runs_the_step_beside_the_run_dir(fake_init, behavior, tmp_path):
     args = task_arguments(tmp_path)
-    record = _ModelBehavior._run_static.func(behavior, *args)
-    assert record == {"ranks": 4}
+    record = _ModelBehavior._run_init.func(behavior, *args)
+    assert record == {"step": "static"}
     (driver,) = fake_init.runs
     assert driver.cycle.year == 2000
     config = driver.config["mpas_init"]
@@ -557,7 +511,7 @@ def test_the_task_replaces_an_earlier_run(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    _ModelBehavior._run_static.func(behavior, *args)
+    _ModelBehavior._run_init.func(behavior, *args)
     assert sorted(path.name for path in run.iterdir()) == [
         "boundary",
         "log.init_atmosphere.0000.out",
@@ -582,7 +536,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
         return original(self, target)
 
     monkeypatch.setattr(Path, "rename", rename)
-    answer = _ModelBehavior._run_static.func(behavior, *args)
+    answer = _ModelBehavior._run_init.func(behavior, *args)
     assert answer == {"error": "OSError: cannot"}
     assert (run / "old").read_text() == "from before"
     assert sorted(path.name for path in run.parent.iterdir()) == ["static"]
@@ -596,7 +550,7 @@ def test_the_task_puts_an_earlier_run_back_if_it_cannot_swap(
 def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path):
     fake_init.behaviour = {"ready": False}
     args = task_arguments(tmp_path)
-    answer = _ModelBehavior._run_static.func(behavior, *args)
+    answer = _ModelBehavior._run_init.func(behavior, *args)
     assert answer["error"].startswith(
         "init_atmosphere failed. The end of its log:\nthe log"
     )
@@ -611,7 +565,7 @@ def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
     run = Path(args[1])
     run.mkdir(parents=True)
     (run / "old").write_text("from before")
-    assert "error" in _ModelBehavior._run_static.func(behavior, *args)
+    assert "error" in _ModelBehavior._run_init.func(behavior, *args)
     assert (run / "old").read_text() == "from before"
 
 
@@ -624,3 +578,34 @@ async def test_requests_for_one_mesh_wait_for_each_other(
     )
     assert sorted(result["reused"] for result in results) == [False, True, True]
     assert len(seen["task"]) == 1
+
+
+def test_the_task_keeps_files_with_relative_names_in_the_run_dir(
+    fake_init, behavior, tmp_path
+):
+    run = tmp_path / "run" / "ics"
+    config = {
+        "mpas_init": {
+            "execution": {},
+            "streams": {
+                "input": {"type": "input", "filename_template": "/m/static.nc"},
+                "output": {"type": "output", "filename_template": "init.nc"},
+            },
+            "boundary_conditions": {"path": "/u", "length": 0},
+        }
+    }
+    record = {"step": "ics", "start": "2024-06-01T12:00:00"}
+    assert _ModelBehavior._run_init.func(behavior, config, str(run), record) == record
+    (driver,) = fake_init.runs
+    assert driver.cycle.isoformat() == "2024-06-01T12:00:00"
+    # The boundary conditions are the config's own, and the file is not renamed
+    given = driver.config["mpas_init"]
+    assert given["boundary_conditions"] == {"path": "/u", "length": 0}
+    assert given["streams"]["output"]["filename_template"] == "init.nc"
+    assert sorted(path.name for path in run.iterdir()) == [
+        "ics.json",
+        "init.nc",
+        "log.init_atmosphere.0000.out",
+        "namelist.init_atmosphere",
+    ]
+    assert sorted(path.name for path in run.parent.iterdir()) == ["ics"]
