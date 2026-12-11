@@ -146,6 +146,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     vertical levels and first-guess options from the initial conditions. Each run is in a new
     directory that replaces `run_dir` once the step succeeds, and an identical request is
     reused. Only GFS data is supported, since MPAS could not read the RAP and HRRR files
+  - `forecast` runs the model from the initial conditions and, on a regional mesh, the boundary
+    conditions, on the `mpi` resource, through uwtools' MPAS driver, with the `mesoscale_reference`
+    physics suite, and writes history and diagnostics files at the request's intervals. The
+    time step is checked to divide an hour and to be at most 6 s per km of the mesh's spacing,
+    and by default is the longest that does. The UGWP drag options read the mesh's
+    `ugwp_oro_data` file and the GEOG data's `ugwp_limb_tau.nc`. The agent needs the `mpas`
+    extra for it
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files

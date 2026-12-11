@@ -150,6 +150,9 @@ def boundary(ungrib: Dict[str, Any], length_hours: int) -> Dict[str, Any]:
     return {
         "interval_hours": ungrib["step_hours"],
         "length": length_hours,
+        # The intermediate files are named by valid time, from the run's start,
+        # whatever offset the input data agent fetched them with, so there is
+        # no offset between them and the run
         "offset": 0,
         "path": ungrib["directory"],
     }

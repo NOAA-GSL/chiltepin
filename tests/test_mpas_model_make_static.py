@@ -127,7 +127,7 @@ async def test_real_initial_and_boundary_conditions(
     launch_wps_agent,
     launch_model_agent,
 ):
-    """Make a GFS run's conditions on the mesh, from its input data to the boundaries."""
+    """Make a GFS run's conditions on the mesh, from its input data, and forecasts."""
     experiment = Experiment(mesh_test_directory / "experiment")
     cycle = "2024060112"
     async with launch_input_data_agent("data") as data:
@@ -198,6 +198,35 @@ async def test_real_initial_and_boundary_conditions(
         ics_again = await model.make_ics(ics_request)
         lbcs = await model.make_lbcs(lbcs_request)
         lbcs_again = await model.make_lbcs(lbcs_request)
+        forecast_request = {
+            "ics": str(ics_dir),
+            "lbcs": str(lbcs_dir),
+            "mpas_dir": mpas_dir,
+            "run_dir": str(experiment.step(cycle, "forecast")),
+            "length_hours": 6,
+            "history_interval_hours": 3,
+            "ranks": 4,
+        }
+        # A time step that is not stable on the 50 km mesh is refused
+        with pytest.raises(ValueError, match="is not stable"):
+            await model.forecast({**forecast_request, "time_step": 600})
+        forecast = await model.forecast(forecast_request)
+        forecast_again = await model.forecast(forecast_request)
+        # The UGWP drag reads the static step's orography file and the GEOG
+        # data's non-stationary table
+        ugwp = await model.forecast(
+            {
+                **forecast_request,
+                "run_dir": str(experiment.step(cycle, "forecast-ugwp")),
+                "geog_dir": GEOG,
+                "namelist": {
+                    "physics": {
+                        "config_gwdo_scheme": "bl_ugwp_gwdo",
+                        "config_ngw_scheme": True,
+                    }
+                },
+            }
+        )
     assert ics["reused"] is False and ics_again["reused"] is True
     assert lbcs["reused"] is False and lbcs_again["reused"] is True
     assert ics["init"] == str(ics_dir / "init.nc")
@@ -215,7 +244,8 @@ async def test_real_initial_and_boundary_conditions(
         == []
     )
     with Dataset(ics["init"]) as init, Dataset(static["static"]) as fields:
-        assert init.dimensions["nCells"].size == fields.dimensions["nCells"].size
+        fields_cells = fields.dimensions["nCells"].size
+        assert init.dimensions["nCells"].size == fields_cells
         assert init.dimensions["nVertLevels"].size == 55
         # The static fields are kept, and the atmosphere and soil are there
         assert set(fields.variables) <= set(init.variables)
@@ -229,3 +259,21 @@ async def test_real_initial_and_boundary_conditions(
         with Dataset(name) as lbc:
             assert {"lbc_theta", "lbc_u", "lbc_qv", "lbc_rho"} <= set(lbc.variables)
             assert lbc["lbc_theta"][:].min() > 200
+    assert forecast["reused"] is False and forecast_again["reused"] is True
+    run = experiment.step(cycle, "forecast")
+    assert forecast["history"] == [
+        str(run / f"history.2024-06-01_{hour}.00.00.nc") for hour in (12, 15, 18)
+    ]
+    assert len(forecast["diagnostics"]) == 7
+    record = json.loads((run / "forecast.json").read_text())
+    # The largest divisor of an hour at most 6 s per km of about 50 km
+    assert record["time_step"] in (240, 300)
+    for result in (forecast, ugwp):
+        with Dataset(result["history"][-1]) as history:
+            assert history.dimensions["nCells"].size == fields_cells
+            assert 200 < history["t2m"][:].min() and history["t2m"][:].max() < 340
+            assert 50000 < history["surface_pressure"][:].min()
+    log = (
+        experiment.step(cycle, "forecast-ugwp") / "log.atmosphere.0000.out"
+    ).read_text()
+    assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

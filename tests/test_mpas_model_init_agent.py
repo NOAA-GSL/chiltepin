@@ -96,7 +96,7 @@ def stand_in(monkeypatch, behavior, answer=None, error=None):
             (run / f"{record['step']}.json").write_text(json.dumps(record))
         return done_future(result=answer or record, error=error)
 
-    monkeypatch.setattr(behavior, "_run_init", Mock(side_effect=task))
+    monkeypatch.setattr(behavior, "_run_mpas", Mock(side_effect=task))
     seen["mpas"] = behavior.install_mpas
     return seen
 
