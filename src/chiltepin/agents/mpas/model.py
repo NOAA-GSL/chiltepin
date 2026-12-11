@@ -645,7 +645,54 @@ class _ModelBehavior:
                     )
             return {"geog_dir": str(directory), "datasets": names}
 
-    # Making static fields
+    # Running init_atmosphere
+
+    @staticmethod
+    def _check_run_dir(run_dir: Path, record_name: str) -> None:
+        """Refuse a ``run_dir`` that holds something other than a run of the step.
+
+        Raises
+        ------
+        FileExistsError
+            If ``run_dir`` is a file, or a directory that is not empty and has
+            no ``record_name``.
+        """
+        if run_dir.exists() and not (run_dir / record_name).is_file():
+            if not run_dir.is_dir() or any(run_dir.iterdir()):
+                raise FileExistsError(
+                    f"{run_dir} holds something that is not a run of this step, so "
+                    "it is not replaced. Choose another run_dir, or empty it"
+                )
+
+    def _geometry(self, ranks: int) -> Dict[str, int]:
+        """Return the task geometry of a run on ``ranks`` ranks of ``mpi``.
+
+        The ranks go on as few nodes as ``ranks_per_node`` allows, or on one.
+        """
+        per_node = min(self.ranks_per_node or ranks, ranks)
+        return {
+            "num_nodes": -(-ranks // per_node),
+            "num_ranks": ranks,
+            "ranks_per_node": per_node,
+        }
+
+    @staticmethod
+    async def _finished(future: Any, what: str) -> Dict[str, Any]:
+        """Wait for a run of ``_run_init`` and return its record.
+
+        Raises
+        ------
+        RuntimeError
+            If the task fails, or init_atmosphere does, as ``"<what> failed:
+            ..."``, with the end of its log.
+        """
+        try:
+            made = await asyncio.wrap_future(future)
+        except Exception as e:
+            raise RuntimeError(f"{what} failed: {e}") from e
+        if "error" in made:
+            raise RuntimeError(f"{what} failed: {made['error']}")
+        return made
 
     @python_task
     def _run_init(
@@ -727,6 +774,8 @@ class _ModelBehavior:
                 shutil.rmtree(build, ignore_errors=True)
             for temp, _ in moves:
                 Path(temp).unlink(missing_ok=True)
+
+    # Making static fields
 
     @agent_action
     async def make_static(
@@ -830,12 +879,7 @@ class _ModelBehavior:
             )
         lock = self._install_locks.setdefault(f"static:{mesh}", asyncio.Lock())
         async with lock:
-            if run_dir.exists() and not (run_dir / "static.json").is_file():
-                if not run_dir.is_dir() or any(run_dir.iterdir()):
-                    raise FileExistsError(
-                        f"{run_dir} holds something that is not a run of this step, so "
-                        "it is not replaced. Choose another run_dir, or empty it"
-                    )
+            self._check_run_dir(run_dir, "static.json")
             record = json.loads(
                 json.dumps(
                     {
@@ -884,18 +928,9 @@ class _ModelBehavior:
                 # The MPAS user guide says to run the static step on one task,
                 # which is no slower than on more, as it is limited by reading
                 # the data
-                chiltepin_task_geometry={
-                    "num_nodes": 1,
-                    "num_ranks": 1,
-                    "ranks_per_node": 1,
-                },
+                chiltepin_task_geometry=self._geometry(1),
             )
-            try:
-                made = await asyncio.wrap_future(future)
-            except Exception as e:
-                raise RuntimeError(f"Making static fields failed: {e}") from e
-            if "error" in made:
-                raise RuntimeError(f"Making static fields failed: {made['error']}")
+            await self._finished(future, "Making static fields")
             record_path.write_text(json.dumps(record, indent=2) + "\n")
             return {**result, "reused": False}
 
@@ -944,66 +979,6 @@ class _ModelBehavior:
         except (OSError, ValueError):
             return False
         return record == wanted and all(file.is_file() for file in files)
-
-    async def _init_step(
-        self,
-        mpas_dir: Path,
-        run_dir: Path,
-        ranks: int,
-        config: Dict[str, Any],
-        record: Dict[str, Any],
-        files: List[Path],
-        overwrite: bool,
-    ) -> bool:
-        """Run a step of init_atmosphere unless it has run, and return whether it had.
-
-        Requests for one run directory wait for each other.
-
-        Raises
-        ------
-        FileExistsError
-            If ``run_dir`` holds something that is not a run of the step.
-        RuntimeError
-            If a resource is not defined, MPAS cannot be installed, or the step
-            fails.
-        """
-        step = record["step"]
-        what = {"ics": "initial conditions", "lbcs": "lateral boundary conditions"}[
-            step
-        ]
-        record_path = run_dir / f"{step}.json"
-        lock = self._install_locks.setdefault(f"init:{run_dir}", asyncio.Lock())
-        async with lock:
-            if run_dir.exists() and not record_path.is_file():
-                if not run_dir.is_dir() or any(run_dir.iterdir()):
-                    raise FileExistsError(
-                        f"{run_dir} holds something that is not a run of this step, so "
-                        "it is not replaced. Choose another run_dir, or empty it"
-                    )
-            if not overwrite and self._init_reusable(record_path, record, files):
-                return True
-            self._require_resources(f"Making {what}", "service", "compute", "mpi")
-            programs = await self.install_mpas(str(mpas_dir))
-            config["mpas_init"]["execution"]["executable"] = programs["init_atmosphere"]
-            per_node = min(self.ranks_per_node or ranks, ranks)
-            future = self._run_init(
-                config,
-                str(run_dir),
-                record,
-                executor=["mpi"],
-                chiltepin_task_geometry={
-                    "num_nodes": -(-ranks // per_node),
-                    "num_ranks": ranks,
-                    "ranks_per_node": per_node,
-                },
-            )
-            try:
-                made = await asyncio.wrap_future(future)
-            except Exception as e:
-                raise RuntimeError(f"Making {what} failed: {e}") from e
-            if "error" in made:
-                raise RuntimeError(f"Making {what} failed: {made['error']}")
-            return False
 
     @agent_action
     async def make_ics(
@@ -1087,24 +1062,42 @@ class _ModelBehavior:
                 }
             )
         )
-        config = {
-            "mpas_init": {
-                "execution": {"mpicmd": "$PARSL_MPI_PREFIX"},
-                "namelist": {"update_values": namelist},
-                "streams": _initial.ics_streams(str(static)),
-                "boundary_conditions": _initial.boundary(ungrib, 0),
-            }
-        }
-        reused = await self._init_step(
-            mpas_dir, run_dir, ranks, config, record, [init], overwrite
-        )
-        return {
+        record_path = run_dir / "ics.json"
+        result = {
             "init": str(init),
             "static": str(static),
             "run_dir": str(run_dir),
-            "record": str(run_dir / "ics.json"),
-            "reused": reused,
+            "record": str(record_path),
         }
+        lock = self._install_locks.setdefault(f"init:{run_dir}", asyncio.Lock())
+        async with lock:
+            self._check_run_dir(run_dir, "ics.json")
+            if not overwrite and self._init_reusable(record_path, record, [init]):
+                return {**result, "reused": True}
+            self._require_resources(
+                "Making initial conditions", "service", "compute", "mpi"
+            )
+            programs = await self.install_mpas(str(mpas_dir))
+            config = {
+                "mpas_init": {
+                    "execution": {
+                        "executable": programs["init_atmosphere"],
+                        "mpicmd": "$PARSL_MPI_PREFIX",
+                    },
+                    "namelist": {"update_values": namelist},
+                    "streams": _initial.ics_streams(str(static)),
+                    "boundary_conditions": _initial.boundary(ungrib, 0),
+                }
+            }
+            future = self._run_init(
+                config,
+                str(run_dir),
+                record,
+                executor=["mpi"],
+                chiltepin_task_geometry=self._geometry(ranks),
+            )
+            await self._finished(future, "Making initial conditions")
+            return {**result, "reused": False}
 
     @agent_action
     async def make_lbcs(
@@ -1219,24 +1212,42 @@ class _ModelBehavior:
                 }
             )
         )
-        config = {
-            "mpas_init": {
-                "execution": {"mpicmd": "$PARSL_MPI_PREFIX"},
-                "namelist": {"update_values": namelist},
-                "streams": _initial.lbcs_streams(str(init), step),
-                "boundary_conditions": _initial.boundary(ungrib, hours),
-            }
-        }
-        reused = await self._init_step(
-            mpas_dir, run_dir, ranks, config, record, files, overwrite
-        )
-        return {
+        record_path = run_dir / "lbcs.json"
+        result = {
             "lbcs": [str(file) for file in files],
             "ics": str(init),
             "run_dir": str(run_dir),
-            "record": str(run_dir / "lbcs.json"),
-            "reused": reused,
+            "record": str(record_path),
         }
+        lock = self._install_locks.setdefault(f"init:{run_dir}", asyncio.Lock())
+        async with lock:
+            self._check_run_dir(run_dir, "lbcs.json")
+            if not overwrite and self._init_reusable(record_path, record, files):
+                return {**result, "reused": True}
+            self._require_resources(
+                "Making lateral boundary conditions", "service", "compute", "mpi"
+            )
+            programs = await self.install_mpas(str(mpas_dir))
+            config = {
+                "mpas_init": {
+                    "execution": {
+                        "executable": programs["init_atmosphere"],
+                        "mpicmd": "$PARSL_MPI_PREFIX",
+                    },
+                    "namelist": {"update_values": namelist},
+                    "streams": _initial.lbcs_streams(str(init), step),
+                    "boundary_conditions": _initial.boundary(ungrib, hours),
+                }
+            }
+            future = self._run_init(
+                config,
+                str(run_dir),
+                record,
+                executor=["mpi"],
+                chiltepin_task_geometry=self._geometry(ranks),
+            )
+            await self._finished(future, "Making lateral boundary conditions")
+            return {**result, "reused": False}
 
     @staticmethod
     def _static_reusable(
