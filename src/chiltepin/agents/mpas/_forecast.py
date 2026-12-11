@@ -12,6 +12,11 @@ SECONDS_PER_KM = 6
 # such as 9,986 m for 10 km, so the limit allows this much more
 _TOLERANCE = 1.01
 
+# The variables history files have besides those of MPAS's default list:
+# MPASSIT, which interpolates them to a regular grid, reads the soil layers'
+# depths and the terrain from them
+HISTORY_EXTRA = ("zs", "dzs", "ter")
+
 # The files of the install's share/MPAS/core_atmosphere that uwtools writes
 # itself, which are not linked into a run
 _WRITTEN = ("namelist.atmosphere", "streams.atmosphere")
@@ -149,6 +154,9 @@ def streams(
             "files": [files],
         }
 
+    history = output("history", history_hours, "stream_list.atmosphere.output")
+    history["vars"] = list(HISTORY_EXTRA)
+
     def read_once(path: str) -> Dict[str, Any]:
         return {
             "filename_template": path,
@@ -159,7 +167,7 @@ def streams(
 
     result = {
         "input": read_once(init),
-        "output": output("history", history_hours, "stream_list.atmosphere.output"),
+        "output": history,
         "diagnostics": output(
             "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
         ),

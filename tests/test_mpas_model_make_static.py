@@ -273,6 +273,8 @@ async def test_real_initial_and_boundary_conditions(
             assert history.dimensions["nCells"].size == fields_cells
             assert 200 < history["t2m"][:].min() and history["t2m"][:].max() < 340
             assert 50000 < history["surface_pressure"][:].min()
+            # MPASSIT reads the soil layers and terrain from history files
+            assert {"zs", "dzs", "ter"} <= set(history.variables)
     log = (
         experiment.step(cycle, "forecast-ugwp") / "log.atmosphere.0000.out"
     ).read_text()

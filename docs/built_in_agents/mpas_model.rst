@@ -352,8 +352,11 @@ of ``make_lbcs``, through uwtools' MPAS driver. It starts from MPAS's default
 namelist, with the ``mesoscale_reference`` physics suite, and links the
 physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
-``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``, as CDF-5, from the start of the
-forecast every interval, up to the last whole interval. For a file at the end,
+``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
+variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
+layers' depths and the terrain, which MPASSIT reads. The files are CDF-5,
+written from the start of the forecast every interval, up to the last whole
+interval. For a file at the end,
 choose a length that is a multiple of the interval: a 4 hour forecast with
 6 hourly history writes only the first. The model runs in a new directory beside
 ``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
