@@ -187,6 +187,16 @@ Some options read optional datasets, which ``datasets`` adds to the bundle:
 its options read, and ``install_geog`` returns the ``geog_dir`` and the
 ``datasets`` it has.
 
+Failures
+--------
+
+When ``init_atmosphere`` or the model fails, each MPI rank that reports an
+error writes it to a file of its own, ``log.<program>.NNNN.err``, and the
+message of the ``RuntimeError`` is the first of them. The error may not be at
+the end of the first rank's log, ``log.<program>.0000.out``, since the first
+rank to stop ends the run, so that log's end is used only when no rank wrote
+an error.
+
 Static Fields
 -------------
 
@@ -220,7 +230,7 @@ tasks would not make that faster. A request has these keys:
    ``config_block_decomp_file_prefix``, which raise ``ValueError``. The options are
    not checked, by the agent or by uwtools, so an option in the wrong group, or
    a misspelled one, fails in ``init_atmosphere``, which reads the namelist
-   first, and the error has the end of its log.
+   first, and the error has its message.
 
 The agent's options are ``config_init_case = 7`` for the static step,
 ``config_static_interp`` and ``config_native_gwd_static``, and the other steps
@@ -271,8 +281,8 @@ that fails leaves ``run_dir`` as it was. ``run_dir`` gets ``ics.json`` or
 ``lbcs.json``, which records the MPAS version, the options, and the MD5 of
 ``ungrib.json`` and of the static file, or, for the boundary conditions, of
 ``ics.json``, and a request is reused if all of them are the same and the
-files are there. The intermediate files must still be there to reuse a run. A failure raises ``RuntimeError`` with the end of
-``init_atmosphere``'s log. Both steps take seconds on a small mesh.
+files are there. The intermediate files must still be there to reuse a run. A failure raises ``RuntimeError`` with ``init_atmosphere``'s
+errors, or the end of its log. Both steps take seconds on a small mesh.
 
 ``make_ics``
    Interpolates the first-guess fields of the first time of ungrib's output to
@@ -352,15 +362,18 @@ of ``make_lbcs``, through uwtools' MPAS driver. It starts from MPAS's default
 namelist, with the ``mesoscale_reference`` physics suite, and links the
 physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
-``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``, as CDF-5, from the start of the
-forecast every interval, up to the last whole interval. For a file at the end,
+``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
+variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
+layers' depths and the terrain, which MPASSIT reads. The files are CDF-5,
+written from the start of the forecast every interval, up to the last whole
+interval. For a file at the end,
 choose a length that is a multiple of the interval: a 4 hour forecast with
 6 hourly history writes only the first. The model runs in a new directory beside
 ``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
 ``forecast.json``, which records the MPAS version, the options, the time step,
 the intervals, the MD5 of ``ics.json`` and ``lbcs.json``, and the files, and a
 request is reused if all of them are the same and the files are there. A
-failure raises ``RuntimeError`` with the end of the model's log. A 6 hour
+failure raises ``RuntimeError`` with the model's errors, or the end of its log. A 6 hour
 forecast on a 10 km mesh of 6,000 cells takes about 15 minutes on 4 ranks.
 
 The request has these keys:

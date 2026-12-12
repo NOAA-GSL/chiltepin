@@ -290,7 +290,7 @@ builds stood in, except the last:
   Services, about 90 MB, a WPS agent builds WPS and runs ``ungrib``, and the
   model agent runs ``init_atmosphere`` on 4 ranks for each step, and again
   to check they are reused. It also checks that too few first-guess levels fail
-  with the end of the log. Then it runs two 6 hour forecasts on 4 ranks, one
+  with MPAS's error. Then it runs two 6 hour forecasts on 4 ranks, one
   with the UGWP drag, checks a forecast is reused, and that an unstable time
   step is refused. CI sets the variable on the latest Python only.
 

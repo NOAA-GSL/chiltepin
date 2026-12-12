@@ -702,7 +702,7 @@ class _ModelBehavior:
         ------
         RuntimeError
             If the task fails, or init_atmosphere does, as ``"<what> failed:
-            ..."``, with the end of its log.
+            ..."``, with its errors, or the end of its log.
         """
         try:
             made = await asyncio.wrap_future(future)
@@ -769,6 +769,13 @@ class _ModelBehavior:
                 }
             driver = (MPAS if key == "mpas" else MPASInit)(cycle=cycle, config=config)
             if not driver.run().ready:
+                # Each rank that reports an error writes it to an .err file of
+                # its own. The error may never reach the first rank's log,
+                # since the first rank to stop ends the whole run.
+                errors = sorted(build.glob(f"log.{program}.*.err"))
+                if errors:
+                    log = _static.tail(str(errors[0]))
+                    return {"error": f"{program} failed. Its errors:\n{log}"}
                 log = _static.tail(str(build / f"log.{program}.0000.out"))
                 return {"error": f"{program} failed. The end of its log:\n{log}"}
             (build / f"{record['step']}.json").write_text(
@@ -852,7 +859,7 @@ class _ModelBehavior:
             ``run_dir`` holds something that is not a run of this step.
         RuntimeError
             If a resource is not defined, MPAS or the data cannot be installed,
-            or init_atmosphere fails. The message has the end of its log.
+            or init_atmosphere fails. The message has its errors, or the end of its log.
         """
         _static.check_request(request, STATIC_KEYS, overwrite)
         mesh = self._path(request.get("mesh"), "mesh")
@@ -1053,7 +1060,7 @@ class _ModelBehavior:
             If ``run_dir`` holds something that is not a run of this step.
         RuntimeError
             If a resource is not defined, MPAS cannot be installed, or
-            init_atmosphere fails. The message has the end of its log.
+            init_atmosphere fails. The message has its errors, or the end of its log.
         """
         _static.check_request(request, ICS_KEYS, overwrite)
         static = self._path(request.get("static"), "static")
@@ -1178,7 +1185,7 @@ class _ModelBehavior:
             If ``run_dir`` holds something that is not a run of this step.
         RuntimeError
             If a resource is not defined, MPAS cannot be installed, or
-            init_atmosphere fails. The message has the end of its log.
+            init_atmosphere fails. The message has its errors, or the end of its log.
         """
         _static.check_request(request, LBCS_KEYS, overwrite)
         ics_dir = self._path(request.get("ics"), "ics")
@@ -1369,7 +1376,7 @@ class _ModelBehavior:
             If ``run_dir`` holds something that is not a run of a forecast.
         RuntimeError
             If a resource is not defined, MPAS or the GEOG data cannot be
-            installed, or the model fails. The message has the end of its log.
+            installed, or the model fails. The message has its errors, or the end of its log.
         """
         _static.check_request(request, FORECAST_KEYS, overwrite)
         ics_dir = self._path(request.get("ics"), "ics")

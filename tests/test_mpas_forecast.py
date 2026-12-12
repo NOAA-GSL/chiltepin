@@ -121,6 +121,9 @@ def test_the_streams():
     assert streams["output"]["output_interval"] == "3:00:00"
     assert streams["output"]["filename_template"] == "history.$Y-$M-$D_$h.$m.$s.nc"
     assert streams["output"]["files"] == ["stream_list.atmosphere.output"]
+    # With the variables MPASSIT reads besides MPAS's list
+    assert streams["output"]["vars"] == ["zs", "dzs", "ter"]
+    assert "vars" not in streams["diagnostics"]
     assert streams["diagnostics"]["output_interval"] == "1:00:00"
     assert streams["diagnostics"]["filename_template"] == "diag.$Y-$M-$D_$h.$m.$s.nc"
     everything = _forecast.streams("/r/init.nc", 6, 1, 6, "/m/u.nc", "/g/tau.nc")
