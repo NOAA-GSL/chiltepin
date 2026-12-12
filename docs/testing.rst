@@ -283,16 +283,22 @@ builds stood in, except the last:
   ``init_atmosphere`` on the ``mpi`` resource, which needs MPI and PnetCDF
   there. It also makes the files with the optional datasets, and checks an
   option in the wrong namelist group fails with the log's end. Each run takes
-  about four minutes, since reading the data dominates even a small mesh.
-  A second test makes a GFS run's initial and lateral boundary conditions on
-  the same mesh, with the static fields of the first. A launched input data
-  agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
-  Services, about 90 MB, a WPS agent builds WPS and runs ``ungrib``, and the
-  model agent runs ``init_atmosphere`` on 4 ranks for each step, and again
-  to check they are reused. It also checks that too few first-guess levels fail
-  with MPAS's error. Then it runs two 6 hour forecasts on 4 ranks, one
-  with the UGWP drag, checks a forecast is reused, and that an unstable time
-  step is refused. CI sets the variable on the latest Python only.
+  about four minutes, since reading the data dominates even a small mesh. CI
+  sets the variable on the latest Python only.
+* ``test_experiment_manifest.py`` and ``test_mpas_experiment_agent.py`` - The
+  record of an experiment's steps, and the MPAS experiment agent's
+  ``run_experiment``, with the step agents' handles stood in.
+* ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
+  experiment agent through launched mesh, input data, WPS and model agents,
+  which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
+  ``test_mpas_model_make_static.py`` does. The input data agent's ``service``
+  resource downloads two 1 degree GFS files from Amazon Web Services, about
+  90 MB, the WPS agent builds WPS and runs ``ungrib``, and the model agent
+  makes the static fields, and the conditions and the forecast on 4 ranks. The
+  test runs the experiment again, to check every step is reused, and checks an
+  unstable time step is refused by the forecast step. With the model agent's
+  handle it checks too few first-guess levels fail with MPAS's error, and runs
+  a forecast with the UGWP drag. It takes about 20 minutes.
 
 WPS Agent Tests
 ---------------

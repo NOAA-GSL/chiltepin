@@ -155,6 +155,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ugwp_oro_data` file and the GEOG data's `ugwp_limb_tau.nc`. The agent needs the `mpas`
     extra for it
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
+- **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
+  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
+  and model agents
+  - `run_experiment` makes the mesh and stages the GFS data at the same time, makes the
+    static fields, once for the experiment, and ungribs the data at the same time, then makes
+    the initial and, on a regional mesh, lateral boundary conditions and runs the forecast.
+    It makes each step's request from the spec and the steps before it. Each step's agent
+    reuses what it has done, so an experiment run again does only what is not done
+  - `<cycle>/experiment.json` records the spec and each step's arguments and result or error
+    as the experiment runs
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
