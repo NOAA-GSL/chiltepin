@@ -447,6 +447,10 @@ class FakeInit:
         (rundir / "namelist.init_atmosphere").write_text("&nhyd_model\n/\n")
         (rundir / "log.init_atmosphere.0000.out").write_text("the log\nthe end of it")
         ready = FakeInit.behaviour.get("ready", True)
+        for rank in FakeInit.behaviour.get("errors", ()):
+            (rundir / f"log.init_atmosphere.{rank:04d}.err").write_text(
+                f"ERROR: rank {rank}: increase config_nfglevels"
+            )
         if ready:
             for stream in self.config["mpas_init"]["streams"].values():
                 if stream["type"] == "output":
@@ -557,6 +561,19 @@ def test_a_step_that_fails_leaves_nothing(fake_init, behavior, tmp_path):
     assert not (tmp_path / "run" / "static").exists()
     assert sorted(path.name for path in (tmp_path / "run").iterdir()) == []
     assert sorted(path.name for path in (tmp_path / "meshes").iterdir()) == []
+
+
+@pytest.mark.parametrize(("ranks", "rank"), [((0, 2), 0), ((3, 1), 1)])
+def test_a_failure_reports_the_errors_ranks_wrote(
+    fake_init, behavior, tmp_path, ranks, rank
+):
+    """The error is in the .err files, which the first rank's log may lack."""
+    fake_init.behaviour = {"ready": False, "errors": ranks}
+    answer = _ModelBehavior._run_mpas.func(behavior, *task_arguments(tmp_path))
+    assert answer["error"] == (
+        "init_atmosphere failed. Its errors:\n"
+        f"ERROR: rank {rank}: increase config_nfglevels"
+    )
 
 
 def test_a_failed_run_keeps_the_earlier_one(fake_init, behavior, tmp_path):
