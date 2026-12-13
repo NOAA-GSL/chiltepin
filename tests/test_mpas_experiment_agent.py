@@ -15,12 +15,14 @@ from chiltepin.agents.mpas.experiment import _ExperimentBehavior
 class Agents:
     """Stand-ins for the handles of the step agents, which record their calls."""
 
-    def __init__(self, tmp_path, downloaded=False, fail=None, both=False):
+    def __init__(self, tmp_path, downloaded=False, fail=None, both=False, slow=()):
         self.calls = []
+        self.events = []
         self.root = tmp_path / "experiment"
         self.fail = fail or {}
         self.downloaded = downloaded
         self.both = both
+        self.slow = slow
         self.mesh_agent = self._agent({"generate_mesh": self.generate_mesh})
         self.input_data_agent = self._agent({"fetch_input_data": self.fetch_input_data})
         self.wps_agent = self._agent({"run_ungrib": self.run_ungrib})
@@ -42,9 +44,11 @@ class Agents:
     def _recorded(self, name, action):
         async def call(*args):
             self.calls.append((name, args))
-            await asyncio.sleep(0.01)
+            self.events.append(f"{name} start")
+            await asyncio.sleep(0.2 if name in self.slow else 0.01)
             if name in self.fail:
                 raise self.fail[name]
+            self.events.append(f"{name} end")
             return action(*args)
 
         return call
@@ -122,10 +126,8 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     root = agents.root
     cycle = root / "2024060112"
     order = [name for name, _ in agents.calls]
-    # The mesh and data, then the static fields and ungrib, at the same time
     assert set(order[:2]) == {"generate_mesh", "fetch_input_data"}
-    assert set(order[2:4]) == {"make_static", "run_ungrib"}
-    assert order[4:] == ["make_ics", "make_lbcs", "forecast"]
+    assert order[-3:] == ["make_ics", "make_lbcs", "forecast"]
     mesh, mesh_data_dir = agents.request("generate_mesh")
     assert mesh == {**REGION, "forecast_ranks": 4}
     assert mesh_data_dir == str(root / "meshes")
@@ -177,23 +179,33 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "length_hours": 12,
         "ranks": 4,
     }
-    # The manifest records the spec and every step
+    # The manifest records the spec and every step, with what it needs
     manifest = cycle / "experiment.json"
     assert result["manifest"] == str(manifest)
+    assert result["log"] == str(cycle / "experiment.log")
     content = json.loads(manifest.read_text())
-    assert {**content, "manifest": str(manifest)} == result
+    assert {**content, "manifest": result["manifest"], "log": result["log"]} == result
     assert content["state"] == "done"
     assert content["spec"] == spec_for(agents)
-    assert list(content["steps"]) == [
-        "mesh",
-        "input_data",
-        "static",
-        "ungrib",
-        "ics",
-        "lbcs",
-        "forecast",
-    ]
+    needs = {name: step["needs"] for name, step in content["steps"].items()}
+    assert needs == {
+        "mesh": [],
+        "input_data": [],
+        "static": ["mesh"],
+        "ungrib": ["input_data"],
+        "ics": ["static", "ungrib"],
+        "lbcs": ["ics", "ungrib"],
+        "forecast": ["ics", "lbcs"],
+    }
+    assert all(step["state"] == "done" for step in content["steps"].values())
     assert content["steps"]["forecast"]["result"]["history"] == ["history.nc"]
+    # The log has each step's events, in order
+    lines = (cycle / "experiment.log").read_text().splitlines()
+    assert lines[0].endswith("INFO experiment of 2024060112 started")
+    assert lines[-1].endswith("INFO experiment of 2024060112 done")
+    assert any(line.endswith("INFO forecast waiting for ics, lbcs") for line in lines)
+    assert any(" INFO forecast started: " in line for line in lines)
+    assert lines[-2].endswith("INFO forecast done")
 
 
 async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
@@ -216,6 +228,18 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     (forecast,) = agents.request("forecast")
     assert "lbcs" not in forecast
     assert forecast["ranks"] == 1 and forecast["length_hours"] == 24
+
+
+async def test_ungrib_and_the_static_fields_do_not_wait_for_the_other_branch(tmp_path):
+    """Ungrib needs only the data, and the static fields only the mesh."""
+    agents = Agents(tmp_path, slow=("generate_mesh",))
+    await agents.behavior().run_experiment(spec_for(agents))
+    events = agents.events
+    assert events.index("run_ungrib end") < events.index("generate_mesh end")
+    agents = Agents(tmp_path / "other", slow=("fetch_input_data",))
+    await agents.behavior().run_experiment(spec_for(agents))
+    events = agents.events
+    assert events.index("make_static end") < events.index("fetch_input_data end")
 
 
 async def test_a_made_mesh_with_static_fields_gives_make_static_its_grid(tmp_path):
@@ -245,34 +269,69 @@ async def test_the_forecast_gets_the_spec_s_intervals_and_step(tmp_path):
     assert forecast["time_step"] == 150
 
 
-async def test_a_failed_step_stops_the_experiment(tmp_path):
+async def test_a_failed_step_skips_what_needs_it(tmp_path):
     agents = Agents(tmp_path, fail={"make_ics": ValueError("no GFS data")})
     with pytest.raises(
         RuntimeError, match="The ics step failed: ValueError: no GFS data"
     ):
         await agents.behavior().run_experiment(spec_for(agents))
     assert "make_lbcs" not in [name for name, _ in agents.calls]
-    content = json.loads((agents.root / "2024060112" / "experiment.json").read_text())
+    cycle = agents.root / "2024060112"
+    content = json.loads((cycle / "experiment.json").read_text())
     assert content["state"] == "failed"
-    assert content["steps"]["ics"]["state"] == "failed"
-    assert content["steps"]["static"]["state"] == "done"
+    states = {name: step["state"] for name, step in content["steps"].items()}
+    assert states == {
+        "mesh": "done",
+        "input_data": "done",
+        "static": "done",
+        "ungrib": "done",
+        "ics": "failed",
+        "lbcs": "skipped",
+        "forecast": "skipped",
+    }
+    log = (cycle / "experiment.log").read_text()
+    assert "ERROR ics failed: ValueError: no GFS data" in log
+    assert "WARNING forecast skipped, since ics did not finish" in log
+    assert log.splitlines()[-1].endswith("ERROR experiment of 2024060112 failed")
 
 
-async def test_a_failure_of_two_steps_at_once_waits_for_both(tmp_path):
+async def test_a_failed_branch_lets_the_other_run_to_its_end(tmp_path):
     agents = Agents(tmp_path, fail={"generate_mesh": OSError("no space")})
     with pytest.raises(RuntimeError, match="The mesh step failed: OSError"):
         await agents.behavior().run_experiment(spec_for(agents))
     content = json.loads((agents.root / "2024060112" / "experiment.json").read_text())
     assert content["steps"]["input_data"]["state"] == "done"
-    assert "static" not in content["steps"]
+    assert content["steps"]["ungrib"]["state"] == "done"
+    assert content["steps"]["static"]["state"] == "skipped"
+
+
+async def test_a_cancelled_experiment_is_recorded(tmp_path):
+    agents = Agents(tmp_path, slow=("generate_mesh",))
+    run = asyncio.ensure_future(agents.behavior().run_experiment(spec_for(agents)))
+    while "generate_mesh start" not in agents.events:
+        await asyncio.sleep(0.01)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    cycle = agents.root / "2024060112"
+    assert json.loads((cycle / "experiment.json").read_text())["state"] == "cancelled"
+    assert (
+        (cycle / "experiment.log")
+        .read_text()
+        .splitlines()[-1]
+        .endswith("ERROR experiment of 2024060112 cancelled")
+    )
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
         ({"experiment": None}, "experiment must be a non-empty path"),
-        ({"cycle": 2024060112}, "cycle must be YYYYMMDDHH"),
-        ({"cycle": "2024-06-01"}, "A cycle is a time or YYYYMMDDHH"),
+        ({"cycle": 2024060112}, "cycle must be a real time written as YYYYMMDDHH"),
+        ({"cycle": "2024-06-01"}, "cycle must be a real time"),
+        ({"cycle": "2024023112"}, "cycle must be a real time"),
+        ({"cycle": "20240601１２"}, "cycle must be a real time"),
+        ({"cycle": None}, "cycle must be a real time"),
         ({"geog_dir": ""}, "geog_dir must be a non-empty path"),
         ({"mesh": []}, "mesh must be a dict, got list"),
         ({"mesh": {"resolution": "50km"}}, "mesh must have a name"),

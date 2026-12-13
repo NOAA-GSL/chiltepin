@@ -158,13 +158,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
   runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
   and model agents
-  - `run_experiment` makes the mesh and stages the GFS data at the same time, makes the
-    static fields beside the mesh, once for the experiment, and ungribs the data at the same time, then makes
-    the initial and, on a regional mesh, lateral boundary conditions and runs the forecast.
-    It makes each step's request from the spec and the steps before it. Each step's agent
-    reuses what it has done, so an experiment run again does only what is not done
-  - `<cycle>/experiment.json` records the spec and each step's arguments and result or error
-    as the experiment runs
+  - `run_experiment` makes the mesh, stages the GFS data, makes the static fields beside the
+    mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
+    lateral boundary conditions, and runs the forecast, each step as soon as the steps it needs
+    are done, so the mesh's branch and the data's go on at once. It makes each step's request
+    from the spec and the results of the steps it needs. A step whose needed step failed is
+    skipped. Each step's agent reuses what it has done, so an experiment run again does only
+    what is not done
+  - `<cycle>/experiment.log` logs each step's events as they happen, and
+    `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
+    arguments, and its result or error, for tools to read
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
@@ -180,9 +183,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Each run's `ungrib.json` records the WPS version, the Vtable and GRIB files it read, with
     their MD5s, and the intermediate files it made. A run of the same files, Vtable and WPS
     version is reused unless `overwrite=True`
-- **Experiment Directories**: `chiltepin.experiment.Experiment` names the paths of an
-  experiment directory, which a workflow's agents share: its tools, meshes, and each cycle's
-  input data and steps
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

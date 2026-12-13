@@ -427,7 +427,7 @@ class _ModelBehavior:
         build. Both cores are built: ``init_atmosphere``, which makes a mesh's
         static fields and a run's initial and boundary conditions, and
         ``atmosphere``, the model. An experiment's own MPAS directory, such as
-        ``Experiment.tools / "mpas"``, keeps the experiment self-contained.
+        ``<experiment>/tools/mpas``, keeps the experiment self-contained.
 
         Parameters
         ----------
@@ -1034,7 +1034,7 @@ class _ModelBehavior:
             * ``ungrib``: the path of the ``ungrib.json`` of the run's ungrib
             * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
             * ``run_dir``: the directory to run init_atmosphere in, such as
-              ``Experiment.step(cycle, "make_ics")``
+              ``<experiment>/<cycle>/make_ics``
             * ``ranks``: the MPI ranks to run with, by default 1. More than one
               needs the mesh's partition for that many ranks, from
               ``partition_mesh``.
@@ -1157,7 +1157,7 @@ class _ModelBehavior:
               a later one
             * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
             * ``run_dir``: the directory to run init_atmosphere in, such as
-              ``Experiment.step(cycle, "make_lbcs")``
+              ``<experiment>/<cycle>/make_lbcs``
             * ``ranks``: the MPI ranks to run with, by default 1. More than one
               needs the mesh's partition for that many ranks, from
               ``partition_mesh``.
@@ -1342,7 +1342,7 @@ class _ModelBehavior:
               regional mesh only, which must reach the end of the forecast
             * ``mpas_dir``: the directory MPAS is built in, as for ``install_mpas()``
             * ``run_dir``: the directory to run the model in, such as
-              ``Experiment.step(cycle, "forecast")``
+              ``<experiment>/<cycle>/forecast``
             * ``length_hours``: the forecast's length, in hours
             * ``history_interval_hours``: the hours between history files, by
               default 6

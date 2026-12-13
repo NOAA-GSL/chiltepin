@@ -40,8 +40,8 @@ Experiments
 The spec has these keys:
 
 ``experiment``
-   The experiment's directory, as ``chiltepin.experiment.Experiment`` lays it
-   out.
+   The experiment's directory, which the agent lays out as `Experiments`_
+   describes.
 
 ``cycle``
    The forecast's start, as ``YYYYMMDDHH``.
@@ -75,35 +75,66 @@ The spec has these keys:
    The MPI ranks of the initial and boundary conditions and the forecast, by
    default 1.
 
-The steps run in this order, each with the results of those before it:
+Each step runs as soon as the steps it needs are done, with their results,
+so independent branches go on at once:
 
-1. ``mesh`` and ``input_data``, at the same time: the mesh, in
-   ``meshes/<name>``, and the cycle's GFS files.
-2. ``static`` and ``ungrib``, at the same time: the mesh's static fields,
-   ``meshes/<name>/<name>.static.nc``, beside the mesh, which are made once for
-   the experiment by a run in ``meshes/<name>/static``, and the cycle's
-   intermediate files, in ``<cycle>/ungrib``. A downloaded mesh has its static
-   fields already.
-3. ``ics``, in ``<cycle>/make_ics``.
-4. ``lbcs``, in ``<cycle>/make_lbcs``, on a regional mesh.
-5. ``forecast``, in ``<cycle>/forecast``.
+.. code-block:: text
+
+   mesh ─────────> static ──┐
+                            ├──> ics ──> lbcs ──> forecast
+   input_data ───> ungrib ──┘     │                  ^
+                                  └──────────────────┘
+
+* ``mesh``: the mesh, in ``meshes/<name>``.
+* ``input_data``: the cycle's GFS files, in ``<cycle>/ics`` and ``<cycle>/lbcs``.
+* ``static``: once the mesh is made, its static fields,
+  ``meshes/<name>/<name>.static.nc``, beside the mesh, which are made once for
+  the experiment by a run in ``meshes/<name>/static``. A downloaded mesh has
+  its static fields already.
+* ``ungrib``: once the data is staged, the cycle's intermediate files, in
+  ``<cycle>/ungrib``. It does not wait for the mesh.
+* ``ics``: once the static fields and the intermediate files are made, in
+  ``<cycle>/make_ics``.
+* ``lbcs``: on a regional mesh, once the initial conditions are made, in
+  ``<cycle>/make_lbcs``.
+* ``forecast``: once its conditions are made, in ``<cycle>/forecast``.
 
 MPAS and WPS are built in the experiment's ``tools``. Each step's agent
 reuses what it made for the same request, so running an experiment again
 does only the steps that are not done, and a rerun after a failure starts
-again at the step that failed.
+again at the steps that did not finish.
 
-``<cycle>/experiment.json``, the manifest, records the spec, the experiment's
-``state``, ``running``, ``done``, ``failed`` or ``cancelled``, and each step's
-``arguments``, its ``result`` or ``error``, and when it started and
-finished. It is written whenever a step starts or ends, so it shows how far
-an experiment got. ``run_experiment`` returns it, with its path as
-``manifest``.
+Each experiment of a cycle writes two records of its steps:
+
+``<cycle>/experiment.log``
+   A line for each event as it happens, with its UTC time: a step waiting for
+   the steps it needs, starting, with its arguments, done, or reused, failed,
+   with its error, skipped, or cancelled, and the experiment starting and
+   ending. Each run of the cycle's experiment adds its lines, so the log keeps
+   every run:
+
+   .. code-block:: text
+
+      2024-06-01T12:00:00Z INFO experiment of 2024060112 started
+      2024-06-01T12:00:00Z INFO static waiting for mesh
+      2024-06-01T12:00:00Z INFO mesh started: [{"resolution": "10km", ...}, ...]
+      2024-06-01T12:00:02Z INFO input_data done
+      2024-06-01T12:00:02Z INFO ungrib started: [{"input_data": ...}]
+
+``<cycle>/experiment.json``
+   The manifest, for tools to read: the spec, the experiment's ``state``,
+   ``running``, ``done``, ``failed`` or ``cancelled``, and each step's
+   ``state``, the steps it ``needs``, its ``arguments``, its ``result`` or
+   ``error``, and when it started and finished. It is written at each event,
+   and is of the latest run.
+   ``run_experiment`` returns it, with the paths of both files as
+   ``manifest`` and ``log``.
 
 An invalid spec raises ``ValueError`` before any step. Each step's agent checks
-its own request. A step that fails raises ``RuntimeError``, as
-``"The <step> step failed: ..."`` with its agent's error, once the steps
-running with it have ended, and the manifest records it.
+its own request. When a step fails, the steps that need it are skipped, and
+the others run to their end. Then ``RuntimeError`` is raised for the first
+step that failed, as ``"The <step> step failed: ..."`` with its agent's
+error.
 
 The first version runs one cycle, with MPAS's default physics, and gives the
 steps no namelist options of their own.

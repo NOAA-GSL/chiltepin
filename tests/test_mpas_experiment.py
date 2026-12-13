@@ -20,8 +20,6 @@ from pathlib import Path
 import pytest
 from netCDF4 import Dataset
 
-from chiltepin.experiment import Experiment
-
 GEOG = os.environ.get("CHILTEPIN_TEST_GEOG")
 
 pytestmark = pytest.mark.skipif(
@@ -47,9 +45,10 @@ UGWP = {"physics": {"config_gwdo_scheme": "bl_ugwp_gwdo", "config_ngw_scheme": T
 
 @pytest.mark.asyncio
 async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experiment):
-    experiment = Experiment(mesh_test_directory / "experiment")
+    root = mesh_test_directory / "experiment"
+    cycle = root / CYCLE
     spec = {
-        "experiment": str(experiment.root),
+        "experiment": str(root),
         "cycle": CYCLE,
         "mesh": REGION,
         "input_data": {"grid": "1p00", "stores": ["aws"]},
@@ -75,7 +74,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
             await model.make_ics(
                 {
                     **steps["ics"]["arguments"][0],
-                    "run_dir": str(experiment.step(CYCLE, "make_ics-bad")),
+                    "run_dir": str(cycle / "make_ics-bad"),
                     "namelist": {"dimensions": {"config_nfglevels": 5}},
                 }
             )
@@ -91,13 +90,12 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         ugwp = await model.forecast(
             {
                 **steps["forecast"]["arguments"][0],
-                "run_dir": str(experiment.step(CYCLE, "forecast-ugwp")),
+                "run_dir": str(cycle / "forecast-ugwp"),
                 "geog_dir": GEOG,
                 "namelist": UGWP,
             }
         )
-    cycle = experiment.cycle(CYCLE)
-    mesh_dir = experiment.meshes / "colorado"
+    mesh_dir = root / "meshes" / "colorado"
     # Every step ran, and the manifest of the last run records the failure
     assert first["state"] == "done" and again["state"] == "done"
     assert list(steps) == [
@@ -113,6 +111,14 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     manifest = json.loads((cycle / "experiment.json").read_text())
     assert manifest["state"] == "failed"
     assert manifest["steps"]["forecast"]["state"] == "failed"
+    assert first["log"] == str(cycle / "experiment.log")
+    log = (cycle / "experiment.log").read_text()
+    # Three experiments, each logged from its start to its end
+    assert log.count("INFO experiment of 2024060112 started") == 3
+    assert log.count("INFO experiment of 2024060112 done") == 2
+    assert "ERROR experiment of 2024060112 failed" in log
+    assert "INFO ungrib waiting for input_data" in log
+    assert "INFO forecast done, reused" in log
     # Run again, every step reused what it had done
     for name in ("static", "ungrib", "ics", "lbcs", "forecast"):
         assert steps[name]["result"]["reused"] is False, name
@@ -138,7 +144,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         str(run / f"history.2024-06-01_{hour}.00.00.nc") for hour in (12, 15, 18)
     ]
     assert len(forecast["diagnostics"]) == 7
-    assert not experiment.step(CYCLE, "make_ics-bad").exists()
+    assert not (cycle / "make_ics-bad").exists()
     assert sorted(path.name for path in cycle.iterdir() if path.name[0] == ".") == []
     record = json.loads((run / "forecast.json").read_text())
     # The largest divisor of an hour at most 6 s per km of about 50 km

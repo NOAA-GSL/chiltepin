@@ -269,7 +269,7 @@ class _WPSBehavior:
         the ``compute`` resource, in ``wps_dir/<version>``, without WRF, with
         WPS's CMake build. Its Vtables are copied to
         ``wps_dir/<version>/share/Variable_Tables``. An experiment's own WPS
-        directory, such as ``Experiment.tools / "wps"``, keeps the experiment
+        directory, such as ``<experiment>/tools/wps``, keeps the experiment
         self-contained. Called by ``run_ungrib()`` when it needs WPS, but can
         be called earlier.
 
@@ -451,7 +451,7 @@ class _WPSBehavior:
         request : dict
             * ``input_data``: the path of the run's ``input_data.json``
             * ``run_dir``: the directory to run ungrib in, such as
-              ``Experiment.step(cycle, "ungrib")``
+              ``<experiment>/<cycle>/ungrib``
             * ``wps_dir``: the directory WPS is built in, as for
               ``install_wps()``
             * ``vtable``: optionally, the path of a Vtable of your own, which

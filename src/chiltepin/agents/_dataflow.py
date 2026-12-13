@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Running a run's steps as data flow, through other agents' actions.
+
+Each step of a ``Flow`` is an asyncio task that waits for the steps it needs,
+makes its arguments from their results, and calls an action, such as one of
+another agent's through its handle. A step starts as soon as the steps it
+needs are done, whatever else is running, so independent branches of a run
+go on at once. A step whose needed step failed is skipped, the others run to
+their end, and ``wait()`` then raises the failure that happened first.
+
+Each event, a step waiting, starting, done, failed, skipped or cancelled, is
+logged, and recorded in a ``Manifest`` if the flow has one. It knows nothing
+of any model or agent.
+"""
+
+import asyncio
+import json
+import logging
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+
+from chiltepin.agents._manifest import Manifest
+
+
+class _Skipped(Exception):
+    """A step did not run, since a step it needed failed."""
+
+
+class Flow:
+    """Steps that each run as soon as the steps they need are done.
+
+    Parameters
+    ----------
+    log : logging.Logger
+        Where the events are logged
+    manifest : Manifest, optional
+        Where the events are recorded too
+    """
+
+    def __init__(self, log: logging.Logger, manifest: Optional[Manifest] = None):
+        self.log = log
+        self.manifest = manifest
+        self.tasks: Dict[str, "asyncio.Task[Any]"] = {}
+        self.failures: List[Exception] = []
+
+    def _record(self, name: str, state: str, **details: Any) -> None:
+        if self.manifest is not None:
+            self.manifest.record(name, state, **details)
+
+    def step(
+        self,
+        name: str,
+        action: Callable[..., Awaitable[Any]],
+        args: Callable[..., Sequence[Any]],
+        needs: Sequence["asyncio.Task[Any]"] = (),
+    ) -> "asyncio.Task[Any]":
+        """Add a step, which starts once the steps it ``needs`` are done.
+
+        Parameters
+        ----------
+        name : str
+            The step's name, which the log and manifest use
+        action : callable
+            The coroutine function the step calls, with the arguments ``args``
+            gives
+        args : callable
+            Called with the results of the steps the step needs, in order, and
+            returns the arguments of ``action``
+        needs : sequence of tasks
+            The steps whose results the step needs, as ``step()`` returned them
+
+        Returns
+        -------
+        asyncio.Task
+            The step, which later steps can need
+        """
+        needed = [self._name_of(task) for task in needs]
+        if needed:
+            self.log.info("%s waiting for %s", name, ", ".join(needed))
+        self._record(name, "waiting", needs=needed)
+
+        async def run() -> Any:
+            results = []
+            for need, task in zip(needed, needs):
+                try:
+                    results.append(await task)
+                except asyncio.CancelledError:
+                    self.log.warning("%s cancelled", name)
+                    self._record(name, "cancelled")
+                    raise
+                except (_Skipped, RuntimeError):
+                    self.log.warning("%s skipped, since %s did not finish", name, need)
+                    self._record(name, "skipped", error=f"{need} did not finish")
+                    raise _Skipped(name) from None
+            arguments = list(args(*results))
+            self.log.info("%s started: %s", name, json.dumps(arguments, default=str))
+            self._record(name, "running", arguments=arguments)
+            try:
+                result = await action(*arguments)
+            except asyncio.CancelledError:
+                self.log.warning("%s cancelled", name)
+                self._record(name, "cancelled")
+                raise
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"
+                self.log.error("%s failed: %s", name, error)
+                self._record(name, "failed", error=error)
+                failure = RuntimeError(f"The {name} step failed: {error}")
+                failure.__cause__ = e
+                self.failures.append(failure)
+                raise failure
+            reused = isinstance(result, dict) and result.get("reused") is True
+            self.log.info("%s done%s", name, ", reused" if reused else "")
+            self._record(name, "done", result=result)
+            return result
+
+        task = asyncio.ensure_future(run())
+        self.tasks[name] = task
+        return task
+
+    def _name_of(self, task: "asyncio.Task[Any]") -> str:
+        """Return the name of a step's task."""
+        for name, known in self.tasks.items():
+            if known is task:
+                return name
+        raise ValueError("A step needs a task that is not a step of this flow")
+
+    async def wait(self) -> Dict[str, Any]:
+        """Wait for every step to end, and return their results by name.
+
+        Raises
+        ------
+        RuntimeError
+            If a step failed, the first to fail, as ``"The <name> step failed:
+            ..."``, once every step has ended.
+        """
+        results = await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+        if self.failures:
+            raise self.failures[0]
+        return dict(zip(self.tasks, results))

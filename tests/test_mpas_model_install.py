@@ -13,8 +13,6 @@ import os
 
 import pytest
 
-from chiltepin.experiment import Experiment
-
 # As on a cluster whose compute nodes have no internet, git cannot reach any
 # server from the compute resource, which is what MPAS's own checkout_externals
 # would need, and fails without.
@@ -27,8 +25,7 @@ COMPUTE_OFFLINE = [
 
 @pytest.mark.asyncio
 async def test_real_install_of_mpas(mesh_test_directory, launch_model_agent):
-    experiment = Experiment(mesh_test_directory / "experiment")
-    mpas_dir = experiment.tools / "mpas"
+    mpas_dir = mesh_test_directory / "experiment" / "tools" / "mpas"
     async with launch_model_agent(
         "model", compute_environment=COMPUTE_OFFLINE
     ) as model:

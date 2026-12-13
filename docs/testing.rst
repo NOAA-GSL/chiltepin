@@ -137,7 +137,6 @@ The test suite is organized into several files:
 * ``test_agents_package.py`` - Import and serialization compatibility for the agents package
 * ``test_endpoint.py`` - Tests for Globus Compute endpoint management (Linux only, except platform-check tests)
 * ``test_data.py`` - Tests for data handling utilities
-* ``test_experiment.py`` - Tests for the layout of an experiment directory
 * ``test_parsl_hello.py`` - Basic Parsl integration tests
 * ``test_parsl_mpi.py`` - MPI-enabled Parsl integration tests
 * ``test_globus_compute_hello.py`` - Basic Globus Compute integration tests (Linux only)
@@ -285,9 +284,10 @@ builds stood in, except the last:
   option in the wrong namelist group fails with the log's end. Each run takes
   about four minutes, since reading the data dominates even a small mesh. CI
   sets the variable on the latest Python only.
-* ``test_experiment_manifest.py`` and ``test_mpas_experiment_agent.py`` - The
-  record of an experiment's steps, and the MPAS experiment agent's
-  ``run_experiment``, with the step agents' handles stood in.
+* ``test_dataflow.py``, ``test_manifest.py`` and
+  ``test_mpas_experiment_agent.py`` - Running steps as data flow, the JSON
+  record of their events, and the MPAS experiment agent's ``run_experiment``,
+  with the step agents' handles stood in.
 * ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
   experiment agent through launched mesh, input data, WPS and model agents,
   which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
@@ -295,7 +295,8 @@ builds stood in, except the last:
   resource downloads two 1 degree GFS files from Amazon Web Services, about
   90 MB, the WPS agent builds WPS and runs ``ungrib``, and the model agent
   makes the static fields, and the conditions and the forecast on 4 ranks. The
-  test runs the experiment again, to check every step is reused, and checks an
+  test checks the log and manifest, runs the experiment again, to check every
+  step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
   a forecast with the UGWP drag. It takes about 15 minutes.

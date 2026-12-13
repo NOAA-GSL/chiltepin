@@ -19,8 +19,6 @@ from pathlib import Path
 import pytest
 from netCDF4 import Dataset
 
-from chiltepin.experiment import Experiment
-
 GEOG = os.environ.get("CHILTEPIN_TEST_GEOG")
 
 pytestmark = pytest.mark.skipif(
@@ -54,15 +52,15 @@ OPTIONAL = {
 async def test_real_static_fields(
     mesh_test_directory, launch_mesh_agent, launch_model_agent
 ):
-    experiment = Experiment(mesh_test_directory / "experiment")
+    root = mesh_test_directory / "experiment"
     async with launch_mesh_agent("mesh") as mesher:
         mesh = await mesher.generate_mesh(REGION, str(mesh_test_directory / "meshes"))
     grid = Path(mesh["grid"])
     request = {
         "mesh": str(grid),
-        "mpas_dir": str(experiment.tools / "mpas"),
+        "mpas_dir": str(root / "tools" / "mpas"),
         "geog_dir": GEOG,
-        "run_dir": str(experiment.step("2024060112", "static")),
+        "run_dir": str(root / "2024060112" / "static"),
     }
     static = grid.with_name("statictest.static.nc")
     ugwp = grid.with_name("statictest.ugwp_oro_data.nc")

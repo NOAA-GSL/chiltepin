@@ -220,7 +220,7 @@ tasks would not make that faster. A request has these keys:
 
 ``run_dir``
    The directory ``init_atmosphere`` runs in, such as
-   ``Experiment.step(cycle, "static")``.
+   ``<experiment>/meshes/<name>/static``.
 
 
 ``namelist``
@@ -294,7 +294,7 @@ errors, or the end of its log. Both steps take seconds on a small mesh.
 
    ``ungrib``, ``mpas_dir``, ``run_dir``
       The path of ``ungrib.json``, and the directories of MPAS and of the run,
-      such as ``Experiment.step(cycle, "make_ics")``. Not ``"ics"``, which is
+      such as ``<experiment>/<cycle>/make_ics``. Not ``"ics"``, which is
       where the input data agent stages the ICs' GRIB files.
 
    ``ranks``
@@ -387,7 +387,7 @@ The request has these keys:
 
 ``mpas_dir``, ``run_dir``, ``ranks``
    As for ``make_ics``, with ``run_dir`` such as
-   ``Experiment.step(cycle, "forecast")``.
+   ``<experiment>/<cycle>/forecast``.
 
 ``length_hours``
    The forecast's length, in whole hours.
@@ -441,9 +441,8 @@ Limits of the first version:
 Deployment Example
 ------------------
 
-This example builds MPAS in an experiment directory, with both agent resources
-running locally. ``chiltepin.experiment.Experiment`` names the experiment's
-paths, and makes none of them:
+This example builds MPAS in an experiment directory's ``tools``, with both
+agent resources running locally:
 
 .. code-block:: python
 
@@ -451,11 +450,9 @@ paths, and makes none of them:
 
    from chiltepin import AgentRuntime, Workflow
    from chiltepin.agents.mpas import ModelAgent
-   from chiltepin.experiment import Experiment
 
 
    async def main():
-       experiment = Experiment("my-experiment")
        controller_config = {"agent-executor": {"provider": "localhost"}}
        local = {"provider": "localhost"}
        workflow = Workflow(controller_config, run_dir="controller-runinfo")
@@ -468,7 +465,7 @@ paths, and makes none of them:
                    agent_workflow_config={"service": local, "compute": local},
                    agent_workflow_run_dir="model-agent-runinfo",
                )
-               mpas = await model.install_mpas(str(experiment.tools / "mpas"))
+               mpas = await model.install_mpas("my-experiment/tools/mpas")
                print(mpas["init_atmosphere"], mpas["atmosphere"])
 
 

@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run an MPAS experiment from end to end, through the agents of its steps."""
 
+import datetime as dt
+import logging
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from chiltepin.agents import agent_action, chiltepin_agent
-from chiltepin.agents._experiment import Manifest
-from chiltepin.experiment import Experiment
+from chiltepin.agents._dataflow import Flow
+from chiltepin.agents._manifest import Manifest
 
 # The keys of an experiment's spec
 SPEC_KEYS = frozenset(
@@ -38,6 +41,40 @@ _INPUT_DATA_SET = (
     "output_path",
 )
 MANIFEST = "experiment.json"
+LOG = "experiment.log"
+
+
+def _cycle(value: Any) -> str:
+    """Return a cycle, checked to be a real time written as ``YYYYMMDDHH``.
+
+    Raises
+    ------
+    ValueError
+        If it is not.
+    """
+    if isinstance(value, str) and len(value) == 10 and value.isdigit():
+        try:
+            dt.datetime.strptime(value, "%Y%m%d%H")
+            return value
+        except ValueError:
+            pass
+    raise ValueError(f"cycle must be a real time written as YYYYMMDDHH, got {value!r}")
+
+
+def _logger(path: Path) -> logging.Logger:
+    """Return a logger that writes a run's events to ``path``, in UTC."""
+    log = logging.getLogger(f"chiltepin.agents.mpas.experiment.{path}")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(path)
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%SZ"
+    )
+    formatter.converter = time.gmtime
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+    return log
 
 
 class _ExperimentBehavior:
@@ -130,19 +167,22 @@ class _ExperimentBehavior:
         """Run an MPAS forecast from end to end, reusing the steps already done.
 
         The steps run through the agents the experiment agent was launched
-        with. The mesh is made and the input data staged at the same time, then
-        the mesh's static fields made and the data ungribbed at the same time,
-        and then the initial conditions made, the lateral boundary conditions
-        too on a regional mesh, and the forecast run. Each step's agent reuses
-        what it has done for the same request, so running an experiment again
-        only does the steps that are not done.
+        with, each as soon as the steps it needs are done: the mesh and the
+        input data at once; the mesh's static fields once the mesh is made, and
+        ungrib once the data is staged; the initial conditions once both are
+        done; on a regional mesh, the lateral boundary conditions once the
+        initial conditions are made; and the forecast once its conditions are.
+        A step whose needed step failed is skipped, and the others run to their
+        end. Each step's agent reuses what it has done for the same request, so
+        running an experiment again only does the steps that are not done.
 
-        The experiment's directories are those of ``Experiment``: the mesh in
-        ``meshes/<name>``, with its static fields beside it, which are made once
-        for the experiment, by a run in ``meshes/<name>/static``; MPAS and WPS in ``tools``; and
-        each step of the cycle in ``<cycle>/<step>``. ``<cycle>/experiment.json``
-        records the spec and each step's arguments and result, or its error, as
-        the experiment runs.
+        The experiment's directory has the mesh in ``meshes/<name>``, with its
+        static fields beside it, which are made once for the experiment, by a
+        run in ``meshes/<name>/static``; MPAS and WPS in ``tools``; and each
+        step of the cycle in ``<cycle>/<step>``. ``<cycle>/experiment.log`` logs
+        each step's events, as they happen, and ``<cycle>/experiment.json``, the
+        manifest, records the spec and each step's state, arguments, and result
+        or error, for tools to read.
 
         Parameters
         ----------
@@ -172,8 +212,9 @@ class _ExperimentBehavior:
         dict
             The experiment's manifest: the ``spec``, its ``state``, when it
             ``started`` and ``finished``, and its ``steps``, each with its
-            ``arguments``, ``result`` and times. The result also has
-            ``manifest``, the path of ``experiment.json``.
+            ``state``, the steps it ``needs``, its ``arguments``, ``result`` and
+            times. The result also has ``manifest`` and ``log``, the paths of
+            ``experiment.json`` and ``experiment.log``.
 
         Raises
         ------
@@ -181,8 +222,9 @@ class _ExperimentBehavior:
             If the spec is invalid. Each step's agent checks its own request
             when it runs.
         RuntimeError
-            If a step fails, as ``"The <step> step failed: ..."``, with the
-            error of the step's agent. The manifest records it.
+            If a step fails, the first to, as ``"The <step> step failed:
+            ..."``, with the error of the step's agent, once every step has
+            ended. The log and manifest record it.
         """
         if not isinstance(spec, dict):
             raise ValueError(f"The spec must be a dict, got {type(spec).__name__}")
@@ -192,11 +234,9 @@ class _ExperimentBehavior:
                 f"Unknown spec keys: {', '.join(unknown)}. Valid keys: "
                 f"{', '.join(sorted(SPEC_KEYS))}"
             )
-        experiment = Experiment(self._path(spec.get("experiment"), "experiment"))
-        cycle = spec.get("cycle")
-        if not isinstance(cycle, str):
-            raise ValueError(f"cycle must be YYYYMMDDHH, got {cycle!r}")
-        cycle_dir = experiment.cycle(cycle)
+        root = self._path(spec.get("experiment"), "experiment")
+        cycle = _cycle(spec.get("cycle"))
+        cycle_dir = root / cycle
         geog_dir = self._path(spec.get("geog_dir"), "geog_dir")
         mesh = self._request(spec, "mesh", _MESH_SET)
         name = mesh.get("name")
@@ -219,58 +259,88 @@ class _ExperimentBehavior:
         input_data.update(
             yyyymmddhh=cycle,
             ics_or_lbcs="both" if regional else "ics",
-            output_path=str(experiment.root),
+            output_path=str(root),
         )
         if regional:
             input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
-        mpas_dir = str(experiment.tools / "mpas")
+        meshes = root / "meshes"
+        mpas_dir = str(root / "tools" / "mpas")
         manifest = Manifest(cycle_dir / MANIFEST, spec)
-        made, _ = await manifest.together(
-            ("mesh", self.mesh_agent.generate_mesh, (mesh, str(experiment.meshes))),
-            ("input_data", self.input_data_agent.fetch_input_data, (input_data,)),
+        log = _logger(cycle_dir / LOG)
+        log.info("experiment of %s started", cycle)
+        flow = Flow(log, manifest)
+        made = flow.step(
+            "mesh",
+            self.mesh_agent.generate_mesh,
+            lambda: (mesh, str(meshes)),
         )
-        static, ungrib = await manifest.together(
-            (
-                "static",
-                self.model_agent.make_static,
-                (
-                    {
-                        # The grid, when the mesh has one, so make_static
-                        # checks its own record of the static fields
-                        "mesh": made.get("grid", made.get("static")),
-                        "mpas_dir": mpas_dir,
-                        "geog_dir": str(geog_dir),
-                        "run_dir": str(experiment.meshes / name / "static"),
-                    },
-                ),
-            ),
-            (
-                "ungrib",
-                self.wps_agent.run_ungrib,
-                (
-                    {
-                        "input_data": str(experiment.input_data(cycle)),
-                        "run_dir": str(experiment.step(cycle, "ungrib")),
-                        "wps_dir": str(experiment.tools / "wps"),
-                    },
-                ),
-            ),
+        staged = flow.step(
+            "input_data",
+            self.input_data_agent.fetch_input_data,
+            lambda: (input_data,),
         )
-        ics = await manifest.step(
+        static = flow.step(
+            "static",
+            self.model_agent.make_static,
+            lambda made: (
+                {
+                    # The grid, when the mesh has one, so make_static checks
+                    # its own record of the static fields
+                    "mesh": made.get("grid", made.get("static")),
+                    "mpas_dir": mpas_dir,
+                    "geog_dir": str(geog_dir),
+                    "run_dir": str(meshes / name / "static"),
+                },
+            ),
+            needs=[made],
+        )
+        ungrib = flow.step(
+            "ungrib",
+            self.wps_agent.run_ungrib,
+            lambda staged: (
+                {
+                    "input_data": str(cycle_dir / "input_data.json"),
+                    "run_dir": str(cycle_dir / "ungrib"),
+                    "wps_dir": str(root / "tools" / "wps"),
+                },
+            ),
+            needs=[staged],
+        )
+        ics = flow.step(
             "ics",
             self.model_agent.make_ics,
-            {
-                "static": static["static"],
-                "ungrib": ungrib["record"],
-                "mpas_dir": mpas_dir,
-                "run_dir": str(experiment.step(cycle, "make_ics")),
-                "ranks": ranks,
-            },
+            lambda static, ungrib: (
+                {
+                    "static": static["static"],
+                    "ungrib": ungrib["record"],
+                    "mpas_dir": mpas_dir,
+                    "run_dir": str(cycle_dir / "make_ics"),
+                    "ranks": ranks,
+                },
+            ),
+            needs=[static, ungrib],
         )
+        conditions = [ics]
+        if regional:
+            conditions.append(
+                flow.step(
+                    "lbcs",
+                    self.model_agent.make_lbcs,
+                    lambda ics, ungrib: (
+                        {
+                            "ics": ics["run_dir"],
+                            "ungrib": ungrib["record"],
+                            "mpas_dir": mpas_dir,
+                            "run_dir": str(cycle_dir / "make_lbcs"),
+                            "ranks": ranks,
+                        },
+                    ),
+                    needs=[ics, ungrib],
+                )
+            )
         forecast = {
-            "ics": ics["run_dir"],
             "mpas_dir": mpas_dir,
-            "run_dir": str(experiment.step(cycle, "forecast")),
+            "run_dir": str(cycle_dir / "forecast"),
             "length_hours": length,
             "ranks": ranks,
         }
@@ -281,21 +351,34 @@ class _ExperimentBehavior:
         ):
             if key in spec:
                 forecast[key] = spec[key]
-        if regional:
-            lbcs = await manifest.step(
-                "lbcs",
-                self.model_agent.make_lbcs,
-                {
-                    "ics": ics["run_dir"],
-                    "ungrib": ungrib["record"],
-                    "mpas_dir": mpas_dir,
-                    "run_dir": str(experiment.step(cycle, "make_lbcs")),
-                    "ranks": ranks,
-                },
-            )
-            forecast["lbcs"] = lbcs["run_dir"]
-        await manifest.step("forecast", self.model_agent.forecast, forecast)
-        return {**manifest.finish(), "manifest": str(manifest.path)}
+
+        def forecast_request(ics: Dict[str, Any], lbcs: Any = None) -> Any:
+            request = {**forecast, "ics": ics["run_dir"]}
+            if lbcs is not None:
+                request["lbcs"] = lbcs["run_dir"]
+            return (request,)
+
+        flow.step(
+            "forecast", self.model_agent.forecast, forecast_request, needs=conditions
+        )
+        try:
+            await flow.wait()
+            content = manifest.finish("done")
+            log.info("experiment of %s done", cycle)
+        except BaseException as e:
+            state = "failed" if isinstance(e, RuntimeError) else "cancelled"
+            manifest.finish(state)
+            log.error("experiment of %s %s", cycle, state)
+            raise
+        finally:
+            for handler in list(log.handlers):
+                log.removeHandler(handler)
+                handler.close()
+        return {
+            **content,
+            "manifest": str(manifest.path),
+            "log": str(cycle_dir / LOG),
+        }
 
 
 @chiltepin_agent()
