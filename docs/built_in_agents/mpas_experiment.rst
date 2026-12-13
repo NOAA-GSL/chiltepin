@@ -47,9 +47,10 @@ The spec has these keys:
    The forecast's start, as ``YYYYMMDDHH``.
 
 ``mesh``
-   The request for the mesh agent's ``generate_mesh``, with a ``name``. A
-   ``regional`` mesh needs lateral boundary conditions, and a global one does
-   not. ``forecast_ranks`` is set from ``ranks``, so the mesh is partitioned
+   The request for the mesh agent's ``generate_mesh``, with a ``name``. It
+   cannot be a ``prompt``, since the experiment must know before the mesh is
+   made whether it is ``regional``: a regional mesh needs lateral boundary
+   conditions, and a global one does not. ``forecast_ranks`` is set from ``ranks``, so the mesh is partitioned
    for the forecast.
 
 ``input_data``
@@ -78,9 +79,11 @@ The steps run in this order, each with the results of those before it:
 
 1. ``mesh`` and ``input_data``, at the same time: the mesh, in
    ``meshes/<name>``, and the cycle's GFS files.
-2. ``static`` and ``ungrib``, at the same time: the mesh's static fields, which
-   are made once for the experiment, in ``meshes/<name>/static``, beside the
-   mesh, and the cycle's intermediate files, in ``<cycle>/ungrib``.
+2. ``static`` and ``ungrib``, at the same time: the mesh's static fields,
+   ``meshes/<name>/<name>.static.nc``, beside the mesh, which are made once for
+   the experiment by a run in ``meshes/<name>/static``, and the cycle's
+   intermediate files, in ``<cycle>/ungrib``. A downloaded mesh has its static
+   fields already.
 3. ``ics``, in ``<cycle>/make_ics``.
 4. ``lbcs``, in ``<cycle>/make_lbcs``, on a regional mesh.
 5. ``forecast``, in ``<cycle>/forecast``.
@@ -91,7 +94,7 @@ does only the steps that are not done, and a rerun after a failure starts
 again at the step that failed.
 
 ``<cycle>/experiment.json``, the manifest, records the spec, the experiment's
-``state``, ``running``, ``done`` or ``failed``, and each step's
+``state``, ``running``, ``done``, ``failed`` or ``cancelled``, and each step's
 ``arguments``, its ``result`` or ``error``, and when it started and
 finished. It is written whenever a step starts or ends, so it shows how far
 an experiment got. ``run_experiment`` returns it, with its path as

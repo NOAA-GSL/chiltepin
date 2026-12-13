@@ -159,7 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
   and model agents
   - `run_experiment` makes the mesh and stages the GFS data at the same time, makes the
-    static fields, once for the experiment, and ungribs the data at the same time, then makes
+    static fields beside the mesh, once for the experiment, and ungribs the data at the same time, then makes
     the initial and, on a regional mesh, lateral boundary conditions and runs the forecast.
     It makes each step's request from the spec and the steps before it. Each step's agent
     reuses what it has done, so an experiment run again does only what is not done

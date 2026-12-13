@@ -74,6 +74,11 @@ class Manifest:
         self.write()
         try:
             result = await action(*args)
+        except asyncio.CancelledError:
+            entry.update(state="cancelled", finished=_now())
+            self.content.update(state="cancelled", finished=_now())
+            self.write()
+            raise
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             entry.update(state="failed", error=error, finished=_now())
@@ -88,7 +93,8 @@ class Manifest:
         """Run steps at the same time, and return their results in order.
 
         Every step runs to its end, even if another fails, so the manifest
-        records all of them, and then the first failure is raised.
+        records all of them, and then the failure of the first of the steps,
+        in the order given, that failed is raised.
 
         Raises
         ------

@@ -26,7 +26,7 @@ SPEC_KEYS = frozenset(
 )
 # The keys of the mesh and input data requests the experiment sets itself,
 # from the rest of the spec
-_MESH_SET = ("forecast_ranks",)
+_MESH_SET = ("forecast_ranks", "prompt")
 _INPUT_DATA_SET = (
     "yyyymmddhh",
     "first_cycle",
@@ -98,6 +98,13 @@ class _ExperimentBehavior:
         if not isinstance(request, dict):
             raise ValueError(f"{key} must be a dict, got {type(request).__name__}")
         given = sorted(name for name in set_keys if name in request)
+        if key == "mesh" and "prompt" in given:
+            # A prompt's mesh may be regional or global, which the experiment
+            # must know before the mesh is made
+            raise ValueError(
+                "mesh cannot be a prompt, since the experiment must know whether "
+                "the mesh is regional. Give the mesh agent's request"
+            )
         if given:
             raise ValueError(
                 f"The experiment sets {', '.join(given)} of {key} from the rest of "
@@ -131,8 +138,8 @@ class _ExperimentBehavior:
         only does the steps that are not done.
 
         The experiment's directories are those of ``Experiment``: the mesh in
-        ``meshes/<name>``, with its static fields, which are made once for the
-        experiment, in ``meshes/<name>/static``; MPAS and WPS in ``tools``; and
+        ``meshes/<name>``, with its static fields beside it, which are made once
+        for the experiment, by a run in ``meshes/<name>/static``; MPAS and WPS in ``tools``; and
         each step of the cycle in ``<cycle>/<step>``. ``<cycle>/experiment.json``
         records the spec and each step's arguments and result, or its error, as
         the experiment runs.
@@ -143,8 +150,9 @@ class _ExperimentBehavior:
             * ``experiment``: the experiment's directory
             * ``cycle``: the forecast's start, ``YYYYMMDDHH``
             * ``mesh``: the request for the mesh agent's ``generate_mesh``,
-              with a ``name``. A ``regional`` mesh needs lateral boundary
-              conditions. ``forecast_ranks`` is set from ``ranks``.
+              with a ``name``, which cannot be a ``prompt``. A ``regional`` mesh
+              needs lateral boundary conditions. ``forecast_ranks`` is set from
+              ``ranks``.
             * ``input_data``: optionally, the ``source``, ``grid``, ``stores``
               and ``time_offset_hours`` of the input data agent's request,
               whose times and path are set from the rest of the spec. Only GFS
@@ -227,7 +235,9 @@ class _ExperimentBehavior:
                 self.model_agent.make_static,
                 (
                     {
-                        "mesh": made.get("static", made.get("grid")),
+                        # The grid, when the mesh has one, so make_static
+                        # checks its own record of the static fields
+                        "mesh": made.get("grid", made.get("static")),
                         "mpas_dir": mpas_dir,
                         "geog_dir": str(geog_dir),
                         "run_dir": str(experiment.meshes / name / "static"),

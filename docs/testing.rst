@@ -298,7 +298,7 @@ builds stood in, except the last:
   test runs the experiment again, to check every step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
-  a forecast with the UGWP drag. It takes about 20 minutes.
+  a forecast with the UGWP drag. It takes about 15 minutes.
 
 WPS Agent Tests
 ---------------

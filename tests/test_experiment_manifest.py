@@ -89,6 +89,24 @@ async def test_steps_together_run_at_once_and_all_finish(tmp_path):
     assert steps["c"]["state"] == "failed" and steps["d"]["state"] == "done"
 
 
+async def test_a_cancelled_step_is_recorded(tmp_path):
+    manifest = Manifest(tmp_path / "experiment.json", {})
+    started = asyncio.Event()
+
+    async def forever():
+        started.set()
+        await asyncio.sleep(3600)
+
+    task = asyncio.create_task(manifest.step("forecast", forever))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    content = read(manifest)
+    assert content["state"] == "cancelled"
+    assert content["steps"]["forecast"]["state"] == "cancelled"
+
+
 async def test_results_that_are_not_json_are_written_as_text(tmp_path):
     manifest = Manifest(tmp_path / "experiment.json", {"path": tmp_path})
 

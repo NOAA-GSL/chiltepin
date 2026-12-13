@@ -15,11 +15,12 @@ from chiltepin.agents.mpas.experiment import _ExperimentBehavior
 class Agents:
     """Stand-ins for the handles of the step agents, which record their calls."""
 
-    def __init__(self, tmp_path, downloaded=False, fail=None):
+    def __init__(self, tmp_path, downloaded=False, fail=None, both=False):
         self.calls = []
         self.root = tmp_path / "experiment"
         self.fail = fail or {}
         self.downloaded = downloaded
+        self.both = both
         self.mesh_agent = self._agent({"generate_mesh": self.generate_mesh})
         self.input_data_agent = self._agent({"fetch_input_data": self.fetch_input_data})
         self.wps_agent = self._agent({"run_ungrib": self.run_ungrib})
@@ -50,8 +51,14 @@ class Agents:
 
     def generate_mesh(self, request, mesh_data_dir):
         directory = Path(mesh_data_dir) / request["name"]
-        kind = "static" if self.downloaded else "grid"
-        return {kind: str(directory / f"{request['name']}.{kind}.nc")}
+        kinds = (
+            ("grid", "static")
+            if self.both
+            else ("static",)
+            if self.downloaded
+            else ("grid",)
+        )
+        return {kind: str(directory / f"{request['name']}.{kind}.nc") for kind in kinds}
 
     def fetch_input_data(self, request):
         return {"complete": True}
@@ -211,6 +218,14 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     assert forecast["ranks"] == 1 and forecast["length_hours"] == 24
 
 
+async def test_a_made_mesh_with_static_fields_gives_make_static_its_grid(tmp_path):
+    """A rerun's mesh has both files, and make_static checks its own record."""
+    agents = Agents(tmp_path, both=True)
+    await agents.behavior().run_experiment(spec_for(agents))
+    (static,) = agents.request("make_static")
+    assert static["mesh"].endswith("box.grid.nc")
+
+
 async def test_the_forecast_gets_the_spec_s_intervals_and_step(tmp_path):
     agents = Agents(tmp_path)
     await agents.behavior().run_experiment(
@@ -265,6 +280,7 @@ async def test_a_failure_of_two_steps_at_once_waits_for_both(tmp_path):
             {"mesh": {**REGION, "forecast_ranks": 2}},
             "sets forecast_ranks of mesh",
         ),
+        ({"mesh": {"name": "box", "prompt": "15 km over Texas"}}, "cannot be a prompt"),
         ({"input_data": "GFS"}, "input_data must be a dict"),
         (
             {"input_data": {"yyyymmddhh": "2024060100", "output_path": "/x"}},
