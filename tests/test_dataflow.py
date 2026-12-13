@@ -158,3 +158,56 @@ async def test_a_step_needs_steps_of_its_flow(events):
     with pytest.raises(ValueError, match="not a step of this flow"):
         Flow(log).step("inside", action("inside", 0, []), lambda o: (), needs=[outside])
     await other.wait()
+
+
+async def test_an_error_making_a_step_s_arguments_is_its_failure(events, tmp_path):
+    log, messages = events
+    manifest = Manifest(tmp_path / "run.json", {})
+    flow = Flow(log, manifest)
+    first = flow.step("first", action("first", 0.01, []), lambda: ())
+    second = flow.step(
+        "second", action("second", 0, []), lambda r: (r["no"],), needs=[first]
+    )
+    flow.step("third", action("third", 0, []), lambda r: (), needs=[second])
+    with pytest.raises(RuntimeError, match="The second step failed: KeyError: 'no'"):
+        await flow.wait()
+    steps = manifest.content["steps"]
+    assert steps["second"]["state"] == "failed"
+    assert steps["third"]["state"] == "skipped"
+
+
+async def test_an_error_after_a_step_is_raised(events, monkeypatch, tmp_path):
+    """An error outside a step's action, such as a manifest that cannot be written."""
+    log, _ = events
+    manifest = Manifest(tmp_path / "run.json", {})
+    flow = Flow(log, manifest)
+    flow.step("only", action("only", 0, []), lambda: ())
+
+    def broken(name, state, **details):
+        if state == "failed":
+            raise OSError("disk full")
+        if state == "done":
+            raise ValueError("no")
+
+    monkeypatch.setattr(manifest, "record", broken)
+    with pytest.raises(OSError, match="disk full"):
+        await flow.wait()
+
+
+async def test_a_cancelled_wait_ends_every_step_first(events):
+    log, messages = events
+    flow = Flow(log)
+    started = asyncio.Event()
+
+    async def forever():
+        started.set()
+        await asyncio.sleep(3600)
+
+    long = flow.step("forecast", forever, lambda: ())
+    waiting = asyncio.ensure_future(flow.wait())
+    await started.wait()
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    # The step ended, and logged it, before the wait did
+    assert long.cancelled() and "forecast cancelled" in messages

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run an MPAS experiment from end to end, through the agents of its steps."""
 
+import asyncio
 import datetime as dt
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -62,8 +64,11 @@ def _cycle(value: Any) -> str:
 
 
 def _logger(path: Path) -> logging.Logger:
-    """Return a logger that writes a run's events to ``path``, in UTC."""
-    log = logging.getLogger(f"chiltepin.agents.mpas.experiment.{path}")
+    """Return a logger of its own for a run, which adds its events to ``path``, in UTC.
+
+    ``_close()`` removes it when the run ends.
+    """
+    log = logging.getLogger(f"{__name__}.run-{uuid.uuid4().hex}")
     log.setLevel(logging.INFO)
     log.propagate = False
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,6 +80,14 @@ def _logger(path: Path) -> logging.Logger:
     handler.setFormatter(formatter)
     log.addHandler(handler)
     return log
+
+
+def _close(log: logging.Logger) -> None:
+    """Close a run's logger, and remove it from the loggers logging keeps."""
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        handler.close()
+    logging.Logger.manager.loggerDict.pop(log.name, None)
 
 
 class _ExperimentBehavior:
@@ -105,6 +118,19 @@ class _ExperimentBehavior:
         self.input_data_agent = input_data_agent
         self.wps_agent = wps_agent
         self.model_agent = model_agent
+        # Runs of one cycle's experiment wait for each other
+        self._locks: Dict[str, asyncio.Lock] = {}
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Return picklable state, without the locks, which cannot be pickled."""
+        state = self.__dict__.copy()
+        del state["_locks"]
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore state, with no locks."""
+        self.__dict__.update(state)
+        self._locks = {}
 
     @staticmethod
     def _hours(spec: Dict[str, Any], key: str, default: Optional[int]) -> int:
@@ -248,7 +274,8 @@ class _ExperimentBehavior:
         ranks = spec.get("ranks", 1)
         if isinstance(ranks, bool) or not isinstance(ranks, int) or ranks < 1:
             raise ValueError(f"ranks must be a positive integer, got {ranks!r}")
-        regional = "regional" in mesh
+        # As the mesh agent reads it: a regional block that is None is none
+        regional = mesh.get("regional") is not None
         if regional and length % lbc_hours:
             raise ValueError(
                 f"length_hours ({length}) must be a whole number of "
@@ -263,117 +290,150 @@ class _ExperimentBehavior:
         )
         if regional:
             input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
+        lock = self._locks.setdefault(str(cycle_dir), asyncio.Lock())
+        async with lock:
+            return await self._run(
+                spec,
+                cycle,
+                cycle_dir,
+                root,
+                mesh,
+                input_data,
+                geog_dir,
+                ranks,
+                regional,
+                length,
+            )
+
+    async def _run(
+        self,
+        spec: Dict[str, Any],
+        cycle: str,
+        cycle_dir: Path,
+        root: Path,
+        mesh: Dict[str, Any],
+        input_data: Dict[str, Any],
+        geog_dir: Path,
+        ranks: int,
+        regional: bool,
+        length: int,
+    ) -> Dict[str, Any]:
+        """Run a checked experiment's steps, and log and record their events."""
         meshes = root / "meshes"
         mpas_dir = str(root / "tools" / "mpas")
         manifest = Manifest(cycle_dir / MANIFEST, spec)
         log = _logger(cycle_dir / LOG)
         log.info("experiment of %s started", cycle)
         flow = Flow(log, manifest)
-        made = flow.step(
-            "mesh",
-            self.mesh_agent.generate_mesh,
-            lambda: (mesh, str(meshes)),
-        )
-        staged = flow.step(
-            "input_data",
-            self.input_data_agent.fetch_input_data,
-            lambda: (input_data,),
-        )
-        static = flow.step(
-            "static",
-            self.model_agent.make_static,
-            lambda made: (
-                {
-                    # The grid, when the mesh has one, so make_static checks
-                    # its own record of the static fields
-                    "mesh": made.get("grid", made.get("static")),
-                    "mpas_dir": mpas_dir,
-                    "geog_dir": str(geog_dir),
-                    "run_dir": str(meshes / name / "static"),
-                },
-            ),
-            needs=[made],
-        )
-        ungrib = flow.step(
-            "ungrib",
-            self.wps_agent.run_ungrib,
-            lambda staged: (
-                {
-                    "input_data": str(cycle_dir / "input_data.json"),
-                    "run_dir": str(cycle_dir / "ungrib"),
-                    "wps_dir": str(root / "tools" / "wps"),
-                },
-            ),
-            needs=[staged],
-        )
-        ics = flow.step(
-            "ics",
-            self.model_agent.make_ics,
-            lambda static, ungrib: (
-                {
-                    "static": static["static"],
-                    "ungrib": ungrib["record"],
-                    "mpas_dir": mpas_dir,
-                    "run_dir": str(cycle_dir / "make_ics"),
-                    "ranks": ranks,
-                },
-            ),
-            needs=[static, ungrib],
-        )
-        conditions = [ics]
-        if regional:
-            conditions.append(
-                flow.step(
-                    "lbcs",
-                    self.model_agent.make_lbcs,
-                    lambda ics, ungrib: (
-                        {
-                            "ics": ics["run_dir"],
-                            "ungrib": ungrib["record"],
-                            "mpas_dir": mpas_dir,
-                            "run_dir": str(cycle_dir / "make_lbcs"),
-                            "ranks": ranks,
-                        },
-                    ),
-                    needs=[ics, ungrib],
-                )
-            )
-        forecast = {
-            "mpas_dir": mpas_dir,
-            "run_dir": str(cycle_dir / "forecast"),
-            "length_hours": length,
-            "ranks": ranks,
-        }
-        for key in (
-            "history_interval_hours",
-            "diagnostics_interval_hours",
-            "time_step",
-        ):
-            if key in spec:
-                forecast[key] = spec[key]
-
-        def forecast_request(ics: Dict[str, Any], lbcs: Any = None) -> Any:
-            request = {**forecast, "ics": ics["run_dir"]}
-            if lbcs is not None:
-                request["lbcs"] = lbcs["run_dir"]
-            return (request,)
-
-        flow.step(
-            "forecast", self.model_agent.forecast, forecast_request, needs=conditions
-        )
         try:
+            name = mesh["name"]
+            made = flow.step(
+                "mesh",
+                self.mesh_agent.generate_mesh,
+                lambda: (mesh, str(meshes)),
+            )
+            staged = flow.step(
+                "input_data",
+                self.input_data_agent.fetch_input_data,
+                lambda: (input_data,),
+            )
+            static = flow.step(
+                "static",
+                self.model_agent.make_static,
+                lambda made: (
+                    {
+                        # The grid, when the mesh has one, so make_static checks
+                        # its own record of the static fields
+                        "mesh": made.get("grid", made.get("static")),
+                        "mpas_dir": mpas_dir,
+                        "geog_dir": str(geog_dir),
+                        "run_dir": str(meshes / name / "static"),
+                    },
+                ),
+                needs=[made],
+            )
+            ungrib = flow.step(
+                "ungrib",
+                self.wps_agent.run_ungrib,
+                lambda staged: (
+                    {
+                        "input_data": str(cycle_dir / "input_data.json"),
+                        "run_dir": str(cycle_dir / "ungrib"),
+                        "wps_dir": str(root / "tools" / "wps"),
+                    },
+                ),
+                needs=[staged],
+            )
+            ics = flow.step(
+                "ics",
+                self.model_agent.make_ics,
+                lambda static, ungrib: (
+                    {
+                        "static": static["static"],
+                        "ungrib": ungrib["record"],
+                        "mpas_dir": mpas_dir,
+                        "run_dir": str(cycle_dir / "make_ics"),
+                        "ranks": ranks,
+                    },
+                ),
+                needs=[static, ungrib],
+            )
+            conditions = [ics]
+            if regional:
+                conditions.append(
+                    flow.step(
+                        "lbcs",
+                        self.model_agent.make_lbcs,
+                        lambda ics, ungrib: (
+                            {
+                                "ics": ics["run_dir"],
+                                "ungrib": ungrib["record"],
+                                "mpas_dir": mpas_dir,
+                                "run_dir": str(cycle_dir / "make_lbcs"),
+                                "ranks": ranks,
+                            },
+                        ),
+                        needs=[ics, ungrib],
+                    )
+                )
+            forecast = {
+                "mpas_dir": mpas_dir,
+                "run_dir": str(cycle_dir / "forecast"),
+                "length_hours": length,
+                "ranks": ranks,
+            }
+            for key in (
+                "history_interval_hours",
+                "diagnostics_interval_hours",
+                "time_step",
+            ):
+                if key in spec:
+                    forecast[key] = spec[key]
+
+            def forecast_request(ics: Dict[str, Any], lbcs: Any = None) -> Any:
+                request = {**forecast, "ics": ics["run_dir"]}
+                if lbcs is not None:
+                    request["lbcs"] = lbcs["run_dir"]
+                return (request,)
+
+            flow.step(
+                "forecast",
+                self.model_agent.forecast,
+                forecast_request,
+                needs=conditions,
+            )
             await flow.wait()
             content = manifest.finish("done")
             log.info("experiment of %s done", cycle)
         except BaseException as e:
-            state = "failed" if isinstance(e, RuntimeError) else "cancelled"
+            # Steps made before a failure to make the others are ended too
+            await flow.cancel()
+            state = "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
             manifest.finish(state)
             log.error("experiment of %s %s", cycle, state)
             raise
         finally:
-            for handler in list(log.handlers):
-                log.removeHandler(handler)
-                handler.close()
+            _close(log)
         return {
             **content,
             "manifest": str(manifest.path),

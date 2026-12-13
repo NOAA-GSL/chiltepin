@@ -102,7 +102,8 @@ so independent branches go on at once:
 MPAS and WPS are built in the experiment's ``tools``. Each step's agent
 reuses what it made for the same request, so running an experiment again
 does only the steps that are not done, and a rerun after a failure starts
-again at the steps that did not finish.
+again at the steps that did not finish. Runs of one cycle's experiment by one
+agent wait for each other, and runs of other cycles go on at once.
 
 Each experiment of a cycle writes two records of its steps:
 

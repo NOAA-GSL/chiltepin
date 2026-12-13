@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -314,13 +315,57 @@ async def test_a_cancelled_experiment_is_recorded(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await run
     cycle = agents.root / "2024060112"
-    assert json.loads((cycle / "experiment.json").read_text())["state"] == "cancelled"
-    assert (
-        (cycle / "experiment.log")
-        .read_text()
-        .splitlines()[-1]
-        .endswith("ERROR experiment of 2024060112 cancelled")
+    content = json.loads((cycle / "experiment.json").read_text())
+    assert content["state"] == "cancelled"
+    assert content["steps"]["mesh"]["state"] == "cancelled"
+    lines = (cycle / "experiment.log").read_text().splitlines()
+    # The steps' cancellations are in the log, before the experiment's
+    assert any(line.endswith("WARNING mesh cancelled") for line in lines)
+    assert lines[-1].endswith("ERROR experiment of 2024060112 cancelled")
+
+
+async def test_runs_of_one_cycle_wait_for_each_other(tmp_path):
+    agents = Agents(tmp_path)
+    behavior = agents.behavior()
+    first, second = await asyncio.gather(
+        behavior.run_experiment(spec_for(agents)),
+        behavior.run_experiment(spec_for(agents)),
     )
+    assert first["state"] == second["state"] == "done"
+    # The second run's steps started after the first run's forecast ended
+    end = agents.events.index("forecast end")
+    assert "generate_mesh start" in agents.events[end:]
+    assert agents.events[:end].count("generate_mesh start") == 1
+    lines = (agents.root / "2024060112" / "experiment.log").read_text().splitlines()
+    messages = [line.split(" ", 1)[1] for line in lines]
+    assert messages.count("INFO experiment of 2024060112 started") == 2
+    # Each run's lines are written once, and no run's logger is left behind
+    assert messages.count("INFO forecast done") == 2
+    assert not [
+        name
+        for name in logging.Logger.manager.loggerDict
+        if name.startswith("chiltepin.agents.mpas.experiment.run-")
+    ]
+
+
+async def test_a_regional_block_of_none_is_a_global_mesh(tmp_path):
+    agents = Agents(tmp_path, downloaded=True)
+    await agents.behavior().run_experiment(
+        spec_for(
+            agents, mesh={"resolution": "120km", "name": "globe", "regional": None}
+        )
+    )
+    assert "make_lbcs" not in [name for name, _ in agents.calls]
+
+
+def test_the_behavior_is_picklable_with_its_locks():
+    import pickle
+
+    behavior = _ExperimentBehavior("mesh", "data", "wps", "model")
+    behavior._locks["x"] = asyncio.Lock()
+    restored = pickle.loads(pickle.dumps(behavior))
+    assert restored.mesh_agent == "mesh" and restored.model_agent == "model"
+    assert restored._locks == {}
 
 
 @pytest.mark.parametrize(

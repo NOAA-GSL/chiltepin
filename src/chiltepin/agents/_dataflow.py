@@ -91,11 +91,16 @@ class Flow:
                     self.log.warning("%s skipped, since %s did not finish", name, need)
                     self._record(name, "skipped", error=f"{need} did not finish")
                     raise _Skipped(name) from None
-            arguments = list(args(*results))
-            self.log.info("%s started: %s", name, json.dumps(arguments, default=str))
-            self._record(name, "running", arguments=arguments)
             try:
+                arguments = list(args(*results))
+                self.log.info(
+                    "%s started: %s", name, json.dumps(arguments, default=str)
+                )
+                self._record(name, "running", arguments=arguments)
                 result = await action(*arguments)
+                reused = isinstance(result, dict) and result.get("reused") is True
+                self.log.info("%s done%s", name, ", reused" if reused else "")
+                self._record(name, "done", result=result)
             except asyncio.CancelledError:
                 self.log.warning("%s cancelled", name)
                 self._record(name, "cancelled")
@@ -108,9 +113,6 @@ class Flow:
                 failure.__cause__ = e
                 self.failures.append(failure)
                 raise failure
-            reused = isinstance(result, dict) and result.get("reused") is True
-            self.log.info("%s done%s", name, ", reused" if reused else "")
-            self._record(name, "done", result=result)
             return result
 
         task = asyncio.ensure_future(run())
@@ -124,19 +126,33 @@ class Flow:
                 return name
         raise ValueError("A step needs a task that is not a step of this flow")
 
+    async def cancel(self) -> None:
+        """Cancel every step that has not ended, and wait for them to end."""
+        for task in self.tasks.values():
+            task.cancel()
+        await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+
     async def wait(self) -> Dict[str, Any]:
         """Wait for every step to end, and return their results by name.
+
+        If the wait is cancelled, every step is cancelled, and ends, first.
 
         Raises
         ------
         RuntimeError
             If a step failed, the first to fail, as ``"The <name> step failed:
             ..."``, once every step has ended.
+        asyncio.CancelledError
+            If the wait, or a step with no failure before it, was cancelled.
         """
-        results = await asyncio.gather(*self.tasks.values(), return_exceptions=True)
-        for result in results:
-            if isinstance(result, asyncio.CancelledError):
-                raise result
+        try:
+            results = await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        except asyncio.CancelledError:
+            await self.cancel()
+            raise
         if self.failures:
             raise self.failures[0]
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, _Skipped):
+                raise result
         return dict(zip(self.tasks, results))

@@ -14,9 +14,8 @@ transfer, and Academy for agents.
 - `src/chiltepin/`: the package. `tasks.py` has the `python_task`, `bash_task`
   and `join_task` decorators, `configure.py` turns a YAML configuration into
   Parsl executors, `workflow.py` runs them, `data.py` moves data with Globus,
-  `endpoint.py` manages Globus Compute endpoints, and `experiment.py` names
-  the paths of an experiment directory, which a workflow's agents share.
-  `cli.py` is the `chiltepin` command.
+  and `endpoint.py` manages Globus Compute endpoints. `cli.py` is the
+  `chiltepin` command.
 - `src/chiltepin/agents/`: the agent decorators (`chiltepin_agent`,
   `agent_action`, `agent_loop`) and the built-in agents, one subpackage per
   purpose, such as `agents/mpas/` for MPAS meshes and models, `agents/data/` for
