@@ -3,8 +3,9 @@
 
 A ``Manifest`` records what a run was asked to do, its state, and each step's
 state, the steps it needed, its arguments, and its result or error, and
-writes them to a JSON file whenever they change. It knows nothing of any model
-or agent.
+writes them to a JSON file whenever they change. A manifest is ``pending``,
+and writes nothing, until its run starts, which ``start()`` or the first
+step's record marks. It knows nothing of any model or agent.
 """
 
 import datetime as dt
@@ -33,10 +34,15 @@ class Manifest:
         self.path = Path(path)
         self.content: Dict[str, Any] = {
             "spec": spec,
-            "state": "running",
-            "started": now(),
+            "state": "pending",
             "steps": {},
         }
+
+    def start(self) -> None:
+        """Mark the run started, now, and write the manifest, unless it has started."""
+        if self.content["state"] == "pending":
+            self.content.update(state="running", started=now())
+            self.write()
 
     def write(self) -> None:
         """Write the manifest, as it is now."""
@@ -47,8 +53,9 @@ class Manifest:
         """Record a step's new state, and what came with it, and write the manifest.
 
         A step that starts or ends records when it did, as ``started`` or
-        ``finished``.
+        ``finished``. The first record starts the run, if ``start()`` has not.
         """
+        self.start()
         entry = self.content["steps"].setdefault(name, {})
         entry.update(state=state, **details)
         if state == "running":
