@@ -290,18 +290,23 @@ class _ExperimentBehavior:
         ungrib once the data is staged; the initial conditions once both are
         done; on a regional mesh, the lateral boundary conditions once the
         initial conditions are made; and the forecast once its conditions are.
-        A step whose needed step failed is skipped, and the others run to their
-        end. A cancelled run starts no more steps, and leaves the running ones
-        to finish in their agents, since their Parsl tasks cannot be cancelled. Each step's agent reuses what it has done for the same request, so
-        running an experiment again only does the steps that are not done.
+        A step that needs a step that failed, or was skipped, is skipped, and
+        the others run to their end. A cancelled run starts no more steps, and
+        leaves the running ones to finish in their agents, since their Parsl
+        tasks cannot be cancelled. Each step's agent reuses what it has done
+        for the same request, so running an experiment again only does the
+        steps that are not done. Runs of one cycle wait for each other.
 
         The experiment's directory has the mesh in ``meshes/<name>``, with its
         static fields beside it, which are made once for the experiment, by a
-        run in ``meshes/<name>/static``; MPAS and WPS in ``tools``; and each
-        step of the cycle in ``<cycle>/<step>``. ``<cycle>/experiment.log`` logs
-        each step's events, as they happen, and ``<cycle>/experiment.json``, the
-        manifest, records the spec and each step's state, arguments, and result
-        or error, for tools to read.
+        run in ``meshes/<name>/static``, and MPAS and WPS in ``tools``. The
+        cycle's directory, ``<cycle>``, has the input data, in ``ics``,
+        ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
+        ``make_ics``, ``make_lbcs`` and ``forecast``. ``<cycle>/experiment.log``
+        logs each step's events as they happen, and each run adds its lines to
+        it. ``<cycle>/experiment.json``, the manifest, records the spec and
+        each step's state, the steps it needs, its arguments, and its result or
+        error, of the latest run, for tools to read.
 
         Parameters
         ----------
@@ -344,6 +349,9 @@ class _ExperimentBehavior:
             If a step fails, the first to, as ``"The <step> step failed:
             ..."``, with the error of the step's agent, once every step has
             ended. The log and manifest record it.
+        asyncio.CancelledError
+            If the run is cancelled. The log and manifest record it, and the
+            steps that were running finish in their agents.
         """
         if not isinstance(spec, dict):
             raise ValueError(f"The spec must be a dict, got {type(spec).__name__}")
