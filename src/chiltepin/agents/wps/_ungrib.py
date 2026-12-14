@@ -11,7 +11,7 @@ each time. uwtools' ungrib driver runs it, from the configuration
 import datetime as dt
 import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # The Vtable WPS has for each source and grid. Vtable.RAP.pressure.ncep has no
 # soil fields, so pressure-level RAP and HRRR files read with it give none.
@@ -29,7 +29,7 @@ PREFIX = "FILE"
 _VALID = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def read_input(path: str) -> Dict[str, Any]:
+def read_input(path: str) -> dict[str, Any]:
     """Return an input data manifest, checked to have every file staged.
 
     Returns
@@ -85,7 +85,7 @@ def read_input(path: str) -> Dict[str, Any]:
     return {**manifest, "files": ordered, "paths": paths, "times": times}
 
 
-def interval_hours(times: List[dt.datetime]) -> int:
+def interval_hours(times: list[dt.datetime]) -> int:
     """Return the hours between valid times, the same between each two.
 
     A single time has a step of 1 hour, which ungrib needs but does not use.
@@ -121,14 +121,14 @@ def vtable_copy_name(name: str) -> str:
     return name if name.startswith("Vtable.") else f"Vtable.{name}"
 
 
-def vtable_name(source: str, grid: str) -> Optional[str]:
+def vtable_name(source: str, grid: str) -> str | None:
     """Return the WPS Vtable for a source's grid, or None if there is none."""
     return DEFAULT_VTABLES.get((source, grid))
 
 
 def config_of(
-    manifest: Dict[str, Any], run_dir: str, vtable: str, executable: str
-) -> Dict[str, Any]:
+    manifest: dict[str, Any], run_dir: str, vtable: str, executable: str
+) -> dict[str, Any]:
     """Return uwtools' ungrib configuration for a checked manifest's files."""
     times = manifest["times"]
     return {
@@ -145,7 +145,7 @@ def config_of(
     }
 
 
-def outputs(run_dir: str, times: List[dt.datetime]) -> List[str]:
+def outputs(run_dir: str, times: list[dt.datetime]) -> list[str]:
     """Return the intermediate files ungrib writes for the times, in order."""
     return [
         os.path.join(run_dir, f"{PREFIX}:{time.strftime('%Y-%m-%d_%H')}")

@@ -8,7 +8,7 @@ management, eliminating the need for users to directly import or interact with P
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
 import parsl
 from globus_compute_sdk import Client
@@ -76,13 +76,13 @@ class Workflow:
 
     def __init__(
         self,
-        config: Optional[Union[str, Path, Dict[str, Any]]] = None,
+        config: str | Path | dict[str, Any] | None = None,
         *,
-        include: Optional[List[str]] = None,
-        run_dir: Optional[str] = None,
-        client: Optional[Client] = None,
-        log_file: Optional[str] = None,
-        log_level: Optional[int] = None,
+        include: list[str] | None = None,
+        run_dir: str | None = None,
+        client: Client | None = None,
+        log_file: str | None = None,
+        log_level: int | None = None,
     ):
         """Initialize workflow configuration (does not start workflow yet)."""
         # Parse config

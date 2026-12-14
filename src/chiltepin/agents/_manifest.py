@@ -11,7 +11,7 @@ step's record marks. It knows nothing of any model or agent.
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Any, Dict, Union
+from typing import Any
 
 
 def now() -> str:
@@ -30,9 +30,9 @@ class Manifest:
         What the run was asked to do
     """
 
-    def __init__(self, path: Union[str, Path], spec: Dict[str, Any]):
+    def __init__(self, path: str | Path, spec: dict[str, Any]):
         self.path = Path(path)
-        self.content: Dict[str, Any] = {
+        self.content: dict[str, Any] = {
             "spec": spec,
             "state": "pending",
             "steps": {},
@@ -75,7 +75,7 @@ class Manifest:
             entry["finished"] = now()
         self.write()
 
-    def finish(self, state: str) -> Dict[str, Any]:
+    def finish(self, state: str) -> dict[str, Any]:
         """Record the run's end, write the manifest, and return its content.
 
         Parameters

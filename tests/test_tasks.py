@@ -9,7 +9,6 @@ standalone functions and class methods under Parsl execution.
 import logging
 import pathlib
 import tempfile
-from typing import List
 from unittest import mock
 
 import parsl
@@ -314,7 +313,7 @@ class TestJoinTaskStandalone:
             return sum(values)
 
         @join_task
-        def process_list(values: List[int], factor: int):
+        def process_list(values: list[int], factor: int):
             futures = [multiply(v, factor, executor=["test-local"]) for v in values]
             return add_values(*futures, executor=["test-local"])
 

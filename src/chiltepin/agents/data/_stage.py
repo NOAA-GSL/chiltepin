@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from chiltepin.agents.data import _http
 
@@ -35,7 +35,7 @@ MAX_ATTEMPTS = 50
 _MD5 = re.compile(r"[0-9a-f]{32}")
 
 
-def etag_md5(etag: Optional[str]) -> Optional[str]:
+def etag_md5(etag: str | None) -> str | None:
     """Return the MD5 an ETag is, or None if it is not one.
 
     S3 gives a file's MD5, in quotes, as its ETag, unless the file was uploaded
@@ -56,7 +56,7 @@ def md5_of(path: str) -> str:
     return digest.hexdigest()
 
 
-def format_problem(path: str, file_format: Optional[str]) -> Optional[str]:
+def format_problem(path: str, file_format: str | None) -> str | None:
     """Return what is wrong with a file of a format, or None if nothing is.
 
     A GRIB2 file's messages each start with ``GRIB`` and end with ``7777``, so
@@ -80,8 +80,8 @@ def format_problem(path: str, file_format: Optional[str]) -> Optional[str]:
 
 
 def problem(
-    path: str, size: Optional[int], md5: Optional[str], file_format: Optional[str]
-) -> Optional[str]:
+    path: str, size: int | None, md5: str | None, file_format: str | None
+) -> str | None:
     """Return what is wrong with a file staged or copied, or None if nothing is."""
     actual = os.path.getsize(path)
     if size is not None and actual != size:
@@ -95,8 +95,8 @@ def problem(
 
 
 def download_once(
-    url: str, part: str, size: Optional[int], timeout: float, user_agent: str
-) -> Dict:
+    url: str, part: str, size: int | None, timeout: float, user_agent: str
+) -> dict:
     """Download a file to ``part`` once, resuming what ``part`` already has.
 
     A part of the file's ``size`` is complete, so nothing is asked for. One
@@ -121,7 +121,7 @@ def download_once(
     return answer
 
 
-def _get(url: str, part: str, have: int, timeout: float, user_agent: str) -> Dict:
+def _get(url: str, part: str, have: int, timeout: float, user_agent: str) -> dict:
     """Ask for a file, from byte ``have`` on, and write it to ``part``."""
     headers = {"User-Agent": user_agent}
     if have:
@@ -173,14 +173,14 @@ def _get(url: str, part: str, have: int, timeout: float, user_agent: str) -> Dic
 def download(
     url: str,
     part: str,
-    size: Optional[int],
-    md5: Optional[str],
-    file_format: Optional[str],
+    size: int | None,
+    md5: str | None,
+    file_format: str | None,
     timeout: float,
     user_agent: str,
     attempts: int,
     wait: float,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Download a file to ``part``, resuming and trying again, and check it.
 
     A download is tried again while it may succeed, up to ``attempts`` times
@@ -234,8 +234,8 @@ def download(
 
 
 def copy(
-    source: str, part: str, size: Optional[int], file_format: Optional[str]
-) -> Dict[str, Any]:
+    source: str, part: str, size: int | None, file_format: str | None
+) -> dict[str, Any]:
     """Copy a file on disk to ``part``, and check it.
 
     Returns
@@ -256,7 +256,7 @@ def copy(
     return {"bytes": os.path.getsize(part)}
 
 
-def read_manifest(directory: str) -> Dict[str, Dict[str, Any]]:
+def read_manifest(directory: str) -> dict[str, dict[str, Any]]:
     """Return a run's manifest's files by path, or nothing if it has none to read."""
     try:
         with open(os.path.join(directory, MANIFEST)) as stream:
@@ -266,7 +266,7 @@ def read_manifest(directory: str) -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def write_manifest(directory: str, manifest: Dict[str, Any]) -> str:
+def write_manifest(directory: str, manifest: dict[str, Any]) -> str:
     """Write a run's manifest, whole or not at all, and return its path."""
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, MANIFEST)
@@ -282,8 +282,8 @@ def write_manifest(directory: str, manifest: Dict[str, Any]) -> str:
 
 
 def reusable(
-    file: Dict[str, Any], recorded: Optional[Dict[str, Any]]
-) -> Optional[Dict[str, Any]]:
+    file: dict[str, Any], recorded: dict[str, Any] | None
+) -> dict[str, Any] | None:
     """Return what a staged file is, if it is complete and can be kept, else None.
 
     It is complete if it has the size its store gives or, when no store
@@ -313,14 +313,14 @@ def reusable(
 
 
 def stage_file(
-    file: Dict[str, Any],
-    recorded: Optional[Dict[str, Any]],
+    file: dict[str, Any],
+    recorded: dict[str, Any] | None,
     overwrite: bool,
     timeout: float,
     user_agent: str,
     attempts: int = 3,
     wait: float = 2.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Stage one file, as ``_stage_one()`` does, failing it on an OSError.
 
     An error staging one file, such as a full disk, fails that file, not the
@@ -339,14 +339,14 @@ def stage_file(
 
 
 def _stage_one(
-    file: Dict[str, Any],
-    recorded: Optional[Dict[str, Any]],
+    file: dict[str, Any],
+    recorded: dict[str, Any] | None,
     overwrite: bool,
     timeout: float,
     user_agent: str,
     attempts: int = 3,
     wait: float = 2.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Stage one file, as ``resolve_input_data()`` found it, into its path.
 
     The store found to have it is tried first, then the others after it, in
@@ -428,8 +428,8 @@ def _stage_one(
 
 
 def locate(
-    option: Dict[str, str], timeout: float, user_agent: str, attempts: int, wait: float
-) -> Dict[str, Any]:
+    option: dict[str, str], timeout: float, user_agent: str, attempts: int, wait: float
+) -> dict[str, Any]:
     """Ask one store whether it has a file, as ``_http.find()`` asks each."""
     if "source_path" in option:
         found = _http.on_disk(option["source_path"])
@@ -442,13 +442,13 @@ def locate(
 
 
 def stage(
-    cycles: List[Dict[str, Any]],
-    header: Dict[str, Any],
+    cycles: list[dict[str, Any]],
+    header: dict[str, Any],
     overwrite: bool,
     timeout: float,
     user_agent: str,
     connections: int,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Stage every run's files, and write each run's manifest.
 
     ``cycles`` are the runs of ``resolve_input_data()``'s result, checked.
@@ -515,6 +515,6 @@ def stage(
 _ENTRY_KEYS = ("role", "forecast_hour", "valid_time", "name", "format", "path")
 
 
-def _run_directory(cycle: Dict[str, Any]) -> str:
+def _run_directory(cycle: dict[str, Any]) -> str:
     """Return the directory of a run: that of its roles' directories."""
     return os.path.dirname(os.path.dirname(cycle["files"][0]["path"]))

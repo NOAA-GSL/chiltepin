@@ -22,8 +22,9 @@ imported where the checks run, which is on the ``compute`` resource.
 """
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 # MPAS's value for the radius of the Earth, in km, which a mesh's lengths are
 # scaled to whatever sphere radius the file uses
@@ -142,7 +143,7 @@ def nice_bin_width(width: float) -> float:
 
 
 def bin_edges(
-    sizes: Any, width: Optional[float] = None, center: Optional[float] = None
+    sizes: Any, width: float | None = None, center: float | None = None
 ) -> Any:
     """Return histogram bin edges for cell sizes, fixed or by the Freedman-Diaconis rule.
 
@@ -172,7 +173,7 @@ def bin_edges(
     )
 
 
-def _percentiles(values: Any) -> Dict[str, float]:
+def _percentiles(values: Any) -> dict[str, float]:
     import numpy as np
 
     return {
@@ -181,7 +182,7 @@ def _percentiles(values: Any) -> Dict[str, float]:
     }
 
 
-def _stats(values: Any) -> Dict[str, float]:
+def _stats(values: Any) -> dict[str, float]:
     return {
         "min": float(values.min()),
         "mean": float(values.mean()),
@@ -206,9 +207,9 @@ class _Report:
     """What the checks have found so far."""
 
     def __init__(self) -> None:
-        self.errors: List[str] = []
-        self.warnings: List[str] = []
-        self.measurements: Dict[str, Any] = {}
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.measurements: dict[str, Any] = {}
 
     def level(self, value: float, warn: float, error: float, what: str) -> None:
         """Record an error or a warning for a measurement above its limits."""
@@ -224,7 +225,7 @@ def _read(dataset: Any, name: str) -> Any:
     return np.asarray(dataset.variables[name][:])
 
 
-def check_mesh(path: str, resolution_km: Optional[float] = None) -> Dict[str, Any]:
+def check_mesh(path: str, resolution_km: float | None = None) -> dict[str, Any]:
     """Check a mesh file and return the report.
 
     Parameters
@@ -279,7 +280,7 @@ def check_mesh(path: str, resolution_km: Optional[float] = None) -> Dict[str, An
 
 
 def _check(
-    dataset: Any, report: _Report, resolution_km: Optional[float], mesh: Path
+    dataset: Any, report: _Report, resolution_km: float | None, mesh: Path
 ) -> None:
     """Run every check, which stop short of the geometry if indices are invalid."""
     import numpy as np
@@ -537,7 +538,7 @@ def _epsilon(dtype: Any) -> float:
     return float(np.finfo(dtype).eps)
 
 
-def tilt_limits(noise: float) -> Tuple[float, float]:
+def tilt_limits(noise: float) -> tuple[float, float]:
     """Return the Voronoi tilts where a warning and an error start, for the noise."""
     return (
         max(TILT_WARN, NOISE_WARN_FACTOR * noise),
@@ -744,7 +745,7 @@ def _sizes(
             )
 
 
-def _recorded_refinement(dataset: Any) -> Optional[Dict[str, Any]]:
+def _recorded_refinement(dataset: Any) -> dict[str, Any] | None:
     """Return the refinement a refined mesh records in ``mesh_config``, or None.
 
     The agent writes it in the ``chiltepin`` block of the YAML that ``mkgrid``
@@ -944,7 +945,7 @@ def _partitions(
         report.measurements["partitions"] = partitions
 
 
-def format_lines(report: Dict[str, Any]) -> Sequence[str]:
+def format_lines(report: dict[str, Any]) -> Sequence[str]:
     """Return a short text of a report's errors and warnings, for logs."""
     return (
         [report["summary"]]

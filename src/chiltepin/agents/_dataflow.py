@@ -21,7 +21,8 @@ of any model or agent.
 import asyncio
 import json
 import logging
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 
 from chiltepin.agents._manifest import Manifest
 
@@ -56,11 +57,11 @@ class Flow:
         Where the events are recorded too
     """
 
-    def __init__(self, log: logging.Logger, manifest: Optional[Manifest] = None):
+    def __init__(self, log: logging.Logger, manifest: Manifest | None = None):
         self.log = log
         self.manifest = manifest
-        self.tasks: Dict[str, "asyncio.Task[Any]"] = {}
-        self.failures: List[Exception] = []
+        self.tasks: dict[str, "asyncio.Task[Any]"] = {}
+        self.failures: list[Exception] = []
 
     def _record(self, name: str, state: str, **details: Any) -> None:
         """Record a step's new state in the manifest, if the flow has one.
@@ -190,7 +191,7 @@ class Flow:
             task.cancel()
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
 
-    async def wait(self) -> Dict[str, Any]:
+    async def wait(self) -> dict[str, Any]:
         """Wait for every step to end, and return their results by name.
 
         If the wait is cancelled, every step is cancelled, and ends, first.

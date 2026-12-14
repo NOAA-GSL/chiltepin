@@ -23,7 +23,8 @@ import ast
 import math
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -107,14 +108,14 @@ def _lookup(value: str, table, what: str) -> str:
     )
 
 
-def normalize_method(value: Optional[str]) -> Optional[str]:
+def normalize_method(value: str | None) -> str | None:
     """Return the method a name stands for, such as "limited area"."""
     if value is None or not str(value).strip():
         return None
     return _lookup(str(value), METHODS, "method")
 
 
-def normalize_shape(value: Optional[str]) -> Optional[str]:
+def normalize_shape(value: str | None) -> str | None:
     """Return the shape a name stands for, such as "oval"."""
     if value is None or not str(value).strip():
         return None
@@ -143,7 +144,7 @@ def normalize_resolution(value: Any) -> str:
     return f"{digits}km"
 
 
-def normalize_optional_resolution(value: Any) -> Optional[str]:
+def normalize_optional_resolution(value: Any) -> str | None:
     """Return a resolution as ``normalize_resolution()`` does, or None for none."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
@@ -152,7 +153,7 @@ def normalize_optional_resolution(value: Any) -> Optional[str]:
     return normalize_resolution(value)
 
 
-def normalize_profile(value: Any) -> Optional[str]:
+def normalize_profile(value: Any) -> str | None:
     """Return the transition profile a name stands for, such as "smooth"."""
     if value is None or str(value).strip().casefold() in ("", "null", "none"):
         return None
@@ -175,7 +176,7 @@ def normalize_name(value: Any) -> str:
     return text
 
 
-def _listed(value: Any) -> List[Any]:
+def _listed(value: Any) -> list[Any]:
     """Return the names in a value, as a list.
 
     Small models sometimes write a list as a string, such as
@@ -191,7 +192,7 @@ def _listed(value: Any) -> List[Any]:
     return [value]
 
 
-def _names(values: Any) -> List[str]:
+def _names(values: Any) -> list[str]:
     if values is None:
         return []
     if isinstance(values, str):
@@ -211,42 +212,42 @@ def _names(values: Any) -> List[str]:
 class RefinementAnswer(BaseModel):
     """A region of finer cells a prompt asks for."""
 
-    resolution: Optional[str] = Field(
+    resolution: str | None = Field(
         default=None, description="Its resolution in km, such as '3km', or null"
     )
-    region_names: List[str] = Field(
+    region_names: list[str] = Field(
         default_factory=list, description="Names of the places it covers"
     )
-    exclude_names: List[str] = Field(
+    exclude_names: list[str] = Field(
         default_factory=list, description="Names of places to leave out of it"
     )
-    shape: Optional[str] = Field(
+    shape: str | None = Field(
         default=None,
         description="'circle', 'ellipse', 'polygon' or 'rectangle' if the user "
         "names a shape for it, 'channel' for a band of latitude, or null",
     )
-    inside: Optional[int] = Field(
+    inside: int | None = Field(
         default=None,
         description="The number of the refinement it is inside, counting from 0 "
         "in this list, or null if it is inside no other refinement",
     )
-    upper_lat: Optional[float] = Field(
+    upper_lat: float | None = Field(
         default=None,
         description="For a channel only: its northern latitude in degrees",
     )
-    lower_lat: Optional[float] = Field(
+    lower_lat: float | None = Field(
         default=None,
         description="For a channel only: its southern latitude in degrees",
     )
 
     @field_validator("resolution", mode="before")
     @classmethod
-    def check_resolution(cls, value: Any) -> Optional[str]:
+    def check_resolution(cls, value: Any) -> str | None:
         return normalize_optional_resolution(value)
 
     @field_validator("upper_lat", "lower_lat")
     @classmethod
-    def check_latitude(cls, value: Optional[float]) -> Optional[float]:
+    def check_latitude(cls, value: float | None) -> float | None:
         if value is not None and not -90 <= value <= 90:
             raise ValueError(f"A latitude must be from -90 to 90, got {value}")
         return value
@@ -272,17 +273,17 @@ class RefinementAnswer(BaseModel):
 
     @field_validator("region_names", "exclude_names", mode="before")
     @classmethod
-    def check_names(cls, value: Any) -> List[str]:
+    def check_names(cls, value: Any) -> list[str]:
         return _names(value)
 
     @field_validator("shape", mode="before")
     @classmethod
-    def check_shape(cls, value: Any) -> Optional[str]:
+    def check_shape(cls, value: Any) -> str | None:
         return normalize_shape(value)
 
     @field_validator("inside", mode="before")
     @classmethod
-    def check_inside(cls, value: Any) -> Optional[int]:
+    def check_inside(cls, value: Any) -> int | None:
         # Small models write null as a word, or a number as text
         if value is None or (
             isinstance(value, str) and value.strip().casefold() in ("", "null", "none")
@@ -304,73 +305,73 @@ class RefinementAnswer(BaseModel):
 class MeshPromptResponse(BaseModel):
     """The mesh a prompt describes."""
 
-    resolution: Optional[str] = Field(
+    resolution: str | None = Field(
         default=None,
         description="Mesh resolution in km, such as '15km', or null if the user "
         "gives none",
     )
-    background_resolution: Optional[str] = Field(
+    background_resolution: str | None = Field(
         default=None,
         description="For a limited area mesh with refinements only: the "
         "resolution of the global mesh it is cut from, if the user gives one, "
         "or null",
     )
-    refinements: List[RefinementAnswer] = Field(
+    refinements: list[RefinementAnswer] = Field(
         default_factory=list,
         description="Regions of finer cells, if the user asks for any. Otherwise "
         "empty.",
     )
-    transition_profile: Optional[str] = Field(
+    transition_profile: str | None = Field(
         default=None,
         description="'linear' or 'smoothstep' if the user names how refinements' "
         "cells change size, or null",
     )
-    transition_scale: Optional[float] = Field(
+    transition_scale: float | None = Field(
         default=None,
         description="How many times wider than usual refinements' transitions "
         "are, if the user asks, or null",
     )
     name: str = Field(description="Short mesh name, such as 'japan_15km'")
-    method: Optional[str] = Field(
+    method: str | None = Field(
         default=None,
         description=(
             "'project_hexes' or 'create_region' if the user names a method, or null"
         ),
     )
-    shape: Optional[str] = Field(
+    shape: str | None = Field(
         default=None,
         description=(
             "'rectangle', 'circle', 'ellipse', 'polygon' or 'channel' if the user "
             "names a shape, or null"
         ),
     )
-    region_names: List[str] = Field(
+    region_names: list[str] = Field(
         default_factory=list,
         description="Names of the places the mesh covers. Empty for a global mesh.",
     )
-    exclude_names: List[str] = Field(
+    exclude_names: list[str] = Field(
         default_factory=list, description="Names of places to leave out"
     )
-    upper_lat: Optional[float] = Field(
+    upper_lat: float | None = Field(
         default=None, description="Northern latitude of a channel, in degrees"
     )
-    lower_lat: Optional[float] = Field(
+    lower_lat: float | None = Field(
         default=None, description="Southern latitude of a channel, in degrees"
     )
 
     @field_validator("resolution", "background_resolution", mode="before")
     @classmethod
-    def check_resolution(cls, value: Any) -> Optional[str]:
+    def check_resolution(cls, value: Any) -> str | None:
         return normalize_optional_resolution(value)
 
     @field_validator("transition_profile", mode="before")
     @classmethod
-    def check_profile(cls, value: Any) -> Optional[str]:
+    def check_profile(cls, value: Any) -> str | None:
         return normalize_profile(value)
 
     @field_validator("transition_scale")
     @classmethod
-    def check_scale(cls, value: Optional[float]) -> Optional[float]:
+    def check_scale(cls, value: float | None) -> float | None:
         if value is not None and not (math.isfinite(value) and value > 0):
             raise ValueError(f"transition_scale must be greater than 0, got {value}")
         return value
@@ -382,28 +383,28 @@ class MeshPromptResponse(BaseModel):
 
     @field_validator("method", mode="before")
     @classmethod
-    def check_method(cls, value: Any) -> Optional[str]:
+    def check_method(cls, value: Any) -> str | None:
         return normalize_method(value)
 
     @field_validator("shape", mode="before")
     @classmethod
-    def check_shape(cls, value: Any) -> Optional[str]:
+    def check_shape(cls, value: Any) -> str | None:
         return normalize_shape(value)
 
     @field_validator("region_names", "exclude_names", mode="before")
     @classmethod
-    def check_names(cls, value: Any) -> List[str]:
+    def check_names(cls, value: Any) -> list[str]:
         return _names(value)
 
     @field_validator("region_names")
     @classmethod
-    def check_whole_globe(cls, value: List[str]) -> List[str]:
+    def check_whole_globe(cls, value: list[str]) -> list[str]:
         # Small models name the globe as a place, for a global mesh
         return [name for name in value if _words(name) not in WHOLE_GLOBE]
 
     @field_validator("upper_lat", "lower_lat")
     @classmethod
-    def check_latitude(cls, value: Optional[float]) -> Optional[float]:
+    def check_latitude(cls, value: float | None) -> float | None:
         if value is not None and not -90 <= value <= 90:
             raise ValueError(f"A latitude must be from -90 to 90, got {value}")
         return value
@@ -537,8 +538,8 @@ NESTING_FIX = (
 
 
 def places_left_out(
-    earlier: MeshPromptResponse, mesh_config: Dict[str, Any], lookup
-) -> List[str]:
+    earlier: MeshPromptResponse, mesh_config: dict[str, Any], lookup
+) -> list[str]:
     """Return the places of an earlier answer a request no longer refines.
 
     The places are those of the earlier answer's refinements, and of its
@@ -556,7 +557,7 @@ def places_left_out(
     from chiltepin.agents.mpas._refinement import _signed_distances, snapped_km
     from chiltepin.agents.mpas._region_shapes import _points
 
-    regions: List[Tuple[str, Dict[str, Any], float]] = []
+    regions: list[tuple[str, dict[str, Any], float]] = []
 
     def collect(blocks) -> None:
         for block in blocks:
@@ -618,7 +619,7 @@ def places_left_out(
     return left_out
 
 
-def refinement_paths(answer: MeshPromptResponse) -> Dict[str, int]:
+def refinement_paths(answer: MeshPromptResponse) -> dict[str, int]:
     """Return the paths of an answer's refinements in its request, by number.
 
     A path is as checks give it, such as ``"0.1"``, in the order
@@ -626,9 +627,9 @@ def refinement_paths(answer: MeshPromptResponse) -> Dict[str, int]:
     answer's order, inside the limited area, ``"0"``, if the answer is one.
     """
     entries = answer.refinements
-    paths: Dict[str, int] = {}
+    paths: dict[str, int] = {}
 
-    def add(prefix: str, inside: Optional[int]) -> None:
+    def add(prefix: str, inside: int | None) -> None:
         held = [n for n, entry in enumerate(entries) if entry.inside == inside]
         for place, number in enumerate(held):
             path = f"{prefix}{place}"
@@ -641,9 +642,9 @@ def refinement_paths(answer: MeshPromptResponse) -> Dict[str, int]:
 
 def merge_siblings(
     answer: MeshPromptResponse,
-    mesh_config: Dict[str, Any],
-    meeting: Sequence[Dict[str, Any]],
-) -> Tuple[MeshPromptResponse, List[Dict[str, Any]]]:
+    mesh_config: dict[str, Any],
+    meeting: Sequence[dict[str, Any]],
+) -> tuple[MeshPromptResponse, list[dict[str, Any]]]:
     """Return an answer with its siblings that meet, at one resolution, merged.
 
     ``meeting`` is the siblings whose transitions meet in the answer's
@@ -660,7 +661,7 @@ def merge_siblings(
 
     entries = list(answer.refinements)
     numbers = refinement_paths(answer)
-    resolutions: Dict[str, str] = {}
+    resolutions: dict[str, str] = {}
 
     def walk(blocks, prefix: str) -> None:
         for place, block in enumerate(blocks):
@@ -690,7 +691,7 @@ def merge_siblings(
             or names_of(other, "exclude_names") & names_of(one, "region_names")
         )
 
-    reasons: Dict[int, List[str]] = {}
+    reasons: dict[int, list[str]] = {}
     for pair in meeting:
         first, second = pair["paths"]
         if first not in numbers or second not in numbers:
@@ -710,7 +711,7 @@ def merge_siblings(
             group[high] = low
             reasons[low] = reasons.get(low, []) + reasons.pop(high, [])
         reasons[low].append(pair["reason"])
-    members: Dict[int, List[int]] = {}
+    members: dict[int, list[int]] = {}
     for number in range(len(entries)):
         members.setdefault(root(number), []).append(number)
     merged_groups = {key: value for key, value in members.items() if len(value) > 1}
@@ -729,7 +730,7 @@ def merge_siblings(
         return ", ".join(part.region_names)
 
     merges = []
-    kept: Dict[int, RefinementAnswer] = {}
+    kept: dict[int, RefinementAnswer] = {}
     for keeper, numbers_of in merged_groups.items():
         parts = [entries[number] for number in numbers_of]
         merges.append(
@@ -746,7 +747,7 @@ def merge_siblings(
             }
         )
         shapes = {part.shape for part in parts}
-        fields: Dict[str, Any] = {
+        fields: dict[str, Any] = {
             "resolution": next((p.resolution for p in parts if p.resolution), None),
             "inside": parts[0].inside,
             "shape": shapes.pop() if len(shapes) == 1 else None,
@@ -776,7 +777,7 @@ def merge_siblings(
     return answer.model_copy(update={"refinements": refinements}), merges
 
 
-def refinement_labels(answer: MeshPromptResponse) -> Dict[str, str]:
+def refinement_labels(answer: MeshPromptResponse) -> dict[str, str]:
     """Return the refinements of an answer's request, by how checks name them.
 
     Checks name a request's regions as ``refinements[0].refinements[1]``, and
@@ -803,8 +804,8 @@ def ask(
     prompt: str,
     model: str,
     timeout: float = 120,
-    reasoning_effort: Optional[str] = None,
-    correction: Optional[Tuple[MeshPromptResponse, str]] = None,
+    reasoning_effort: str | None = None,
+    correction: tuple[MeshPromptResponse, str] | None = None,
     fix: str = "with place names that fix this",
 ) -> MeshPromptResponse:
     """Return the mesh the model reads in a prompt.
@@ -953,7 +954,7 @@ BAND_GLOBAL_WORDS = {
 }
 
 
-def as_meant(answer: MeshPromptResponse, prompt: Optional[str]) -> MeshPromptResponse:
+def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptResponse:
     """Return an answer as a prompt for a global mesh means it.
 
     Small models answer "a global mesh with 15 km over the US and 3 km over
@@ -1086,8 +1087,8 @@ def shapes_named(prompt: str, places: Sequence[str] = ()) -> set:
 
 
 def method_choices(
-    answer: MeshPromptResponse, prompt: Optional[str] = None
-) -> List[Tuple[Optional[str], Optional[str]]]:
+    answer: MeshPromptResponse, prompt: str | None = None
+) -> list[tuple[str | None, str | None]]:
     """Return the methods and shapes to try to make a mesh with, in order.
 
     A global mesh is made as ``(None, None)``. A regional mesh is made as the
@@ -1165,10 +1166,10 @@ def mesh_request(
     answer: MeshPromptResponse,
     data_dir,
     buffer_km: float,
-    nominatim_contact: Optional[str] = None,
+    nominatim_contact: str | None = None,
     cache_dir=None,
-    prompt: Optional[str] = None,
-) -> Tuple[Dict[str, Any], Optional[Dict[str, str]]]:
+    prompt: str | None = None,
+) -> tuple[dict[str, Any], dict[str, str] | None]:
     """Return the mesh request an answer describes, and the fallback it took.
 
     The request is as ``generate_mesh`` takes it. The places are looked up in
@@ -1214,7 +1215,7 @@ def mesh_request(
         )
     choices = method_choices(answer, prompt)
     resolution = answer.resolution or DEFAULT_RESOLUTION
-    config: Dict[str, Any] = {"resolution": resolution, "name": answer.name}
+    config: dict[str, Any] = {"resolution": resolution, "name": answer.name}
     ((method, shape), *_) = choices
     if method is None:
         return config, None
@@ -1257,8 +1258,8 @@ def _km(resolution: str) -> float:
 
 
 def refined_request(
-    answer: MeshPromptResponse, lookup, buffer_km: float, prompt: Optional[str]
-) -> Dict[str, Any]:
+    answer: MeshPromptResponse, lookup, buffer_km: float, prompt: str | None
+) -> dict[str, Any]:
     """Return the request of a prompt with refinements.
 
     ``lookup(names, exclude_names)`` returns a region's outline. A refinement
@@ -1339,7 +1340,7 @@ def refined_request(
         )
     profile = answer.transition_profile or "linear"
     scale = 1.0 if answer.transition_scale is None else answer.transition_scale
-    children: Dict[Optional[int], List[int]] = {None: []}
+    children: dict[int | None, list[int]] = {None: []}
     for number, entry in enumerate(entries):
         children[number] = []
     for number, entry in enumerate(entries):
@@ -1367,7 +1368,7 @@ def refined_request(
     # A resolution is what it is made at, at its icosahedral division, and
     # how the request writes it: as the prompt gives it, or for one inferred,
     # to 0.01 km, which is snapped to the same division when it is made
-    Resolution = Tuple[float, str]
+    Resolution = tuple[float, str]
     # What a global mesh can be made at, as generate_mesh checks it. A region
     # coarser than that is coarser than its background.
     coarsest_made = _global_mesh.DIVISION_FACTOR / (_global_mesh.MIN_DIVISION - 0.5)
@@ -1385,7 +1386,7 @@ def refined_request(
             )
         return made(text)
 
-    def inferred(km: float, finest: float = 0.0) -> Optional[Resolution]:
+    def inferred(km: float, finest: float = 0.0) -> Resolution | None:
         """Return the resolution inferred as ``km``, or None if it cannot be."""
         rounded = round(km, 2)
         if not (0 < rounded <= coarsest_made and rounded >= finest):
@@ -1399,7 +1400,7 @@ def refined_request(
         for number, entry in enumerate(entries)
         if entry.resolution is not None
     }
-    given_area: Optional[Resolution] = None
+    given_area: Resolution | None = None
     given = answer.background_resolution
     if regional and answer.resolution:
         given_area = given_res(
@@ -1413,7 +1414,7 @@ def refined_request(
     # What a region at the top must be finer than, if the prompt gives it
     top_bound = given_area if regional and given_area else given_background
 
-    def bound_of(number: int) -> Optional[Resolution]:
+    def bound_of(number: int) -> Resolution | None:
         """Return the resolution a refinement's must be finer than, if given."""
         inside = entries[number].inside
         while inside is not None:
@@ -1422,9 +1423,9 @@ def refined_request(
             inside = entries[inside].inside
         return top_bound
 
-    def options(coarsest: Resolution, bound: Optional[Resolution]) -> List[Resolution]:
+    def options(coarsest: Resolution, bound: Resolution | None) -> list[Resolution]:
         """Return the resolutions a region left without one may have."""
-        found: Dict[float, Resolution] = {}
+        found: dict[float, Resolution] = {}
         for ratio in REFINEMENT_RATIOS:
             option = inferred(ratio * coarsest[0])
             if option is not None and option[0] > coarsest[0]:
@@ -1452,14 +1453,14 @@ def refined_request(
             f"coarser than its refinements' {coarsest[1]}{within}."
         )
 
-    def grown(shape: str, block: Dict[str, Any], width: float):
+    def grown(shape: str, block: dict[str, Any], width: float):
         """Return points around a shape's boundary, ``width`` and more past it."""
         spacing = max(1.0, min(50.0, width / 4))
         edge = np.array(_refinement.boundary_points(shape, block, spacing))
         return _with_margin(edge, width / math.cos(math.pi / MARGIN_DIRECTIONS))
 
-    resolution: Dict[int, Resolution] = {}
-    blocks: Dict[int, Dict[str, Any]] = {}
+    resolution: dict[int, Resolution] = {}
+    blocks: dict[int, dict[str, Any]] = {}
 
     def with_kids(places, kids, parent: Resolution):
         """Return a region's points, with its children grown by their transitions."""
@@ -1485,13 +1486,13 @@ def refined_request(
             ]
         return np.concatenate(parts)
 
-    def shapes_of(asked: Optional[str]) -> List[str]:
+    def shapes_of(asked: str | None) -> list[str]:
         """Return a shape the prompt names, or the shapes to try in order."""
         if asked is not None and (named is None or asked in named):
             return [asked]
         return list(DEFAULT_REFINEMENT_SHAPES)
 
-    def band_of(lower, upper, points, margin: float) -> Dict[str, Any]:
+    def band_of(lower, upper, points, margin: float) -> dict[str, Any]:
         """Return the band of the latitudes given, holding points and a margin.
 
         The points are those of the refinements inside it, grown by their
@@ -1528,7 +1529,7 @@ def refined_request(
             raise ValueError(f"{what} does not fit {_a(shapes[0])}. {reasons[0]}")
         raise ValueError(f"{what} fits no shape. {' '.join(reasons)}")
 
-    def wide_enough(block: Dict[str, Any], km: float) -> bool:
+    def wide_enough(block: dict[str, Any], km: float) -> bool:
         ((shape, value),) = block.items()
         return (
             _refinement.minimum_width_km(shape, value)
@@ -1574,7 +1575,7 @@ def refined_request(
             )
         resolution[number], blocks[number] = res, block
 
-    def tree(number: int) -> Dict[str, Any]:
+    def tree(number: int) -> dict[str, Any]:
         node = {"resolution": resolution[number][1], **blocks[number]}
         if children[number]:
             node["refinements"] = [tree(child) for child in children[number]]
@@ -1585,7 +1586,7 @@ def refined_request(
     refinements = [tree(number) for number in tops]
     if not regional:
         background = given_background or background_of(coarsest_top)
-        config: Dict[str, Any] = {"resolution": background[1], "name": answer.name}
+        config: dict[str, Any] = {"resolution": background[1], "name": answer.name}
     else:
         what = f"The limited area over {', '.join(answer.region_names)}"
         if given_area is not None:
@@ -1654,7 +1655,7 @@ def refined_request(
 
         # The first resolution and shape the area can be cut at, and why the
         # others could not be
-        failures: List[Tuple[Resolution, str]] = []
+        failures: list[tuple[Resolution, str]] = []
         far = False
         for area in choices:
             points = with_kids(places, tops, area)
@@ -1689,7 +1690,7 @@ def refined_request(
             )
         else:
             # Each reason once, with the resolutions it is the reason at
-            at: Dict[str, List[str]] = {}
+            at: dict[str, list[str]] = {}
             for res, why in failures:
                 at.setdefault(why, []).append(res[1])
             if len(at) == 1:
@@ -1749,7 +1750,7 @@ class PastHemisphere(ValueError):
     """A limited area's cut reaches past a hemisphere."""
 
 
-def cut_reach_degrees(shape: str, block: Dict[str, Any]) -> float:
+def cut_reach_degrees(shape: str, block: dict[str, Any]) -> float:
     """Return how far a create_region cut reaches from its middle, in degrees.
 
     A polygon's middle is its inside point, as create_region's, a circle's or
@@ -1776,8 +1777,8 @@ def _no_fit(errors, choices):
     """
     from chiltepin.agents.mpas._region_shapes import ways_named
 
-    ways: Dict[str, List[str]] = {}
-    suggested: List[Tuple[str, Optional[str]]] = []
+    ways: dict[str, list[str]] = {}
+    suggested: list[tuple[str, str | None]] = []
     for (method, shape), error in zip(choices, errors):
         reason = getattr(error, "reason", str(error))
         ways.setdefault(reason, []).append(f"{method} {shape}")

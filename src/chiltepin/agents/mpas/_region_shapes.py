@@ -22,7 +22,8 @@ shapely, which the ``chiltepin[mpas]`` extra installs.
 """
 
 import math
-from typing import Any, Dict, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 EARTH_RADIUS_KM = 6371.229
 
@@ -87,13 +88,13 @@ class RegionTooLarge(ValueError):
     method's. The message is the reason and that advice.
     """
 
-    def __init__(self, reason: str, suggest: Sequence[Tuple[str, Any]] = ()):
+    def __init__(self, reason: str, suggest: Sequence[tuple[str, Any]] = ()):
         self.reason, self.suggest = reason, tuple(suggest)
         use = f" Use {ways_named(self.suggest)}." if self.suggest else ""
         super().__init__(reason + use)
 
 
-def ways_named(ways: Sequence[Tuple[str, Any]]) -> str:
+def ways_named(ways: Sequence[tuple[str, Any]]) -> str:
     """Return ways to make a region in words, as "a circle or an ellipse".
 
     A way of no shape is named by its method, as "create_region".
@@ -121,7 +122,7 @@ def _unit(lon, lat):
     )
 
 
-def _lonlat(vector) -> Tuple[float, float]:
+def _lonlat(vector) -> tuple[float, float]:
     """Return the longitude, from -180 to 180, and latitude of a unit vector."""
     x, y, z = (float(value) for value in vector)
     lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
@@ -309,7 +310,7 @@ def _hull(x, y):
     )
     # Map the corners back to the points they came from. The hull's corners
     # are copies of points, so they match exactly.
-    index: Dict[Tuple[float, float], int] = {}
+    index: dict[tuple[float, float], int] = {}
     for number, point in enumerate(map(tuple, xy.tolist())):
         index.setdefault(point, number)
     return np.unique([index[tuple(corner)] for corner in corners.tolist()])
@@ -357,7 +358,7 @@ def diameter_km(region) -> float:
     return 2 * float(_angle(points, _circle_center(points)).max()) * EARTH_RADIUS_KM
 
 
-def fit_circle(region, margin_km: float) -> Dict[str, Any]:
+def fit_circle(region, margin_km: float) -> dict[str, Any]:
     """Return the ``create_region`` circle holding a region and its margin."""
     points = _points(region)
     written, center = _rounded(_circle_center(points))
@@ -399,7 +400,7 @@ def _enclosing_ellipse(xy, tolerance: float = 1e-5, steps: int = 2000):
     return center, np.linalg.inv(spread) / 2
 
 
-def fit_ellipse(region, margin_km: float) -> Dict[str, Any]:
+def fit_ellipse(region, margin_km: float) -> dict[str, Any]:
     """Return the ``create_region`` ellipse holding a region and its margin."""
     import numpy as np
 
@@ -470,8 +471,8 @@ def _polygon(
     center,
     margin_km: float,
     rectangle: bool,
-    max_vertices: Optional[int] = None,
-) -> Dict[str, Any]:
+    max_vertices: int | None = None,
+) -> dict[str, Any]:
     """Return the polygon holding points and their margin, in the gnomonic frame.
 
     With ``max_vertices``, the polygon is simplified to at most that many, as
@@ -508,8 +509,8 @@ def _polygon(
 
 
 def fit_polygon(
-    region, margin_km: float, max_vertices: Optional[int] = None
-) -> Dict[str, Any]:
+    region, margin_km: float, max_vertices: int | None = None
+) -> dict[str, Any]:
     """Return the ``create_region`` polygon holding a region and its margin.
 
     It is the region's convex hull, grown by the margin, and with
@@ -564,7 +565,7 @@ def _simplified(ring, max_vertices: int):
     return np.array(ring)
 
 
-def fit_rectangle(region, margin_km: float) -> Dict[str, Any]:
+def fit_rectangle(region, margin_km: float) -> dict[str, Any]:
     """Return the ``create_region`` polygon of the smallest rectangle holding a
     region and its margin, with great circles for sides."""
     points = _points(region)
@@ -594,7 +595,7 @@ def _lambert_frame(points, center, rotation: float):
     return x, y, math.sin(math.radians(standard_parallel(lat))) * dlon
 
 
-def _half_extents(points, center, rotation: float) -> Tuple[float, float]:
+def _half_extents(points, center, rotation: float) -> tuple[float, float]:
     """Return the half width and height of the rectangle, about its center."""
     import numpy as np
 
@@ -652,7 +653,7 @@ def _smallest_rectangle(points, center, rotation: float, turn: bool):
 
 def fit_project_hexes(
     region, margin_km: float, resolution_km: float = 0.0
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the ``project_hexes`` rectangle holding a region and its margin.
 
     ``resolution_km`` is the cell spacing, which sets how far the mesh's
@@ -726,7 +727,7 @@ def margin_km(region, buffer_km: float) -> float:
     return max(float(buffer_km), MARGIN_FRACTION * diameter_km(region))
 
 
-def refinement_shape(region, shape: str, margin: float) -> Dict[str, Any]:
+def refinement_shape(region, shape: str, margin: float) -> dict[str, Any]:
     """Return a refinement's shape block holding a region and its margin.
 
     A refinement is a circle, an ellipse or a convex polygon, without the
@@ -766,7 +767,7 @@ def refinement_shape(region, shape: str, margin: float) -> Dict[str, Any]:
 
 def regional_config(
     region, method: str, shape: str, resolution_km: float, buffer_km: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the ``regional`` block of a mesh request for a region.
 
     Parameters
@@ -824,7 +825,7 @@ def regional_config(
     return regional
 
 
-def half_size_km(regional: Dict[str, Any]) -> float:
+def half_size_km(regional: dict[str, Any]) -> float:
     """Return how far a regional block's shape reaches from its center, at least.
 
     It is a circle's radius, an ellipse's semi-minor axis, half a rectangle's

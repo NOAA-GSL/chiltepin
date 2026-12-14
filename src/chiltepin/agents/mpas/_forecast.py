@@ -3,7 +3,7 @@
 
 import datetime as dt
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # The longest time step, in seconds, for each kilometer of the mesh's finest
 # spacing, which the MPAS user guide gives as a stable choice
@@ -31,7 +31,7 @@ FIXED = (
 )
 
 
-def mesh_of(init: str) -> Dict[str, Any]:
+def mesh_of(init: str) -> dict[str, Any]:
     """Return a run's mesh spacing, in meters, and whether it is regional.
 
     The spacing is ``nominalMinDc``, which init_atmosphere's static step
@@ -93,17 +93,17 @@ def check_step(step: Any, spacing_m: float) -> int:
     return step
 
 
-def output_times(start: dt.datetime, hours: int, interval: int) -> List[dt.datetime]:
+def output_times(start: dt.datetime, hours: int, interval: int) -> list[dt.datetime]:
     """Return the times a stream writes at every ``interval`` hours, from the start."""
     return [start + dt.timedelta(hours=h) for h in range(0, hours + 1, interval)]
 
 
-def output_names(prefix: str, times: List[dt.datetime]) -> List[str]:
+def output_names(prefix: str, times: list[dt.datetime]) -> list[str]:
     """Return the names of the files of a stream, ``<prefix>.YYYY-MM-DD_HH.00.00.nc``."""
     return [f"{prefix}.{time.strftime('%Y-%m-%d_%H')}.00.00.nc" for time in times]
 
 
-def tables(share: str) -> Dict[str, str]:
+def tables(share: str) -> dict[str, str]:
     """Return the files a run links from the install's ``share/MPAS/core_atmosphere``.
 
     They are the physics tables, and the lists of the variables of the streams.
@@ -115,7 +115,7 @@ def tables(share: str) -> Dict[str, str]:
     }
 
 
-def ugwp(namelist: Dict[str, Any]) -> Dict[str, bool]:
+def ugwp(namelist: dict[str, Any]) -> dict[str, bool]:
     """Return which of UGWP's input files the namelist's options read.
 
     ``orography`` is the mesh's ``ugwp_oro_data`` file, which the UGWP
@@ -133,17 +133,17 @@ def streams(
     init: str,
     history_hours: int,
     diagnostics_hours: int,
-    lbc_hours: Optional[int],
-    orography: Optional[str],
-    non_stationary: Optional[str],
-) -> Dict[str, Any]:
+    lbc_hours: int | None,
+    orography: str | None,
+    non_stationary: str | None,
+) -> dict[str, Any]:
     """Return the streams of a forecast.
 
     The initial conditions are read from where ``make_ics`` made them, and the
     history and diagnostics files are written in the run directory.
     """
 
-    def output(prefix: str, hours: int, files: str) -> Dict[str, Any]:
+    def output(prefix: str, hours: int, files: str) -> dict[str, Any]:
         return {
             "filename_template": f"{prefix}.$Y-$M-$D_$h.$m.$s.nc",
             "output_interval": f"{hours}:00:00",
@@ -157,7 +157,7 @@ def streams(
     history = output("history", history_hours, "stream_list.atmosphere.output")
     history["vars"] = list(HISTORY_EXTRA)
 
-    def read_once(path: str) -> Dict[str, Any]:
+    def read_once(path: str) -> dict[str, Any]:
         return {
             "filename_template": path,
             "input_interval": "initial_only",

@@ -55,8 +55,6 @@ Stage, process, and cleanup data in a workflow::
     output = result.result()
 """
 
-from typing import Optional
-
 from globus_sdk import GlobusAPIError, TransferAPIError, TransferClient
 from globus_sdk.gare import to_gare
 
@@ -193,7 +191,7 @@ def transfer(
     dst_path: str,
     timeout: int = 3600,
     polling_interval: int = 30,
-    client: Optional[TransferClient] = None,
+    client: TransferClient | None = None,
     recursive: bool = False,
 ):
     """Transfer data synchronously with Globus
@@ -286,7 +284,7 @@ def delete(
     src_path: str,
     timeout: int = 3600,
     polling_interval: int = 30,
-    client: Optional[TransferClient] = None,
+    client: TransferClient | None = None,
     recursive: bool = False,
 ):
     """Delete data synchronously with Globus.

@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List
+from typing import Any
 
 # Answers that mean the store does not have the file
 MISSING_STATUSES = frozenset((404, 410))
@@ -30,7 +30,7 @@ MAX_RETRY_AFTER = 60.0
 FAILURES_IN_A_ROW = 3
 
 
-def head(url: str, timeout: float, user_agent: str) -> Dict[str, Any]:
+def head(url: str, timeout: float, user_agent: str) -> dict[str, Any]:
     """Ask a server about one file, once.
 
     Returns
@@ -68,7 +68,7 @@ def head(url: str, timeout: float, user_agent: str) -> Dict[str, Any]:
         return {"error": f"{type(e).__name__}: {reason}", "retry": True}
 
 
-def on_disk(path: str) -> Dict[str, Any]:
+def on_disk(path: str) -> dict[str, Any]:
     """Return a file's size if it is a regular file, as ``head()`` answers.
 
     A path that cannot be read, such as one in a directory without
@@ -87,7 +87,7 @@ def on_disk(path: str) -> Dict[str, Any]:
 
 def head_with_retries(
     url: str, timeout: float, user_agent: str, attempts: int, wait: float
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Ask a server about one file, again after a wait while it gives no answer.
 
     The waits double from ``wait``, and are at least what the server's
@@ -105,13 +105,13 @@ def head_with_retries(
 
 
 def find(
-    candidates: List[List[Dict[str, str]]],
+    candidates: list[list[dict[str, str]]],
     timeout: float,
     user_agent: str,
     connections: int,
     attempts: int = 3,
     wait: float = 2.0,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Find, for each file, the first of its stores that has it.
 
     ``candidates`` has, for each file, its stores in the order they are tried,
@@ -130,12 +130,12 @@ def find(
         without it], "errors": {store: why}}`` for the stores that could not
         say.
     """
-    failures: Dict[str, int] = {}
+    failures: dict[str, int] = {}
     lock = threading.Lock()
 
-    def first(options: List[Dict[str, str]]) -> Dict[str, Any]:
-        missing: List[str] = []
-        errors: Dict[str, str] = {}
+    def first(options: list[dict[str, str]]) -> dict[str, Any]:
+        missing: list[str] = []
+        errors: dict[str, str] = {}
         for option in options:
             store = option["store"]
             with lock:

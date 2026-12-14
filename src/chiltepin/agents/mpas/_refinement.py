@@ -37,8 +37,9 @@ installs where the tasks run.
 """
 
 import math
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any
 
 from chiltepin.agents.mpas import _global_mesh
 
@@ -85,7 +86,7 @@ SUBDIVISION_BLOCK = 64
 # Vectors and distances, with only the standard library
 
 
-def unit(lat_deg: float, lon_deg: float) -> Tuple[float, float, float]:
+def unit(lat_deg: float, lon_deg: float) -> tuple[float, float, float]:
     """Return the unit vector of a latitude and longitude in degrees."""
     lat, lon = math.radians(lat_deg), math.radians(lon_deg)
     return (
@@ -99,7 +100,7 @@ def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-def _cross(a: Sequence[float], b: Sequence[float]) -> Tuple[float, float, float]:
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
     return (
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -107,7 +108,7 @@ def _cross(a: Sequence[float], b: Sequence[float]) -> Tuple[float, float, float]
     )
 
 
-def _normalized(a: Sequence[float]) -> Tuple[float, float, float]:
+def _normalized(a: Sequence[float]) -> tuple[float, float, float]:
     length = math.sqrt(_dot(a, a))
     return (a[0] / length, a[1] / length, a[2] / length)
 
@@ -119,7 +120,7 @@ def _angle(a: Sequence[float], b: Sequence[float]) -> float:
 
 def _destination(
     center: Sequence[float], azimuth: float, angle: float
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     """Return the point ``angle`` radians from ``center`` along an azimuth.
 
     The azimuth is in radians clockwise from north. At a pole, north is taken
@@ -151,28 +152,28 @@ def _azimuth(center: Sequence[float], point: Sequence[float]) -> float:
 # Shapes
 
 
-def _ellipse_radius(block: Dict[str, float], azimuth: float) -> float:
+def _ellipse_radius(block: dict[str, float], azimuth: float) -> float:
     """Return the distance in km from an ellipse's center to its boundary."""
     a, b = block["semi_major_axis_km"], block["semi_minor_axis_km"]
     u = azimuth - math.radians(block.get("orientation_degrees", 0.0))
     return a * b / math.sqrt((b * math.cos(u)) ** 2 + (a * math.sin(u)) ** 2)
 
 
-def _vertices(block: Dict[str, Any]) -> List[Tuple[float, float, float]]:
+def _vertices(block: dict[str, Any]) -> list[tuple[float, float, float]]:
     return [unit(lat, lon) for lat, lon in block["vertices"]]
 
 
-def _polygon_center(block: Dict[str, Any]) -> Tuple[float, float, float]:
+def _polygon_center(block: dict[str, Any]) -> tuple[float, float, float]:
     vertices = _vertices(block)
     return _normalized([sum(v[k] for v in vertices) for k in range(3)])
 
 
-def _band(block: Dict[str, Any]) -> Tuple[float, float]:
+def _band(block: dict[str, Any]) -> tuple[float, float]:
     """Return a band's lower and upper latitudes, in radians."""
     return math.radians(block["lower_lat"]), math.radians(block["upper_lat"])
 
 
-def center(shape: str, block: Dict[str, Any]) -> Tuple[float, float, float]:
+def center(shape: str, block: dict[str, Any]) -> tuple[float, float, float]:
     """Return a shape's center as a unit vector: a polygon's is its vertices' mean.
 
     A band has none, so its center is the pole nearer to it, from which
@@ -245,7 +246,7 @@ def _arc_distance(
     return min(_angle(point, a), _angle(point, b))
 
 
-def signed_distance(shape: str, block: Dict[str, Any], point: Sequence[float]) -> float:
+def signed_distance(shape: str, block: dict[str, Any], point: Sequence[float]) -> float:
     """Return the distance in km from a unit vector to a shape's boundary.
 
     It is negative inside the shape. It is exact for a circle and a polygon,
@@ -278,13 +279,13 @@ def signed_distance(shape: str, block: Dict[str, Any], point: Sequence[float]) -
     return _ellipse_distance(block, point)
 
 
-def _ellipse_point(block: Dict[str, Any], azimuth: float) -> Tuple[float, float, float]:
+def _ellipse_point(block: dict[str, Any], azimuth: float) -> tuple[float, float, float]:
     middle = unit(block["center_lat"], block["center_lon"])
     radius = _ellipse_radius(block, azimuth) / EARTH_RADIUS_KM
     return _destination(middle, azimuth, radius)
 
 
-def _ellipse_azimuths(block: Dict[str, Any], count: int) -> List[float]:
+def _ellipse_azimuths(block: dict[str, Any], count: int) -> list[float]:
     """Return ``count`` azimuths of boundary points evenly spaced along an ellipse.
 
     Points evenly spaced in azimuth leave long gaps at the ends of a narrow
@@ -306,7 +307,7 @@ def _ellipse_azimuths(block: Dict[str, Any], count: int) -> List[float]:
     return out
 
 
-def _ellipse_distance(block: Dict[str, Any], point: Sequence[float]) -> float:
+def _ellipse_distance(block: dict[str, Any], point: Sequence[float]) -> float:
     """Return the signed distance in km from a point to an ellipse's boundary."""
     middle = unit(block["center_lat"], block["center_lon"])
 
@@ -334,10 +335,10 @@ def _ellipse_distance(block: Dict[str, Any], point: Sequence[float]) -> float:
     return EARTH_RADIUS_KM * nearest * (-1.0 if inside else 1.0)
 
 
-_AZIMUTH_CACHE: Dict[Tuple[float, ...], List[float]] = {}
+_AZIMUTH_CACHE: dict[tuple[float, ...], list[float]] = {}
 
 
-def _cached_azimuths(block: Dict[str, Any]) -> List[float]:
+def _cached_azimuths(block: dict[str, Any]) -> list[float]:
     """Return an ellipse's sweep for the distance search, made once per ellipse."""
     key = (
         block["center_lat"],
@@ -352,8 +353,8 @@ def _cached_azimuths(block: Dict[str, Any]) -> List[float]:
 
 
 def boundary_points(
-    shape: str, block: Dict[str, Any], spacing_km: float
-) -> List[Tuple[float, float, float]]:
+    shape: str, block: dict[str, Any], spacing_km: float
+) -> list[tuple[float, float, float]]:
     """Return points along a shape's boundary, at most ``spacing_km`` apart.
 
     A band's are along its edges, but none at a pole, where it has none.
@@ -403,7 +404,7 @@ def boundary_points(
     ]
 
 
-def reach_km(shape: str, block: Dict[str, Any]) -> float:
+def reach_km(shape: str, block: dict[str, Any]) -> float:
     """Return the farthest distance in km of a shape's boundary from its center."""
     if shape == "circle":
         return float(block["radius_km"])
@@ -418,7 +419,7 @@ def reach_km(shape: str, block: Dict[str, Any]) -> float:
     return EARTH_RADIUS_KM * max(_angle(middle, v) for v in _vertices(block))
 
 
-def minimum_width_km(shape: str, block: Dict[str, Any]) -> float:
+def minimum_width_km(shape: str, block: dict[str, Any]) -> float:
     """Return a shape's width in km at its narrowest.
 
     A polygon's is the least, over its edges, of how far its farthest vertex is
@@ -451,7 +452,7 @@ def minimum_width_km(shape: str, block: Dict[str, Any]) -> float:
 # The refinement of a request
 
 
-def snapped_km(resolution_km: float) -> Tuple[float, int]:
+def snapped_km(resolution_km: float) -> tuple[float, int]:
     """Return a resolution at its icosahedral division, and the division."""
     parts = _global_mesh.division(resolution_km)
     return _global_mesh.nominal_spacing_km(parts), parts
@@ -466,10 +467,10 @@ def transition_width_km(
 
 def refinement_of(
     background_km: float,
-    refinements: Sequence[Dict[str, Any]],
+    refinements: Sequence[dict[str, Any]],
     profile: str = "linear",
     scale: float = 1.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the refinement a request describes, at the icosahedral divisions.
 
     ``refinements`` are a request's blocks, each with a ``resolution_km``, one
@@ -482,7 +483,7 @@ def refinement_of(
     background's.
     """
     coarse, coarse_parts = snapped_km(background_km)
-    regions: List[Dict[str, Any]] = []
+    regions: list[dict[str, Any]] = []
 
     def add(blocks, parent, target, prefix):
         for number, refinement in enumerate(blocks):
@@ -522,7 +523,7 @@ def label(path: str) -> str:
     return ".".join(f"refinements[{number}]" for number in path.split("."))
 
 
-def check_regions(refinement: Dict[str, Any]) -> None:
+def check_regions(refinement: dict[str, Any]) -> None:
     """Check each of a refinement's regions on its own, as the fork requires.
 
     This is cheap, so the agent checks every request. Whether regions'
@@ -567,7 +568,7 @@ def check_regions(refinement: Dict[str, Any]) -> None:
             )
 
 
-def check_overlaps(refinement: Dict[str, Any]) -> None:
+def check_overlaps(refinement: dict[str, Any]) -> None:
     """Check that siblings' transitions do not meet, and children fit their parents.
 
     Siblings are regions of one parent, or of the background. Regions of
@@ -587,7 +588,7 @@ def check_overlaps(refinement: Dict[str, Any]) -> None:
     check_fits(refinement)
 
 
-def check_fits(refinement: Dict[str, Any]) -> None:
+def check_fits(refinement: dict[str, Any]) -> None:
     """Check that each child, with its transition, is inside its parent's core.
 
     Needs numpy.
@@ -613,7 +614,7 @@ def check_fits(refinement: Dict[str, Any]) -> None:
             )
 
 
-def meeting_siblings(refinement: Dict[str, Any]) -> List[Dict[str, Any]]:
+def meeting_siblings(refinement: dict[str, Any]) -> list[dict[str, Any]]:
     """Return the siblings whose transitions meet, in the order of their paths.
 
     Each is ``{"paths": [first, second], "reason": ...}``, the reason saying
@@ -646,7 +647,7 @@ def meeting_siblings(refinement: Dict[str, Any]) -> List[Dict[str, Any]]:
     return meeting
 
 
-def _cut_cap(shape: str, block: Dict[str, Any]) -> Optional[Tuple[Any, float]]:
+def _cut_cap(shape: str, block: dict[str, Any]) -> tuple[Any, float] | None:
     """Return the center and radius in radians of a cap holding a cut, or None.
 
     A create_region circle is its own cap, and its ellipse is in the circle of
@@ -675,7 +676,7 @@ def _cut_cap(shape: str, block: Dict[str, Any]) -> Optional[Tuple[Any, float]]:
     return (inside, reach) if abs(turns) > math.pi else None
 
 
-def cut_may_hold(shape: str, block: Dict[str, Any], region: Dict[str, Any]) -> bool:
+def cut_may_hold(shape: str, block: dict[str, Any], region: dict[str, Any]) -> bool:
     """Whether a create_region cut may hold part of a region's shape.
 
     Each is bounded, the region by the cap around its center through its
@@ -699,7 +700,7 @@ def cut_may_hold(shape: str, block: Dict[str, Any], region: Dict[str, Any]) -> b
     return cap is None or _angle(cap[0], middle) <= cap[1] + reach
 
 
-def _band_may_meet(shape: str, block: Dict[str, Any], band: Dict[str, Any]) -> bool:
+def _band_may_meet(shape: str, block: dict[str, Any], band: dict[str, Any]) -> bool:
     """Whether a create_region cut may hold part of a band, by their latitudes."""
     tolerance = math.degrees(FIT_TOLERANCE_KM / EARTH_RADIUS_KM)
     lower, upper = band["lower_lat"] - tolerance, band["upper_lat"] + tolerance
@@ -722,7 +723,7 @@ def _sampling_km(width_km: float) -> float:
     )
 
 
-def _samples(region: Dict[str, Any], spacing_km: float) -> Any:
+def _samples(region: dict[str, Any], spacing_km: float) -> Any:
     """Return a region's boundary points at most ``spacing_km`` apart, with numpy."""
     import numpy as np
 
@@ -731,7 +732,7 @@ def _samples(region: Dict[str, Any], spacing_km: float) -> Any:
     return np.array(boundary_points(region["shape"], region["block"], spacing_km))
 
 
-def overreach_km(child: Dict[str, Any], parent: Dict[str, Any]) -> float:
+def overreach_km(child: dict[str, Any], parent: dict[str, Any]) -> float:
     """Return how far a child and its transition reach past its parent's core.
 
     It is 0 or less if they fit. Every point of the transition is within its
@@ -746,7 +747,7 @@ def overreach_km(child: Dict[str, Any], parent: Dict[str, Any]) -> float:
 
 
 def separation_km(
-    first: Dict[str, Any], second: Dict[str, Any], needed: float
+    first: dict[str, Any], second: dict[str, Any], needed: float
 ) -> float:
     """Return how far apart two regions' shapes are, if less than ``needed``.
 
@@ -779,7 +780,7 @@ def separation_km(
     return nearest
 
 
-def hfun_spacing_deg(refinement: Dict[str, Any]) -> float:
+def hfun_spacing_deg(refinement: dict[str, Any]) -> float:
     """Return the spacing of the size grid, in degrees.
 
     It is the smaller of ``HFUN_MAX_SPACING_DEG`` and the narrowest transition
@@ -810,7 +811,7 @@ def hfun_points(spacing_deg: float) -> int:
 # Sizes on many points, with numpy
 
 
-def _signed_distances(region: Dict[str, Any], points: Any, exact: bool = True) -> Any:
+def _signed_distances(region: dict[str, Any], points: Any, exact: bool = True) -> Any:
     """Return the signed distances in km of unit vectors to a region's shape.
 
     Without ``exact``, a distance inside an ellipse may be any negative number.
@@ -841,7 +842,7 @@ def _angles(points: Any, vector: Any) -> Any:
     return np.arctan2(np.linalg.norm(cross, axis=-1), points @ vector)
 
 
-def _polygon_distances(block: Dict[str, Any], points: Any) -> Any:
+def _polygon_distances(block: dict[str, Any], points: Any) -> Any:
     import numpy as np
 
     vertices = np.array(_vertices(block))
@@ -868,7 +869,7 @@ def _polygon_distances(block: Dict[str, Any], points: Any) -> Any:
     return EARTH_RADIUS_KM * nearest * np.where(inside, -1.0, 1.0)
 
 
-def _frame(middle: Any) -> Tuple[Any, Any]:
+def _frame(middle: Any) -> tuple[Any, Any]:
     """Return the north and east unit vectors at a point, as ``_destination``."""
     import numpy as np
 
@@ -881,7 +882,7 @@ def _frame(middle: Any) -> Tuple[Any, Any]:
     return north, np.cross(north, middle)
 
 
-def _ellipse_boundary(block: Dict[str, Any]) -> Any:
+def _ellipse_boundary(block: dict[str, Any]) -> Any:
     """Return a function of azimuths giving an ellipse's boundary points, with numpy."""
     import numpy as np
 
@@ -902,7 +903,7 @@ def _ellipse_boundary(block: Dict[str, Any]) -> Any:
     return boundary
 
 
-def _ellipse_samples(block: Dict[str, Any], spacing_km: float) -> Any:
+def _ellipse_samples(block: dict[str, Any], spacing_km: float) -> Any:
     """Return an ellipse's boundary points at most ``spacing_km`` apart, with numpy.
 
     They are evenly spaced along it, from a sweep 16 times finer, as
@@ -927,7 +928,7 @@ def _ellipse_samples(block: Dict[str, Any], spacing_km: float) -> Any:
     )
 
 
-def _ellipse_distances(block: Dict[str, Any], points: Any, exact: bool = True) -> Any:
+def _ellipse_distances(block: dict[str, Any], points: Any, exact: bool = True) -> Any:
     """Return signed distances to an ellipse, from a sweep and a search beside it.
 
     The boundary is swept at ``ELLIPSE_SWEEP`` points evenly spaced along it,
@@ -1001,7 +1002,7 @@ def _profile(t: Any, profile: str) -> Any:
     return t
 
 
-def size_km(refinement: Dict[str, Any], points: Any) -> Any:
+def size_km(refinement: dict[str, Any], points: Any) -> Any:
     """Return the mesh size in km at unit vectors, an array of shape ``(n, 3)``.
 
     Each region's size grows from its resolution to its target across its
@@ -1047,7 +1048,7 @@ def _grid_vectors(longitudes: Any, latitudes: Any) -> Any:
     ).reshape(-1, 3)
 
 
-def grid_axes(spacing_deg: float) -> Tuple[Any, Any]:
+def grid_axes(spacing_deg: float) -> tuple[Any, Any]:
     """Return the size grid's longitudes and latitudes, in radians."""
     import numpy as np
 
@@ -1058,7 +1059,7 @@ def grid_axes(spacing_deg: float) -> Tuple[Any, Any]:
     )
 
 
-def write_hfun(path: Path, refinement: Dict[str, Any], spacing_deg: float) -> int:
+def write_hfun(path: Path, refinement: dict[str, Any], spacing_deg: float) -> int:
     """Write the size grid JIGSAW reads, and return its number of points.
 
     It is the longitude-latitude grid ``create_hfun.py`` writes, with its values
@@ -1082,7 +1083,7 @@ def write_hfun(path: Path, refinement: Dict[str, Any], spacing_deg: float) -> in
     return longitudes.size * latitudes.size
 
 
-def hfun_error(refinement: Dict[str, Any], spacing_deg: float, seed: int = 0) -> float:
+def hfun_error(refinement: dict[str, Any], spacing_deg: float, seed: int = 0) -> float:
     """Return the size grid's largest relative error near the regions.
 
     The grid's sizes, between grid points, are interpolated in longitude and
@@ -1148,12 +1149,12 @@ def _points_in_cap(random: Any, middle: Any, angle: float, count: int) -> Any:
 # The points a mesh starts from
 
 
-def read_points(path: Path) -> Tuple[Any, Any]:
+def read_points(path: Path) -> tuple[Any, Any]:
     """Return the points, and the triangles if any, of a JIGSAW mesh file."""
     import numpy as np
 
     lines = Path(path).read_text().splitlines()
-    sections: Dict[str, Any] = {}
+    sections: dict[str, Any] = {}
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -1183,7 +1184,7 @@ def _slerp(a: Any, b: Any, t: Any) -> Any:
     return out / np.linalg.norm(out, axis=-1, keepdims=True)
 
 
-def _lattice(rows: Any, k_start: int = 0, k_stop: Any = None) -> Tuple[Any, Any]:
+def _lattice(rows: Any, k_start: int = 0, k_stop: Any = None) -> tuple[Any, Any]:
     """Return the rows ``L`` and columns ``k`` of a tile of a face's lattice.
 
     Row ``L`` has columns 0 to ``L``. The tile holds those from ``k_start`` to
@@ -1233,7 +1234,7 @@ def face_points(face: Any, parts: int, layers: Any) -> Any:
     return _mapped(face, parts, *_lattice(layers))
 
 
-def _ownership(faces: Any) -> List[Dict[str, bool]]:
+def _ownership(faces: Any) -> list[dict[str, bool]]:
     """Return which of its corners and edges each face makes the points of.
 
     Faces share their edges and corners. Each is made by the first face that
@@ -1241,7 +1242,7 @@ def _ownership(faces: Any) -> List[Dict[str, bool]]:
     """
     import numpy as np
 
-    corners: List[Any] = []
+    corners: list[Any] = []
     ids = []
     for face in faces:
         row = []
@@ -1254,8 +1255,8 @@ def _ownership(faces: Any) -> List[Dict[str, bool]]:
                 index = len(corners) - 1
             row.append(index)
         ids.append(row)
-    corner_owner: Dict[int, int] = {}
-    edge_owner: Dict[frozenset, int] = {}
+    corner_owner: dict[int, int] = {}
+    edge_owner: dict[frozenset, int] = {}
     for number, (a, b, c) in enumerate(ids):
         for corner in (a, b, c):
             corner_owner.setdefault(corner, number)
@@ -1274,7 +1275,7 @@ def _ownership(faces: Any) -> List[Dict[str, bool]]:
     ]
 
 
-def _owned(layer: Any, column: Any, parts: int, owns: Dict[str, bool]) -> Any:
+def _owned(layer: Any, column: Any, parts: int, owns: dict[str, bool]) -> Any:
     """Return which points of a face's lattice the face makes.
 
     Row 0 is corner ``A``, and row ``N`` is the edge from ``B`` (column 0) to
@@ -1321,13 +1322,13 @@ def icosahedron_faces(path: Path) -> Any:
     return vertices[triangles]
 
 
-def _near_any(middle: Any, reach: float, caps: Sequence[Tuple[Any, float]]) -> bool:
+def _near_any(middle: Any, reach: float, caps: Sequence[tuple[Any, float]]) -> bool:
     """Whether the cap of ``reach`` around ``middle`` meets any of ``caps``."""
     return any(_angle(middle, c) <= reach + r for c, r in caps)
 
 
 def core_points(
-    faces: Any, parts: int, refinement: Dict[str, Any], resolution_km: float
+    faces: Any, parts: int, refinement: dict[str, Any], resolution_km: float
 ) -> Any:
     """Return the points of an icosahedron divided into ``parts`` in the cores.
 
@@ -1393,7 +1394,7 @@ def core_points(
 
 
 def start_points(
-    background_init: Path, icosahedron: Path, refinement: Dict[str, Any]
+    background_init: Path, icosahedron: Path, refinement: dict[str, Any]
 ) -> Any:
     """Return the points the mesh starts from, in km, on the sphere.
 
@@ -1434,7 +1435,7 @@ def write_points(path: Path, points: Any) -> None:
         )
 
 
-def zones(refinement: Dict[str, Any], points: Any) -> Iterator[Tuple[str, Any]]:
+def zones(refinement: dict[str, Any], points: Any) -> Iterator[tuple[str, Any]]:
     """Yield each zone's name and which points are in it.
 
     Each region, by its path, has a ``"core <path>"``, its shape less its
@@ -1464,7 +1465,7 @@ def zones(refinement: Dict[str, Any], points: Any) -> Iterator[Tuple[str, Any]]:
     yield "background", ~top
 
 
-def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
+def config_mesh_block(refinement: dict[str, Any]) -> dict[str, Any]:
     """Return the ``mesh`` block of the fork's YAML for a refinement.
 
     Children are nested in their parents' ``refinements``, as the fork reads
@@ -1481,9 +1482,9 @@ def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
         "upper_lat": "upper_latitude",
         "lower_lat": "lower_latitude",
     }
-    blocks: List[Dict[str, Any]] = []
+    blocks: list[dict[str, Any]] = []
     for region in refinement["regions"]:
-        block: Dict[str, Any] = {
+        block: dict[str, Any] = {
             "resolution": region["resolution_km"],
             "shape": region["shape"],
         }
@@ -1504,12 +1505,12 @@ def config_mesh_block(refinement: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def finest_km(refinement: Dict[str, Any]) -> float:
+def finest_km(refinement: dict[str, Any]) -> float:
     """Return the finest resolution of a refinement."""
     return min(region["resolution_km"] for region in refinement["regions"])
 
 
-def density_code(refinement: Dict[str, Any]) -> str:
+def density_code(refinement: dict[str, Any]) -> str:
     """Return what grid.nc records of the density function: its parameters.
 
     The ``hfun.py`` of the ``mpas_jigsaw`` repository is recorded there; here
@@ -1525,7 +1526,7 @@ def density_code(refinement: Dict[str, Any]) -> str:
 
 
 def config_text(
-    refinement: Dict[str, Any], tools: Dict[str, str], hfun: Dict[str, Any]
+    refinement: dict[str, Any], tools: dict[str, str], hfun: dict[str, Any]
 ) -> str:
     """Return the configuration grid.nc records, as the ``mpas_jigsaw`` YAML.
 
@@ -1548,7 +1549,7 @@ def config_text(
     )
 
 
-def write_density(directory: Path, refinement: Dict[str, Any]) -> int:
+def write_density(directory: Path, refinement: dict[str, Any]) -> int:
     """Write the density mkgrid reads, ``(finest / size)^4``, at JIGSAW's points.
 
     The points are read from ``SaveVertices`` a block at a time, and the

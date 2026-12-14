@@ -31,17 +31,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    Callable,
-    Dict,
-    List,
-    Optional,
-    Type,
     TypeVar,
-    Union,
 )
 
 from academy.agent import Agent
@@ -60,7 +55,7 @@ _LAUNCH_ARGUMENTS = (
 )
 
 
-def _signature_of(func: Callable) -> Optional[inspect.Signature]:
+def _signature_of(func: Callable) -> inspect.Signature | None:
     """Return the signature of a behavior's method, or None if it has none.
 
     An action's wrapper takes ``*args, **kwargs`` and passes them on, so it is
@@ -74,7 +69,7 @@ def _signature_of(func: Callable) -> Optional[inspect.Signature]:
 
 def _init_signature(
     behavior_init: Callable, wrapper_init: Callable
-) -> Optional[inspect.Signature]:
+) -> inspect.Signature | None:
     """Return the signature of an agent's ``__init__``, or None if it has none.
 
     The agent takes the behavior's arguments and passes them on, with the
@@ -238,9 +233,9 @@ def agent_loop(func: Callable) -> Callable:
 
 def chiltepin_agent(
     *,
-    agent_workflow_include: Optional[List[str]] = None,
-    agent_workflow_run_dir: Optional[str] = None,
-) -> Callable[[Type], Type[Agent]]:
+    agent_workflow_include: list[str] | None = None,
+    agent_workflow_run_dir: str | None = None,
+) -> Callable[[type], type[Agent]]:
     """Decorator that wraps a regular Python class (behavior) in an Academy Agent.
 
     This decorator allows you to write agent behavior as a regular, serializable
@@ -254,11 +249,11 @@ def chiltepin_agent(
 
     Parameters
     ----------
-    agent_workflow_include : Optional[List[str]]
+    agent_workflow_include : list[str] | None
         Default list of resource labels to load. Can be overridden at runtime
         using agent_workflow_include= keyword argument in manager.launch(). If None, all
         resources are loaded.
-    agent_workflow_run_dir : Optional[str]
+    agent_workflow_run_dir : str | None
         Default directory for Parsl runtime files. Can be overridden at runtime
         using agent_workflow_run_dir= keyword argument in manager.launch(). If None,
         a unique directory is auto-generated to prevent collisions when multiple agents
@@ -266,7 +261,7 @@ def chiltepin_agent(
 
     Returns
     -------
-    Callable[[Type], Type[Agent]]
+    Callable[[type], type[Agent]]
         A decorator function that wraps the behavior class in an Agent.
 
     Notes
@@ -398,7 +393,7 @@ def chiltepin_agent(
     decorator_include = agent_workflow_include
     decorator_run_dir = agent_workflow_run_dir
 
-    def decorator(behavior_class: Type) -> Type[Agent]:
+    def decorator(behavior_class: type) -> type[Agent]:
         """Inner decorator that receives the behavior class."""
 
         # Check if the class itself is already decorated (double-decoration)
@@ -468,11 +463,9 @@ def chiltepin_agent(
             def __init__(
                 self,
                 *args: Any,
-                agent_workflow_config: Optional[
-                    Union[str, Path, Dict[str, Any]]
-                ] = None,
-                agent_workflow_include: Optional[List[str]] = None,
-                agent_workflow_run_dir: Optional[str] = None,
+                agent_workflow_config: str | Path | dict[str, Any] | None = None,
+                agent_workflow_include: list[str] | None = None,
+                agent_workflow_run_dir: str | None = None,
                 **kwargs: Any,
             ) -> None:  # pragma: no cover
                 """Initialize the agent wrapper.
@@ -481,11 +474,11 @@ def chiltepin_agent(
                 ----------
                 *args : Any
                     Positional arguments for behavior class
-                agent_workflow_config : Optional[Union[str, Path, Dict[str, Any]]]
+                agent_workflow_config : str | Path | dict[str, Any] | None
                     Configuration for Agent's workflow context (from manager.launch), defaults to local config
-                agent_workflow_include : Optional[List[str]]
+                agent_workflow_include : list[str] | None
                     Optional runtime override for Agent's workflow executor list (from manager.launch)
-                agent_workflow_run_dir : Optional[str]
+                agent_workflow_run_dir : str | None
                     Optional runtime override for Parsl's run directory (from manager.launch).
                     If None, a unique directory is auto-generated to prevent collisions.
                 **kwargs : Any

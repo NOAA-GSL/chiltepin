@@ -10,7 +10,7 @@ the ``service`` resource.
 """
 
 import datetime as dt
-from typing import Any, Dict, Literal, Optional, Tuple
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -26,18 +26,18 @@ TIMEOUT = 300
 class InputDataAnswer(BaseModel):
     """The input data a model run needs, as a prompt describes it."""
 
-    source: Optional[str] = Field(
+    source: str | None = Field(
         None,
         description="The model the data comes from: "
         + ", ".join(CATALOG)
         + ". Null if the prompt names none, for GFS.",
     )
-    grid: Optional[str] = Field(
+    grid: str | None = Field(
         None,
         description="The source's grid or product, as listed, if the prompt "
         "names one, such as 1p00 for 'one degree GFS'. Otherwise null.",
     )
-    ics_or_lbcs: Optional[Literal["ics", "lbcs", "both"]] = Field(
+    ics_or_lbcs: Literal["ics", "lbcs", "both"] | None = Field(
         None,
         description="'ics' for only initial conditions, as a global run needs; "
         "'both' for initial and boundary conditions, as a limited-area or "
@@ -45,16 +45,16 @@ class InputDataAnswer(BaseModel):
         "prompt does not say which, or whether the run is global or "
         "limited-area.",
     )
-    forecast_length: Optional[int] = Field(
+    forecast_length: int | None = Field(
         None, ge=1, description="The run's length in hours, such as 48 for '2 days'."
     )
-    lbc_interval_hours: Optional[int] = Field(
+    lbc_interval_hours: int | None = Field(
         None,
         ge=1,
         description="Hours between boundary conditions, if the prompt says, "
         "such as 3 for 'boundaries every 3 hours'. Otherwise null.",
     )
-    time_offset_hours: Optional[int] = Field(
+    time_offset_hours: int | None = Field(
         None,
         ge=0,
         description="How many hours before the run's start the source's cycle "
@@ -67,7 +67,7 @@ class InputDataAnswer(BaseModel):
         "days', a date as YYYY-MM-DD, or 'last', 'this' or 'next' and a "
         "weekday, such as 'last tuesday'. For several runs, the first's."
     )
-    start_hour: Optional[int] = Field(
+    start_hour: int | None = Field(
         None,
         ge=0,
         le=23,
@@ -75,24 +75,24 @@ class InputDataAnswer(BaseModel):
         "zone: 12 for '12Z', 'noon' or '12 UTC', 18 for '6 pm'. Null if the "
         "request does not say.",
     )
-    timezone: Optional[str] = Field(
+    timezone: str | None = Field(
         None,
         description="The IANA name of the time zone the request gives the time "
         "in, such as America/Denver for 'Mountain time' or 'MDT'. Null for UTC, "
         "'Z' or none named.",
     )
-    last_day: Optional[str] = Field(
+    last_day: str | None = Field(
         None,
         description="For several runs, such as 'every day from June 1 to June "
         "3', the day the last starts, in the same forms. Null for one run.",
     )
-    last_hour: Optional[int] = Field(
+    last_hour: int | None = Field(
         None,
         ge=0,
         le=23,
         description="For several runs, the hour the last starts. Null for one run.",
     )
-    cycle_frequency_hours: Optional[int] = Field(
+    cycle_frequency_hours: int | None = Field(
         None,
         ge=1,
         description="For several runs, the hours between them, such as 12 for "
@@ -101,7 +101,7 @@ class InputDataAnswer(BaseModel):
 
     @field_validator("start_day", "last_day")
     @classmethod
-    def check_day(cls, value: Optional[str]) -> Optional[str]:
+    def check_day(cls, value: str | None) -> str | None:
         # The forms are checked here, so a model that writes another is told
         if value is not None:
             _answer.day_of(value, dt.date(2000, 1, 1))
@@ -109,7 +109,7 @@ class InputDataAnswer(BaseModel):
 
     @field_validator("source")
     @classmethod
-    def check_source(cls, value: Optional[str]) -> Optional[str]:
+    def check_source(cls, value: str | None) -> str | None:
         if value is None:
             return None
         for name in CATALOG:
@@ -148,9 +148,9 @@ def system_prompt() -> str:
 def read(
     prompt: str,
     model: str,
-    reasoning_effort: Optional[str] = None,
-    correction: Optional[Tuple[Dict[str, Any], str]] = None,
-) -> Dict[str, Any]:
+    reasoning_effort: str | None = None,
+    correction: tuple[dict[str, Any], str] | None = None,
+) -> dict[str, Any]:
     """Return the model's reading of a prompt, as a dict of ``InputDataAnswer``.
 
     ``correction`` is an earlier answer, as a dict, and why it could not be

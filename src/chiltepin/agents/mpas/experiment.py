@@ -6,8 +6,9 @@ import datetime as dt
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
+from typing import TYPE_CHECKING, Any
 
 from academy.handle import Handle
 
@@ -131,15 +132,15 @@ class _ExperimentBehavior:
         self.wps_agent = wps_agent
         self.model_agent = model_agent
         # Runs of one cycle's experiment wait for each other
-        self._locks: Dict[str, asyncio.Lock] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
 
-    def __getstate__(self) -> Dict[str, Any]:
+    def __getstate__(self) -> dict[str, Any]:
         """Return picklable state, without the locks, which cannot be pickled."""
         state = self.__dict__.copy()
         del state["_locks"]
         return state
 
-    def __setstate__(self, state: Dict[str, Any]) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore state, with no locks.
 
         Parameters
@@ -180,7 +181,7 @@ class _ExperimentBehavior:
         )
 
     @staticmethod
-    def _hours(spec: Dict[str, Any], key: str, default: Optional[int]) -> int:
+    def _hours(spec: dict[str, Any], key: str, default: int | None) -> int:
         """Return a spec's whole number of hours, checked to be positive.
 
         Parameters
@@ -211,8 +212,8 @@ class _ExperimentBehavior:
 
     @staticmethod
     def _request(
-        spec: Dict[str, Any], key: str, set_keys: Sequence[str]
-    ) -> Dict[str, Any]:
+        spec: dict[str, Any], key: str, set_keys: Sequence[str]
+    ) -> dict[str, Any]:
         """Return a copy of a spec's request for a step agent, checked.
 
         Parameters
@@ -258,7 +259,7 @@ class _ExperimentBehavior:
         return dict(request)
 
     @staticmethod
-    def _ranks(spec: Dict[str, Any], key: str, default: int) -> int:
+    def _ranks(spec: dict[str, Any], key: str, default: int) -> int:
         """Return a spec's count of MPI ranks, checked to be positive.
 
         Parameters
@@ -311,7 +312,7 @@ class _ExperimentBehavior:
         return Path(value).expanduser().absolute()
 
     @agent_action
-    async def run_experiment(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+    async def run_experiment(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Run an MPAS forecast from end to end, reusing the steps already done.
 
         The steps run through the agents the experiment agent was launched
@@ -458,17 +459,17 @@ class _ExperimentBehavior:
 
     async def _run(
         self,
-        spec: Dict[str, Any],
+        spec: dict[str, Any],
         cycle: str,
         cycle_dir: Path,
         root: Path,
-        mesh: Dict[str, Any],
-        input_data: Dict[str, Any],
+        mesh: dict[str, Any],
+        input_data: dict[str, Any],
         geog_dir: Path,
-        ranks: Dict[str, int],
+        ranks: dict[str, int],
         regional: bool,
         length: int,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Run a checked experiment's steps, and log and record their events.
 
         ``run_experiment()`` checks the spec, and calls this with what it made

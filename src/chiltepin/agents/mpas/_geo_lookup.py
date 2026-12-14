@@ -60,8 +60,9 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 from chiltepin.agents.mpas._plot_mesh import download_map_data, layer_path
 
@@ -174,9 +175,9 @@ class _Boundaries:
 
         self.countries = shapefile.Reader(str(layer_path(data_dir, COUNTRIES)))
         self.states = shapefile.Reader(str(layer_path(data_dir, STATES)))
-        self.country_index: Dict[str, List[int]] = {}
-        self.continent_index: Dict[str, List[int]] = {}
-        self.code: Dict[int, str] = {}
+        self.country_index: dict[str, list[int]] = {}
+        self.continent_index: dict[str, list[int]] = {}
+        self.code: dict[int, str] = {}
         for i, record in enumerate(self.countries.iterRecords()):
             self.code[i] = record[COUNTRY_CODE_FIELD]
             for name in {
@@ -187,12 +188,12 @@ class _Boundaries:
             self.continent_index.setdefault(continent, []).append(i)
         # Each name's states by country code, in each tier of names, and each
         # country's states
-        self.state_tiers: List[Dict[str, Dict[str, List[int]]]] = [
+        self.state_tiers: list[dict[str, dict[str, list[int]]]] = [
             {} for _ in STATE_NAME_TIERS
         ]
-        self.states_of: Dict[str, List[int]] = {}
-        self.state_code: Dict[int, str] = {}
-        self.country_names: Dict[str, str] = {}
+        self.states_of: dict[str, list[int]] = {}
+        self.state_code: dict[int, str] = {}
+        self.country_names: dict[str, str] = {}
         for i, record in enumerate(self.states.iterRecords()):
             code = record[STATE_CODE_FIELD]
             self.state_code[i] = code
@@ -219,7 +220,7 @@ class _Boundaries:
 
         return shape(self.states.shape(i).__geo_interface__)
 
-    def states_named(self, key: str) -> Dict[str, List[int]]:
+    def states_named(self, key: str) -> dict[str, list[int]]:
         """Return the states a name stands for, by country code.
 
         The first tier of names that has it settles which states it names.
@@ -229,7 +230,7 @@ class _Boundaries:
                 return tier[key]
         return {}
 
-    def candidates(self, name: str) -> Tuple[List[int], Dict[str, List[int]]]:
+    def candidates(self, name: str) -> tuple[list[int], dict[str, list[int]]]:
         """Return the countries and the states, by code, a name could stand for.
 
         A continent stands for its countries. "Name, Country" stands for the
@@ -249,7 +250,7 @@ class _Boundaries:
             return [], {code: states[code] for code in codes if code in states}
         return list(self.country_index.get(key, [])), self.states_named(key)
 
-    def resolve(self, name: str, context: set) -> Tuple[str, Any]:
+    def resolve(self, name: str, context: set) -> tuple[str, Any]:
         """Return what a name stands for, as a kind and its records.
 
         ``context`` holds the codes of the countries the request's other names
@@ -362,7 +363,7 @@ def query_nominatim(
     cache_dir: Path,
     attempts: int = 3,
     timeout: float = 30,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Return Nominatim's outline of a place as GeoJSON, or None if it has none.
 
     Answers, found or not, are kept in ``cache_dir`` and never asked for again.
@@ -425,7 +426,7 @@ def query_nominatim(
     return geometry
 
 
-def _polygons(geometry) -> List[Any]:
+def _polygons(geometry) -> list[Any]:
     """Return the polygons of a geometry, which may have none."""
     if geometry.geom_type == "Polygon":
         return [geometry]
@@ -440,7 +441,7 @@ def _shift(polygon, degrees: float):
     return translate(polygon, xoff=degrees) if degrees else polygon
 
 
-def _unwrap(polygons: Sequence[Any], reference: float) -> List[Any]:
+def _unwrap(polygons: Sequence[Any], reference: float) -> list[Any]:
     """Shift each polygon by 360 degrees as needed to be near ``reference``."""
     shifted = []
     for polygon in polygons:
@@ -469,7 +470,7 @@ def _km_between(polygons, others) -> Any:
     return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.minimum(1.0, h)))
 
 
-def _near_largest(polygons: Sequence[Any], proximity_km: float) -> List[Any]:
+def _near_largest(polygons: Sequence[Any], proximity_km: float) -> list[Any]:
     """Return the polygons reached from the largest in steps of ``proximity_km``.
 
     A chain of islands stays with its mainland, as the Ryukyus do with Japan,
@@ -506,8 +507,8 @@ def lookup_region(
     names: Sequence[str],
     data_dir: Path,
     exclude_names: Sequence[str] = (),
-    nominatim_contact: Optional[str] = None,
-    cache_dir: Optional[Path] = None,
+    nominatim_contact: str | None = None,
+    cache_dir: Path | None = None,
     proximity_km: float = PROXIMITY_KM,
 ):
     """Return the outline of the region the names cover, as a shapely geometry.
@@ -566,10 +567,10 @@ def lookup_region(
     }
 
     # The records each exclusion names, and the exclusions naming each record
-    left_out: Dict[Tuple[str, int], set] = {}
-    excluded_states: Dict[str, set] = {}
-    unknown_exclusions: List[str] = []
-    ambiguous: List[str] = []
+    left_out: dict[tuple[str, int], set] = {}
+    excluded_states: dict[str, set] = {}
+    unknown_exclusions: list[str] = []
+    ambiguous: list[str] = []
     unresolved: set = set()
     for name in exclude_names:
         kind, records = boundaries.resolve(name, context)
@@ -588,7 +589,7 @@ def lookup_region(
     excluded_keys = {normalize_name(name): name for name in exclude_names}
     used: set = set()
 
-    def outlines_of(kind: str, records: List[int], continent: str) -> List[Any]:
+    def outlines_of(kind: str, records: list[int], continent: str) -> list[Any]:
         """Return the outlines of records, without the excluded places."""
         outlines = []
         for i in records:
@@ -629,8 +630,8 @@ def lookup_region(
         for i in records
     }
 
-    places: List[List[Any]] = []
-    missing: List[str] = []
+    places: list[list[Any]] = []
+    missing: list[str] = []
     for name in names:
         if normalize_name(name) in excluded_keys:
             used.add(excluded_keys[normalize_name(name)])

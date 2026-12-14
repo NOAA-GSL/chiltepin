@@ -9,7 +9,7 @@ can load it.
 import datetime as dt
 import string
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import yaml
 
@@ -86,7 +86,7 @@ def check_template(template: Any, where: str) -> None:
         raise ValueError(f"{where} has an invalid format: {e}") from None
 
 
-def hours_of(ranges: List[List[int]]) -> List[int]:
+def hours_of(ranges: list[list[int]]) -> list[int]:
     """Return the forecast hours that ``[first, last, step]`` ranges hold, in order."""
     hours = set()
     for first, last, step in ranges:
@@ -94,7 +94,7 @@ def hours_of(ranges: List[List[int]]) -> List[int]:
     return sorted(hours)
 
 
-def hour_rules(spec: List[Any]) -> List[Dict[str, Any]]:
+def hour_rules(spec: list[Any]) -> list[dict[str, Any]]:
     """Return a grid's hours, from the catalog, as rules by cycle hour.
 
     The catalog gives either ``[first, last, step]`` ranges, for every cycle,
@@ -113,7 +113,7 @@ def hour_rules(spec: List[Any]) -> List[Dict[str, Any]]:
     ]
 
 
-def hours_at(grid: Dict[str, Any], cycle_hour: int) -> List[int]:
+def hours_at(grid: dict[str, Any], cycle_hour: int) -> list[int]:
     """Return the forecast hours a grid has at a cycle hour, by its first rule of it."""
     for rule in grid["hours"]:
         if rule["cycles"] is None or cycle_hour in rule["cycles"]:
@@ -121,7 +121,7 @@ def hours_at(grid: Dict[str, Any], cycle_hour: int) -> List[int]:
     return []
 
 
-def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
+def location(store: dict[str, Any], cycle: dt.datetime) -> str | None:
     """Return the URL template of a store's files of a cycle, or None if it has none."""
     for place in store["locations"]:
         if place["from"] is not None and cycle < place["from"]:
@@ -132,7 +132,7 @@ def location(store: Dict[str, Any], cycle: dt.datetime) -> Optional[str]:
     return None
 
 
-def kept(store: Dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
+def kept(store: dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
     """Whether a store still keeps a cycle's files, by the days' directories it keeps.
 
     A store such as NOMADS keeps a directory for each day, so one that keeps 2
@@ -142,7 +142,7 @@ def kept(store: Dict[str, Any], cycle: dt.datetime, now: dt.datetime) -> bool:
     return days is None or cycle.date() > now.date() - dt.timedelta(days=days)
 
 
-def load(path: Path = CATALOG_FILE) -> Dict[str, Dict[str, Any]]:
+def load(path: Path = CATALOG_FILE) -> dict[str, dict[str, Any]]:
     """Return the catalog, with its hours listed and its cycles parsed.
 
     The catalog is chiltepin's own, and its tests load it, so its structure is
@@ -158,7 +158,7 @@ def load(path: Path = CATALOG_FILE) -> Dict[str, Dict[str, Any]]:
     return {str(name): _source(str(name), source) for name, source in raw.items()}
 
 
-def _source(name: str, source: Dict[str, Any]) -> Dict[str, Any]:
+def _source(name: str, source: dict[str, Any]) -> dict[str, Any]:
     """Return one source of the catalog, as ``plan()`` reads it."""
     grids = {}
     for grid, spec in source["grids"].items():

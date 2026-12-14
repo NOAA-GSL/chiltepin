@@ -12,7 +12,7 @@ the agent process can import this module without them.
 import os
 import re
 import time
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 # Times a request is tried again when the provider's content filter wrongly
 # refuses it, which Bedrock sometimes does
@@ -21,7 +21,7 @@ FILTER_ATTEMPTS = 4
 VALIDATION_RETRIES = 3
 
 
-def _secrets() -> List[str]:
+def _secrets() -> list[str]:
     """Return the values of environment variables that look like credentials."""
     pattern = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.IGNORECASE)
     return [
@@ -44,8 +44,8 @@ def ask(
     response_model: Any,
     model: str,
     timeout: float = 120,
-    reasoning_effort: Optional[str] = None,
-    correction: Optional[Tuple[Any, str]] = None,
+    reasoning_effort: str | None = None,
+    correction: tuple[Any, str] | None = None,
     fix: str = "with an answer that fixes this",
 ) -> Any:
     """Return the model's answer to a prompt, as an instance of ``response_model``.
