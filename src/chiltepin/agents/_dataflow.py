@@ -97,7 +97,7 @@ class Flow:
         """
         needed = [self._name_of(task) for task in needs]
         if needed:
-            self.log.info("%s waiting for %s", name, ", ".join(needed))
+            self.log.info(f"{name} waiting for {', '.join(needed)}")
         self._record(name, "waiting", needs=needed)
 
         async def run() -> Any:
@@ -106,18 +106,16 @@ class Flow:
                 try:
                     results.append(await task)
                 except asyncio.CancelledError:
-                    self.log.warning("%s cancelled", name)
+                    self.log.warning(f"{name} cancelled")
                     self._record(name, "cancelled")
                     raise
                 except (_Skipped, RuntimeError):
-                    self.log.warning("%s skipped, since %s did not finish", name, need)
+                    self.log.warning(f"{name} skipped, since {need} did not finish")
                     self._record(name, "skipped", error=f"{need} did not finish")
                     raise _Skipped(name) from None
             try:
                 arguments = list(args(*results))
-                self.log.info(
-                    "%s started: %s", name, json.dumps(arguments, default=str)
-                )
+                self.log.info(f"{name} started: {json.dumps(arguments, default=str)}")
                 self._record(name, "running", arguments=arguments)
                 # Shielded, so a cancelled flow stops waiting for the action
                 # but does not cancel it
@@ -125,17 +123,17 @@ class Flow:
                 running.add_done_callback(_retrieve)
                 result = await asyncio.shield(running)
                 reused = isinstance(result, dict) and result.get("reused") is True
-                self.log.info("%s done%s", name, ", reused" if reused else "")
+                self.log.info(f"{name} done, reused" if reused else f"{name} done")
                 self._record(name, "done", result=result)
             except asyncio.CancelledError:
                 self.log.warning(
-                    "%s cancelled; its action, if it started, runs to its end", name
+                    f"{name} cancelled; its action, if it started, runs to its end"
                 )
                 self._record(name, "cancelled")
                 raise
             except Exception as e:
                 error = f"{type(e).__name__}: {e}"
-                self.log.error("%s failed: %s", name, error)
+                self.log.error(f"{name} failed: {error}")
                 self._record(name, "failed", error=error)
                 failure = RuntimeError(f"The {name} step failed: {error}")
                 failure.__cause__ = e

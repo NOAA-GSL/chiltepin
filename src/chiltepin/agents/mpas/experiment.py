@@ -324,7 +324,7 @@ class _ExperimentBehavior:
         mpas_dir = str(root / "tools" / "mpas")
         manifest = Manifest(cycle_dir / MANIFEST, spec)
         log = _logger(cycle_dir / LOG)
-        log.info("experiment of %s started", cycle)
+        log.info(f"experiment of {cycle} started")
         flow = Flow(log, manifest)
         try:
             name = mesh["name"]
@@ -425,13 +425,13 @@ class _ExperimentBehavior:
             )
             await flow.wait()
             content = manifest.finish("done")
-            log.info("experiment of %s done", cycle)
+            log.info(f"experiment of {cycle} done")
         except BaseException as e:
             # Steps made before a failure to make the others are ended too
             await flow.cancel()
             state = "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
             manifest.finish(state)
-            log.error("experiment of %s %s", cycle, state)
+            log.error(f"experiment of {cycle} {state}")
             raise
         finally:
             _close(log)
