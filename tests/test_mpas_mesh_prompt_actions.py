@@ -542,8 +542,8 @@ def fake_full_generate(monkeypatch, behavior):
         ({"plot": True}, {"plot": True}),
         ({"plot": False}, {"plot": False}),
         (
-            {"init_ranks": 4, "forecast_ranks": 36},
-            {"init_ranks": 4, "forecast_ranks": 36},
+            {"ranks": [4, 36]},
+            {"ranks": [4, 36]},
         ),
     ],
 )
@@ -628,7 +628,7 @@ async def test_generate_mesh_from_a_prompt_by_default(monkeypatch, behavior):
             "reasoning_effort must be",
         ),
         ({"prompt": "Texas", "model": MODEL, "name": "a/b"}, "valid file name"),
-        ({"prompt": "Texas", "model": MODEL, "init_ranks": 0}, "init_ranks must be"),
+        ({"prompt": "Texas", "model": MODEL, "ranks": [0]}, "ranks must be a list"),
         ({"prompt": "Texas", "model": MODEL, "plot": "yes"}, "plot must be True"),
     ],
 )
@@ -645,7 +645,7 @@ async def test_generate_mesh_rejects_prompt_requests(
     ("request_", "installed"),
     [
         ({}, ["prompting"]),
-        ({"init_ranks": 4, "plot": True}, ["prompting", "metis", "plotting"]),
+        ({"ranks": [4], "plot": True}, ["prompting", "metis", "plotting"]),
     ],
 )
 async def test_tools_for_a_prompt_request(monkeypatch, behavior, request_, installed):

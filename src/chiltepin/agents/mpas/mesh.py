@@ -95,8 +95,7 @@ _MESH_CONFIG_KEYS = frozenset(
     {
         "resolution",
         "name",
-        "init_ranks",
-        "forecast_ranks",
+        "ranks",
         "regional",
         "plot",
         "refinements",
@@ -111,8 +110,7 @@ _PROMPT_CONFIG_KEYS = frozenset(
         "prompt",
         "model",
         "name",
-        "init_ranks",
-        "forecast_ranks",
+        "ranks",
         "plot",
         "buffer_km",
         "reasoning_effort",
@@ -748,8 +746,8 @@ class _MeshBehavior:
         ------
         ValueError
             If ``mesh_config`` is not a dict, has an unknown key, or has an
-            invalid ``resolution``, ``name``, ``init_ranks``, ``forecast_ranks``,
-            ``regional`` block or ``plot``. A name must be at most 200 bytes long, must
+            invalid ``resolution``, ``name``, ``ranks``, ``regional`` block or
+            ``plot``. A name must be at most 200 bytes long, must
             not contain control characters, and must not be that of a downloaded
             global mesh file or ``made``. A ``project_hexes`` mesh must not reach
             a pole. A
@@ -1008,12 +1006,14 @@ class _MeshBehavior:
         ValueError
             As ``_validate_mesh_config()`` raises for these.
         """
-        for key in ("init_ranks", "forecast_ranks"):
-            value = mesh_config.get(key)
-            if value is None:
-                continue
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{key} must be a positive integer, got {value!r}")
+        ranks = mesh_config.get("ranks", [])
+        if not isinstance(ranks, (list, tuple, set, frozenset)) or not all(
+            not isinstance(count, bool) and isinstance(count, int) and count > 0
+            for count in ranks
+        ):
+            raise ValueError(
+                f"ranks must be a list or set of positive integers, got {ranks!r}"
+            )
         plot = mesh_config.get("plot", False)
         if not isinstance(plot, bool):
             raise ValueError(f"plot must be True or False, got {plot!r}")
@@ -1474,17 +1474,12 @@ class _MeshBehavior:
 
     @staticmethod
     def _partition_ranks(mesh_config: Dict[str, Any]) -> List[int]:
-        """Return the distinct rank counts above 1 requested by a mesh config.
+        """Return the distinct rank counts above 1 a mesh config asks for, in order.
 
         A single rank needs no partition. The config must already have been
         checked by ``_validate_mesh_config()``.
         """
-        ranks: List[int] = []
-        for key in ("init_ranks", "forecast_ranks"):
-            value = mesh_config.get(key)
-            if value is not None and value > 1 and value not in ranks:
-                ranks.append(value)
-        return ranks
+        return sorted({count for count in mesh_config.get("ranks", []) if count > 1})
 
     @staticmethod
     def _configured_resources() -> Optional[set]:
@@ -4690,7 +4685,7 @@ class _MeshBehavior:
             mesh_config.get("buffer_km", _DEFAULT_BUFFER_KM),
             mesh_config.get("reasoning_effort"),
         )
-        for key in ("name", "init_ranks", "forecast_ranks", "plot"):
+        for key in ("name", "ranks", "plot"):
             if key in mesh_config:
                 made_config[key] = mesh_config[key]
         result = await self.generate_mesh(
@@ -4738,10 +4733,11 @@ class _MeshBehavior:
             (default ``"mesh_<resolution>"``). A global mesh, and a regional
             mesh cut from one with ``create_region``, may use any resolution a
             global mesh can be made at, 0.91km to 5120km. A ``project_hexes``
-            mesh may use any positive number of kilometers, such as ``"2km"``. Optional
-            ``init_ranks`` and
-            ``forecast_ranks`` are positive integers giving MPI rank counts to
-            partition the mesh graph for. A count of 1 needs no partition.
+            mesh may use any positive number of kilometers, such as ``"2km"``.
+            An optional ``ranks``, a list or set of positive integers, gives
+            the MPI rank counts to partition the mesh graph for, such as those
+            of the steps that will run on it. A count of 1 needs no partition,
+            and a count given twice is partitioned once.
             An optional ``regional`` dict holds exactly one method.
             ``{"project_hexes": {...}}`` needs ``center_lat``, ``center_lon``,
             ``extent_x_km`` and ``extent_y_km`` as numbers, and may have
@@ -4770,8 +4766,8 @@ class _MeshBehavior:
             ``mesh_config_from_prompt()``. The prompt gives the resolution,
             the region, any refinements and the name, so ``resolution``,
             ``regional``, ``refinements`` and the transition keys are not
-            allowed. A ``name`` replaces the prompt's, and ``init_ranks``,
-            ``forecast_ranks`` and ``plot`` are as above. Optional
+            allowed. A ``name`` replaces the prompt's, and ``ranks`` and
+            ``plot`` are as above. Optional
             ``buffer_km`` and ``reasoning_effort`` are as for
             ``mesh_config_from_prompt()``.
         mesh_data_dir : str

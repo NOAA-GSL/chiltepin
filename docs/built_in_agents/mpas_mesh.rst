@@ -249,7 +249,8 @@ Actions
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
-     ``init_ranks`` and ``forecast_ranks``, ``regional``, ``plot``, and for a
+     ``ranks``, a list or set of the MPI rank counts to partition the mesh
+     for, ``regional``, ``plot``, and for a
      variable-resolution global mesh, or a ``create_region`` cut of one,
      ``refinements``, ``transition_profile`` and ``transition_scale``, as in
      `Refinement regions`_ and `Cuts of refined meshes`_. The
@@ -1122,8 +1123,7 @@ mesh" or "a 60 km limited area ellipse over Europe without Russia", when its
        {
            "prompt": "A 15 km mesh of Japan",
            "model": "bedrock/us.anthropic.claude-sonnet-5-5",
-           "init_ranks": 4,
-           "forecast_ranks": 36,
+           "ranks": [4, 36],
            "plot": True,
        },
        mesh_data_dir,
@@ -1133,7 +1133,7 @@ mesh" or "a 60 km limited area ellipse over Europe without Russia", when its
 The prompt gives the resolution, the region, any refinements and the name,
 so ``resolution``, ``regional``, ``refinements``, ``transition_profile`` and
 ``transition_scale`` are refused with a prompt. A ``name`` replaces the name the
-model gives, ``init_ranks``, ``forecast_ranks`` and ``plot`` are as for any
+model gives, ``ranks`` and ``plot`` are as for any
 request, and ``buffer_km`` and ``reasoning_effort`` are as for
 ``mesh_config_from_prompt``. Any other key raises ``ValueError``. The result
 is what ``generate_mesh`` returns for the request the prompt became, with that
@@ -1399,7 +1399,7 @@ This example launches the agent and its tasks locally:
                print(files["static"])
                print(files["graph"])
                named = await mesh.generate_mesh(
-                   {"resolution": "480km", "name": "forecast", "forecast_ranks": 4},
+                   {"resolution": "480km", "name": "forecast", "ranks": [4]},
                    mesh_data_dir,
                )
                print(named["static"])

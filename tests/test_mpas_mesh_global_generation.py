@@ -589,7 +589,7 @@ async def test_partitions_are_added_to_a_reused_mesh_and_keep_how_it_was_made(
         return {rank: f"{graph}.part.{rank}" for rank in ranks}
 
     monkeypatch.setattr(behavior, "partition_mesh", partition)
-    again = await behavior.generate_mesh({**CONFIG, "init_ranks": 4}, meshes)
+    again = await behavior.generate_mesh({**CONFIG, "ranks": [4]}, meshes)
     assert again["reused"] and again["generated"] == first["generated"]
     record = json.loads(
         (Path(first["grid"]).parent / "mesh_7.3km.mesh.json").read_text()
@@ -1388,7 +1388,7 @@ async def test_partitions_added_to_a_reused_cut_keep_its_source(
         return {rank: f"{graph}.part.{rank}" for rank in ranks}
 
     monkeypatch.setattr(behavior, "partition_mesh", partition)
-    again = await behavior.generate_mesh({**cut_config(), "init_ranks": 4}, str(meshes))
+    again = await behavior.generate_mesh({**cut_config(), "ranks": [4]}, str(meshes))
     assert again["source"]["grid"] == first["source"]["grid"]
     record = json.loads((meshes / "cut" / "cut.mesh.json").read_text())
     assert record["source"]["generated"] == first["source"]["generated"]

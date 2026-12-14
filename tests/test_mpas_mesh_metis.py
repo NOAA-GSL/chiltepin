@@ -47,15 +47,14 @@ async def test_real_metis_install_and_partition(mesh_test_directory, launch_mesh
         # Concurrent requests both get a working installation and use separate logs
         first, second = await asyncio.gather(
             agent.generate_mesh(
-                {"resolution": "480km", "name": "p4", "forecast_ranks": 4},
+                {"resolution": "480km", "name": "p4", "ranks": [4]},
                 mesh_data_dir,
             ),
             agent.generate_mesh(
                 {
                     "resolution": "480km",
                     "name": "p4-p8",
-                    "init_ranks": 4,
-                    "forecast_ranks": 8,
+                    "ranks": [4, 8],
                 },
                 mesh_data_dir,
             ),
@@ -74,7 +73,7 @@ async def test_real_metis_install_and_partition(mesh_test_directory, launch_mesh
         installed = (gpmetis.stat().st_mtime_ns, download_log.stat().st_mtime_ns)
         await agent.install_metis()
         third = await agent.generate_mesh(
-            {"resolution": "480km", "name": "p2", "forecast_ranks": 2}, mesh_data_dir
+            {"resolution": "480km", "name": "p2", "ranks": [2]}, mesh_data_dir
         )
         assert_valid_partitions(third, {2})
         assert (
@@ -85,7 +84,7 @@ async def test_real_metis_install_and_partition(mesh_test_directory, launch_mesh
     # A new agent has no memory of the install, and finds Metis on disk
     async with launch_mesh_agent("restart", metis_version=METIS_VERSION) as agent:
         fourth = await agent.generate_mesh(
-            {"resolution": "480km", "name": "p3", "forecast_ranks": 3}, mesh_data_dir
+            {"resolution": "480km", "name": "p3", "ranks": [3]}, mesh_data_dir
         )
         assert_valid_partitions(fourth, {3})
         assert (

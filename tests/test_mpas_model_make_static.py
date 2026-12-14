@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 REGION = {
     "resolution": "50km",
     "name": "statictest",
-    "forecast_ranks": 4,
+    "ranks": [4],
     "regional": {
         "project_hexes": {
             "center_lat": 40.0,
