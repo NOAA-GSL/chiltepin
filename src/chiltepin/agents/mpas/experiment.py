@@ -43,7 +43,7 @@ SPEC_KEYS = frozenset(
 )
 # The keys of the mesh and input data requests the experiment sets itself,
 # from the rest of the spec
-_MESH_SET = ("init_ranks", "forecast_ranks", "prompt")
+_MESH_SET = ("prompt",)
 _INPUT_DATA_SET = (
     "yyyymmddhh",
     "first_cycle",
@@ -319,8 +319,7 @@ class _ExperimentBehavior:
         input data at once; the mesh's static fields once the mesh is made, and
         ungrib once the data is staged; the initial conditions once both are
         done; on a regional mesh, the lateral boundary conditions once the
-        initial conditions are made, and the mesh's partition for their ranks,
-        if it needs one of its own; and the forecast once its conditions are.
+        initial conditions are made; and the forecast once its conditions are.
         A step that needs a step that failed, or was skipped, is skipped, and
         the others run to their end. A cancelled run starts no more steps, and
         leaves the running ones to finish in their agents, since their Parsl
@@ -346,9 +345,9 @@ class _ExperimentBehavior:
             * ``cycle``: the forecast's start, ``YYYYMMDDHH``
             * ``mesh``: the request for the mesh agent's ``generate_mesh``,
               with a ``name``, which cannot be a ``prompt``. A ``regional`` mesh
-              needs lateral boundary conditions. Its ``init_ranks`` and
-              ``forecast_ranks`` are set from ``ics_ranks`` and
-              ``forecast_ranks``, so the mesh is partitioned for them.
+              needs lateral boundary conditions. Its ``ranks`` gets
+              ``ics_ranks``, ``lbcs_ranks`` and ``forecast_ranks``, besides any
+              it gives, so the mesh is partitioned for every step.
             * ``input_data``: optionally, the ``source``, ``grid``, ``stores``
               and ``time_offset_hours`` of the input data agent's request,
               whose times and path are set from the rest of the spec. Only GFS
@@ -363,10 +362,7 @@ class _ExperimentBehavior:
             * ``ics_ranks``: the MPI ranks of the initial conditions, by
               default 1
             * ``lbcs_ranks``: the MPI ranks of the lateral boundary conditions,
-              by default ``ics_ranks``. A count that is neither ``ics_ranks``
-              nor ``forecast_ranks`` has a ``partition`` step of its own,
-              which the mesh agent's ``partition_mesh`` runs once the mesh is
-              made.
+              by default ``ics_ranks``
             * ``forecast_ranks``: the MPI ranks of the forecast, by default 1
 
         Returns
@@ -420,18 +416,26 @@ class _ExperimentBehavior:
                 f"length_hours ({length}) must be a whole number of "
                 f"lbc_interval_hours ({lbc_hours}) on a regional mesh"
             )
-        # The mesh agent partitions the mesh for the initial conditions and
-        # the forecast, and a third count of the boundary conditions has a
-        # step of its own
-        if ranks["ics"] > 1:
-            mesh["init_ranks"] = ranks["ics"]
-        if ranks["forecast"] > 1:
-            mesh["forecast_ranks"] = ranks["forecast"]
+        # The mesh is partitioned for every count the steps run on, and any
+        # the request gives. As a list, since a set cannot be sent as JSON.
+        given = mesh.get("ranks", [])
+        if not isinstance(given, (list, tuple, set, frozenset)) or not all(
+            not isinstance(count, bool) and isinstance(count, int) and count > 0
+            for count in given
+        ):
+            raise ValueError(
+                f"ranks of mesh must be a list or set of positive integers, "
+                f"got {given!r}"
+            )
+        mesh["ranks"] = sorted({*given, *ranks.values()})
         input_data.update(
             yyyymmddhh=cycle,
             ics_or_lbcs="both" if regional else "ics",
             output_path=str(root),
         )
+        # The input data agent reads the length and interval only to know which
+        # boundary conditions to fetch, so a global run, which has none and
+        # stages only the initial conditions, gives neither
         if regional:
             input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
         lock = self._locks.setdefault(str(cycle_dir), asyncio.Lock())
@@ -478,8 +482,7 @@ class _ExperimentBehavior:
         root : Path
             The experiment's directory
         mesh : dict
-            The mesh agent's request, with ``init_ranks`` and ``forecast_ranks``
-            set
+            The mesh agent's request, with the steps' counts in its ``ranks``
         input_data : dict
             The input data agent's request, with its times and path set
         geog_dir : Path
@@ -566,24 +569,11 @@ class _ExperimentBehavior:
             )
             conditions = [ics]
             if regional:
-                needs = [ics, ungrib]
-                if ranks["lbcs"] > 1 and ranks["lbcs"] not in (
-                    ranks["ics"],
-                    ranks["forecast"],
-                ):
-                    needs.append(
-                        flow.step(
-                            "partition",
-                            self.mesh_agent.partition_mesh,
-                            lambda made: (made["graph"], ranks["lbcs"]),
-                            needs=[made],
-                        )
-                    )
                 conditions.append(
                     flow.step(
                         "lbcs",
                         self.model_agent.make_lbcs,
-                        lambda ics, ungrib, *partition: (
+                        lambda ics, ungrib: (
                             {
                                 "ics": ics["run_dir"],
                                 "ungrib": ungrib["record"],
@@ -592,7 +582,7 @@ class _ExperimentBehavior:
                                 "ranks": ranks["lbcs"],
                             },
                         ),
-                        needs=needs,
+                        needs=[ics, ungrib],
                     )
                 )
             forecast = {

@@ -24,9 +24,7 @@ class Agents:
         self.downloaded = downloaded
         self.both = both
         self.slow = slow
-        self.mesh_agent = self._agent(
-            {"generate_mesh": self.generate_mesh, "partition_mesh": self.partition_mesh}
-        )
+        self.mesh_agent = self._agent({"generate_mesh": self.generate_mesh})
         self.input_data_agent = self._agent({"fetch_input_data": self.fetch_input_data})
         self.wps_agent = self._agent({"run_ungrib": self.run_ungrib})
         self.model_agent = self._agent(
@@ -67,9 +65,6 @@ class Agents:
         )
         made = {kind: str(directory / f"{request['name']}.{kind}.nc") for kind in kinds}
         return {**made, "graph": str(directory / f"{request['name']}.graph.info")}
-
-    def partition_mesh(self, graph, ranks):
-        return f"{graph}.part.{ranks}"
 
     def fetch_input_data(self, request):
         return {"complete": True}
@@ -137,10 +132,9 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     assert set(order[:2]) == {"generate_mesh", "fetch_input_data"}
     assert order[-3:] == ["make_ics", "make_lbcs", "forecast"]
     mesh, mesh_data_dir = agents.request("generate_mesh")
-    # Partitioned for the initial conditions, whose count the boundary
-    # conditions share, and for the forecast
-    assert mesh == {**REGION, "init_ranks": 2, "forecast_ranks": 8}
-    assert "partition_mesh" not in order
+    # Partitioned for the initial and boundary conditions, which share a
+    # count, and for the forecast
+    assert mesh == {**REGION, "ranks": [2, 8]}
     assert mesh_data_dir == str(root / "meshes")
     (data,) = agents.request("fetch_input_data")
     assert data == {
@@ -230,8 +224,8 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     names = [name for name, _ in agents.calls]
     assert "make_lbcs" not in names
     mesh, _ = agents.request("generate_mesh")
-    # One rank needs no partition
-    assert mesh == globe
+    # One rank, which the mesh agent does not partition for
+    assert mesh == {**globe, "ranks": [1]}
     (data,) = agents.request("fetch_input_data")
     assert data["ics_or_lbcs"] == "ics"
     assert "forecast_length" not in data and "lbc_interval_hours" not in data
@@ -243,30 +237,26 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     assert forecast["ranks"] == 1 and forecast["length_hours"] == 24
 
 
-@pytest.mark.parametrize("lbcs_ranks", [1, 2, 8])
-async def test_boundary_ranks_of_another_count_need_no_partition(tmp_path, lbcs_ranks):
-    """One rank, or the count of the initial conditions or forecast, is partitioned."""
+@pytest.mark.parametrize(
+    ("changes", "ranks"),
+    [
+        ({"lbcs_ranks": 1}, [1, 2, 8]),
+        ({"lbcs_ranks": 8}, [2, 8]),
+        ({"lbcs_ranks": 4}, [2, 4, 8]),
+        ({"lbcs_ranks": 4, "mesh": {**REGION, "ranks": [16, 8]}}, [2, 4, 8, 16]),
+        ({"mesh": {**REGION, "ranks": {3}}}, [2, 3, 8]),
+        ({"mesh": {**REGION, "ranks": ()}}, [2, 8]),
+    ],
+)
+async def test_the_mesh_is_partitioned_for_every_step_and_its_own_ranks(
+    tmp_path, changes, ranks
+):
     agents = Agents(tmp_path)
-    await agents.behavior().run_experiment(spec_for(agents, lbcs_ranks=lbcs_ranks))
-    assert "partition_mesh" not in [name for name, _ in agents.calls]
+    await agents.behavior().run_experiment(spec_for(agents, **changes))
+    mesh, _ = agents.request("generate_mesh")
+    assert mesh["ranks"] == ranks
     (lbcs,) = agents.request("make_lbcs")
-    assert lbcs["ranks"] == lbcs_ranks
-
-
-async def test_boundary_ranks_of_a_third_count_have_a_partition_step(tmp_path):
-    agents = Agents(tmp_path, slow=("make_ics",))
-    result = await agents.behavior().run_experiment(spec_for(agents, lbcs_ranks=4))
-    graph = str(agents.root / "meshes" / "box" / "box.graph.info")
-    assert agents.request("partition_mesh") == (graph, 4)
-    (lbcs,) = agents.request("make_lbcs")
-    assert lbcs["ranks"] == 4
-    steps = result["steps"]
-    assert steps["partition"]["needs"] == ["mesh"]
-    assert steps["partition"]["result"] == f"{graph}.part.4"
-    assert steps["lbcs"]["needs"] == ["ics", "ungrib", "partition"]
-    # It runs once the mesh is made, while the initial conditions are made
-    events = agents.events
-    assert events.index("partition_mesh end") < events.index("make_ics end")
+    assert lbcs["ranks"] == changes.get("lbcs_ranks", 2)
 
 
 async def test_ungrib_and_the_static_fields_do_not_wait_for_the_other_branch(tmp_path):
@@ -424,10 +414,12 @@ def test_the_behavior_is_picklable_with_its_locks():
         ({"mesh": []}, "mesh must be a dict, got list"),
         ({"mesh": {"resolution": "50km"}}, "mesh must have a name"),
         (
-            {"mesh": {**REGION, "forecast_ranks": 2}},
-            "sets forecast_ranks of mesh",
+            {"mesh": {**REGION, "ranks": 4}},
+            "ranks of mesh must be a list or set of positive integers, got 4",
         ),
-        ({"mesh": {**REGION, "init_ranks": 2}}, "sets init_ranks of mesh"),
+        ({"mesh": {**REGION, "ranks": [4, "8"]}}, "ranks of mesh must be a list"),
+        ({"mesh": {**REGION, "ranks": [0]}}, "ranks of mesh must be a list"),
+        ({"mesh": {**REGION, "ranks": [True]}}, "ranks of mesh must be a list"),
         (
             {"mesh": {"name": "box", "prompt": "15 km over Texas"}},
             "cannot be a prompt, .* whether it is regional. .* generate_mesh .* "
