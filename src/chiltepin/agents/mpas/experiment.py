@@ -56,23 +56,6 @@ MANIFEST = "experiment.json"
 LOG = "experiment.log"
 
 
-def _cycle(value: Any) -> str:
-    """Return a cycle, checked to be a real time written as ``YYYYMMDDHH``.
-
-    Raises
-    ------
-    ValueError
-        If it is not.
-    """
-    if isinstance(value, str) and len(value) == 10 and value.isdigit():
-        try:
-            dt.datetime.strptime(value, "%Y%m%d%H")
-            return value
-        except ValueError:
-            pass
-    raise ValueError(f"cycle must be a real time written as YYYYMMDDHH, got {value!r}")
-
-
 def _logger(path: Path) -> logging.Logger:
     """Return a logger of its own for a run, which adds its events to ``path``, in UTC.
 
@@ -141,6 +124,25 @@ class _ExperimentBehavior:
         """Restore state, with no locks."""
         self.__dict__.update(state)
         self._locks = {}
+
+    @staticmethod
+    def _cycle(value: Any) -> str:
+        """Return a cycle, checked to be a real time written as ``YYYYMMDDHH``.
+
+        Raises
+        ------
+        ValueError
+            If it is not.
+        """
+        if isinstance(value, str) and len(value) == 10 and value.isdigit():
+            try:
+                dt.datetime.strptime(value, "%Y%m%d%H")
+                return value
+            except ValueError:
+                pass
+        raise ValueError(
+            f"cycle must be a real time written as YYYYMMDDHH, got {value!r}"
+        )
 
     @staticmethod
     def _hours(spec: Dict[str, Any], key: str, default: Optional[int]) -> int:
@@ -274,7 +276,7 @@ class _ExperimentBehavior:
                 f"{', '.join(sorted(SPEC_KEYS))}"
             )
         root = self._path(spec.get("experiment"), "experiment")
-        cycle = _cycle(spec.get("cycle"))
+        cycle = self._cycle(spec.get("cycle"))
         cycle_dir = root / cycle
         geog_dir = self._path(spec.get("geog_dir"), "geog_dir")
         mesh = self._request(spec, "mesh", _MESH_SET)
