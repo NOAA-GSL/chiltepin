@@ -7,7 +7,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
 
 from academy.handle import Handle
 
@@ -601,32 +601,16 @@ class _ExperimentBehavior:
                 if key in spec:
                     forecast[key] = spec[key]
 
-            def forecast_request(
-                ics: Dict[str, Any], lbcs: Optional[Dict[str, Any]] = None
-            ) -> Tuple[Dict[str, Any]]:
-                """Return the forecast's arguments, from its conditions' results.
-
-                Parameters
-                ----------
-                ics : dict
-                    The result of ``make_ics``
-                lbcs : dict, optional
-                    The result of ``make_lbcs``, on a regional mesh
-
-                Returns
-                -------
-                tuple of dict
-                    The forecast's one argument, its request
-                """
-                request = {**forecast, "ics": ics["run_dir"]}
-                if lbcs is not None:
-                    request["lbcs"] = lbcs["run_dir"]
-                return (request,)
-
             flow.step(
                 "forecast",
                 self.model_agent.forecast,
-                forecast_request,
+                # lbcs comes only on a regional mesh, since a global one has
+                # no boundary conditions
+                lambda ics, lbcs=None: (
+                    {**forecast, "ics": ics["run_dir"]}
+                    if lbcs is None
+                    else {**forecast, "ics": ics["run_dir"], "lbcs": lbcs["run_dir"]},
+                ),
                 needs=conditions,
             )
             await flow.wait()
