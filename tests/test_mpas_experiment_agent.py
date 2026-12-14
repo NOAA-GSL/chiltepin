@@ -302,10 +302,16 @@ async def test_a_failed_step_skips_what_needs_it(tmp_path):
     agents = Agents(tmp_path, fail={"make_ics": ValueError("no GFS data")})
     with pytest.raises(
         RuntimeError, match="The ics step failed: ValueError: no GFS data"
-    ):
+    ) as failure:
         await agents.behavior().run_experiment(spec_for(agents))
     assert "make_lbcs" not in [name for name, _ in agents.calls]
     cycle = agents.root / "2024060112"
+    # It says where the run's records are, and keeps the agent's error
+    assert str(failure.value).endswith(
+        f"no GFS data\nSee the log, {cycle / 'experiment.log'}, and the "
+        f"manifest, {cycle / 'experiment.json'}."
+    )
+    assert isinstance(failure.value.__cause__, ValueError)
     content = json.loads((cycle / "experiment.json").read_text())
     assert content["state"] == "failed"
     states = {name: step["state"] for name, step in content["steps"].items()}

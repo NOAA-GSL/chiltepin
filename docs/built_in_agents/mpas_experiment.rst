@@ -145,7 +145,7 @@ An invalid spec raises ``ValueError`` before any step. Each step's agent checks
 its own request. When a step fails, the steps that need it are skipped, and
 the others run to their end. Then ``RuntimeError`` is raised for the first
 step that failed, as ``"The <step> step failed: ..."`` with its agent's
-error.
+error and the paths of the log and manifest.
 
 The first version runs one cycle, with MPAS's default physics, and gives the
 steps no namelist options of their own.

@@ -381,8 +381,9 @@ class _ExperimentBehavior:
             when it runs.
         RuntimeError
             If a step fails, the first to, as ``"The <step> step failed:
-            ..."``, with the error of the step's agent, once every step has
-            ended. The log and manifest record it.
+            ..."``, with the error of the step's agent and a line with the
+            paths of the log and manifest, once every step has ended. The log
+            and manifest record it.
         asyncio.CancelledError
             If the run is cancelled. The log and manifest record it, and the
             steps that were running finish in their agents.
@@ -506,7 +507,8 @@ class _ExperimentBehavior:
         Raises
         ------
         RuntimeError
-            If a step failed, as ``Flow.wait()`` raises it.
+            If a step failed, as ``Flow.wait()`` raises it, with the paths of
+            the log and manifest added.
         asyncio.CancelledError
             If the run was cancelled.
         """
@@ -622,6 +624,13 @@ class _ExperimentBehavior:
             state = "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
             manifest.finish(state)
             log.error(f"experiment of {cycle} {state}")
+            if isinstance(e, RuntimeError):
+                # A step's failure says where the run's records are, with the
+                # error of the step's agent as its cause
+                raise RuntimeError(
+                    f"{e}\nSee the log, {cycle_dir / LOG}, and the manifest, "
+                    f"{manifest.path}."
+                ) from e.__cause__
             raise
         finally:
             _close(log)

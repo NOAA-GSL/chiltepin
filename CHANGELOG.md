@@ -169,7 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     what is not done
   - `<cycle>/experiment.log` logs each step's events as they happen, and
     `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
-    arguments, and its result or error, for tools to read
+    arguments, and its result or error, for tools to read. A failed run's error gives both
+    paths
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
