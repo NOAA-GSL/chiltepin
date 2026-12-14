@@ -60,11 +60,18 @@ class Flow:
         name : str
             The step's name, which the log and manifest use
         action : callable
-            The coroutine function the step calls, with the arguments ``args``
-            gives
+            The coroutine function the step runs, such as an action of another
+            agent's handle
         args : callable
-            Called with the results of the steps the step needs, in order, and
-            returns the arguments of ``action``
+            A function that makes ``action``'s arguments from the results of
+            the steps in ``needs``. Once those steps are done, it is called with
+            one result per step, in the order of ``needs``, and returns a
+            sequence, which the step passes to ``action`` as its positional
+            arguments. A step that needs nothing gives a function of no
+            arguments. For example, a step that needs ``mesh`` can make its
+            request from the mesh's result with
+            ``lambda mesh: ({"mesh": mesh["grid"]},)``, and ``action`` is then
+            called as ``action({"mesh": ...})``.
         needs : sequence of tasks
             The steps whose results the step needs, as ``step()`` returned them
 
