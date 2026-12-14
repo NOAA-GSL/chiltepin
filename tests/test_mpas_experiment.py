@@ -7,7 +7,9 @@ through launched mesh, input data, WPS and model agents. The input data
 agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
 Services, about 90 MB, the WPS agent builds WPS and runs ``ungrib``, and the
 model agent builds MPAS, makes the static fields and the conditions, and runs
-the forecasts, on the ``mpi`` resource with 4 ranks.
+the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
+conditions, 3 for the boundary conditions, which need a partition of their
+own, and 4 for the forecast.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -55,7 +57,9 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "geog_dir": GEOG,
         "length_hours": 6,
         "history_interval_hours": 3,
-        "ranks": 4,
+        "ics_ranks": 2,
+        "lbcs_ranks": 3,
+        "forecast_ranks": 4,
     }
     async with launch_mpas_experiment("experiment") as agents:
         first = await agents["experiment"].run_experiment(spec)
@@ -104,6 +108,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "static",
         "ungrib",
         "ics",
+        "partition",
         "lbcs",
         "forecast",
     ]
@@ -126,8 +131,14 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     assert again["steps"]["input_data"]["result"]["downloaded"] == 0
     # The mesh, its static fields and their run, in the mesh's directory
     assert steps["mesh"]["result"]["grid"] == str(mesh_dir / "colorado.grid.nc")
+    # Partitions for the initial conditions and the forecast, made with the
+    # mesh, and for the boundary conditions, by a step of their own
     partitions = steps["mesh"]["result"]["partitions"]
-    assert list(partitions.values()) == [str(mesh_dir / "colorado.graph.info.part.4")]
+    assert sorted(partitions.values()) == [
+        str(mesh_dir / f"colorado.graph.info.part.{ranks}") for ranks in (2, 4)
+    ]
+    assert steps["partition"]["result"] == str(mesh_dir / "colorado.graph.info.part.3")
+    assert steps["lbcs"]["arguments"][0]["ranks"] == 3
     static = steps["static"]["result"]["static"]
     assert static == str(mesh_dir / "colorado.static.nc")
     assert (mesh_dir / "static" / "static.json").is_file()

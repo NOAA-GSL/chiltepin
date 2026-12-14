@@ -36,12 +36,14 @@ SPEC_KEYS = frozenset(
         "history_interval_hours",
         "diagnostics_interval_hours",
         "time_step",
-        "ranks",
+        "ics_ranks",
+        "lbcs_ranks",
+        "forecast_ranks",
     )
 )
 # The keys of the mesh and input data requests the experiment sets itself,
 # from the rest of the spec
-_MESH_SET = ("forecast_ranks", "prompt")
+_MESH_SET = ("init_ranks", "forecast_ranks", "prompt")
 _INPUT_DATA_SET = (
     "yyyymmddhh",
     "first_cycle",
@@ -256,6 +258,34 @@ class _ExperimentBehavior:
         return dict(request)
 
     @staticmethod
+    def _ranks(spec: Dict[str, Any], key: str, default: int) -> int:
+        """Return a spec's count of MPI ranks, checked to be positive.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the count, such as ``"forecast_ranks"``
+        default : int
+            The count if the spec does not give it
+
+        Returns
+        -------
+        int
+            The count
+
+        Raises
+        ------
+        ValueError
+            If it is not a positive integer.
+        """
+        value = spec.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{key} must be a positive integer, got {value!r}")
+        return value
+
+    @staticmethod
     def _path(value: Any, key: str) -> Path:
         """Return a spec's path, made absolute, with ``~`` expanded.
 
@@ -289,7 +319,8 @@ class _ExperimentBehavior:
         input data at once; the mesh's static fields once the mesh is made, and
         ungrib once the data is staged; the initial conditions once both are
         done; on a regional mesh, the lateral boundary conditions once the
-        initial conditions are made; and the forecast once its conditions are.
+        initial conditions are made, and the mesh's partition for their ranks,
+        if it needs one of its own; and the forecast once its conditions are.
         A step that needs a step that failed, or was skipped, is skipped, and
         the others run to their end. A cancelled run starts no more steps, and
         leaves the running ones to finish in their agents, since their Parsl
@@ -315,8 +346,9 @@ class _ExperimentBehavior:
             * ``cycle``: the forecast's start, ``YYYYMMDDHH``
             * ``mesh``: the request for the mesh agent's ``generate_mesh``,
               with a ``name``, which cannot be a ``prompt``. A ``regional`` mesh
-              needs lateral boundary conditions. ``forecast_ranks`` is set from
-              ``ranks``.
+              needs lateral boundary conditions. Its ``init_ranks`` and
+              ``forecast_ranks`` are set from ``ics_ranks`` and
+              ``forecast_ranks``, so the mesh is partitioned for them.
             * ``input_data``: optionally, the ``source``, ``grid``, ``stores``
               and ``time_offset_hours`` of the input data agent's request,
               whose times and path are set from the rest of the spec. Only GFS
@@ -328,8 +360,14 @@ class _ExperimentBehavior:
               number of on a regional mesh
             * ``history_interval_hours``, ``diagnostics_interval_hours``,
               ``time_step``: as for the model agent's ``forecast``
-            * ``ranks``: the MPI ranks of the initial and boundary conditions
-              and of the forecast, by default 1
+            * ``ics_ranks``: the MPI ranks of the initial conditions, by
+              default 1
+            * ``lbcs_ranks``: the MPI ranks of the lateral boundary conditions,
+              by default ``ics_ranks``. A count that is neither ``ics_ranks``
+              nor ``forecast_ranks`` has a ``partition`` step of its own,
+              which the mesh agent's ``partition_mesh`` runs once the mesh is
+              made.
+            * ``forecast_ranks``: the MPI ranks of the forecast, by default 1
 
         Returns
         -------
@@ -372,9 +410,9 @@ class _ExperimentBehavior:
         input_data = self._request(spec, "input_data", _INPUT_DATA_SET)
         length = self._hours(spec, "length_hours", None)
         lbc_hours = self._hours(spec, "lbc_interval_hours", 6)
-        ranks = spec.get("ranks", 1)
-        if isinstance(ranks, bool) or not isinstance(ranks, int) or ranks < 1:
-            raise ValueError(f"ranks must be a positive integer, got {ranks!r}")
+        ranks = {"ics": self._ranks(spec, "ics_ranks", 1)}
+        ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
+        ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
         # As the mesh agent reads it: a regional block that is None is none
         regional = mesh.get("regional") is not None
         if regional and length % lbc_hours:
@@ -382,8 +420,13 @@ class _ExperimentBehavior:
                 f"length_hours ({length}) must be a whole number of "
                 f"lbc_interval_hours ({lbc_hours}) on a regional mesh"
             )
-        if ranks > 1:
-            mesh["forecast_ranks"] = ranks
+        # The mesh agent partitions the mesh for the initial conditions and
+        # the forecast, and a third count of the boundary conditions has a
+        # step of its own
+        if ranks["ics"] > 1:
+            mesh["init_ranks"] = ranks["ics"]
+        if ranks["forecast"] > 1:
+            mesh["forecast_ranks"] = ranks["forecast"]
         input_data.update(
             yyyymmddhh=cycle,
             ics_or_lbcs="both" if regional else "ics",
@@ -415,7 +458,7 @@ class _ExperimentBehavior:
         mesh: Dict[str, Any],
         input_data: Dict[str, Any],
         geog_dir: Path,
-        ranks: int,
+        ranks: Dict[str, int],
         regional: bool,
         length: int,
     ) -> Dict[str, Any]:
@@ -435,13 +478,14 @@ class _ExperimentBehavior:
         root : Path
             The experiment's directory
         mesh : dict
-            The mesh agent's request, with ``forecast_ranks`` set
+            The mesh agent's request, with ``init_ranks`` and ``forecast_ranks``
+            set
         input_data : dict
             The input data agent's request, with its times and path set
         geog_dir : Path
             The GEOG data directory
-        ranks : int
-            The MPI ranks of the conditions and the forecast
+        ranks : dict
+            The MPI ranks of the ``ics``, ``lbcs`` and ``forecast`` steps
         regional : bool
             Whether the mesh is regional, so the forecast needs lateral
             boundary conditions
@@ -515,34 +559,47 @@ class _ExperimentBehavior:
                         "ungrib": ungrib["record"],
                         "mpas_dir": mpas_dir,
                         "run_dir": str(cycle_dir / "make_ics"),
-                        "ranks": ranks,
+                        "ranks": ranks["ics"],
                     },
                 ),
                 needs=[static, ungrib],
             )
             conditions = [ics]
             if regional:
+                needs = [ics, ungrib]
+                if ranks["lbcs"] > 1 and ranks["lbcs"] not in (
+                    ranks["ics"],
+                    ranks["forecast"],
+                ):
+                    needs.append(
+                        flow.step(
+                            "partition",
+                            self.mesh_agent.partition_mesh,
+                            lambda made: (made["graph"], ranks["lbcs"]),
+                            needs=[made],
+                        )
+                    )
                 conditions.append(
                     flow.step(
                         "lbcs",
                         self.model_agent.make_lbcs,
-                        lambda ics, ungrib: (
+                        lambda ics, ungrib, *partition: (
                             {
                                 "ics": ics["run_dir"],
                                 "ungrib": ungrib["record"],
                                 "mpas_dir": mpas_dir,
                                 "run_dir": str(cycle_dir / "make_lbcs"),
-                                "ranks": ranks,
+                                "ranks": ranks["lbcs"],
                             },
                         ),
-                        needs=[ics, ungrib],
+                        needs=needs,
                     )
                 )
             forecast = {
                 "mpas_dir": mpas_dir,
                 "run_dir": str(cycle_dir / "forecast"),
                 "length_hours": length,
-                "ranks": ranks,
+                "ranks": ranks["forecast"],
             }
             for key in (
                 "history_interval_hours",

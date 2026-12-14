@@ -52,8 +52,8 @@ The spec has these keys:
    made whether it is ``regional``: a regional mesh needs lateral boundary
    conditions, and a global one does not. The mesh agent's
    ``mesh_config_from_prompt`` makes the request from a prompt, as its
-   ``mesh_config``. ``forecast_ranks`` is set from ``ranks``, so the mesh is partitioned
-   for the forecast.
+   ``mesh_config``. Its ``init_ranks`` and ``forecast_ranks`` are set from
+   ``ics_ranks`` and ``forecast_ranks``, so the mesh is partitioned for them.
 
 ``input_data``
    Optionally, the ``source``, ``grid``, ``stores`` and ``time_offset_hours``
@@ -73,9 +73,13 @@ The spec has these keys:
 ``history_interval_hours``, ``diagnostics_interval_hours``, ``time_step``
    Optionally, as for the model agent's ``forecast``.
 
-``ranks``
-   The MPI ranks of the initial and boundary conditions and the forecast, by
-   default 1.
+``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``
+   The MPI ranks of the initial conditions, by default 1, of the lateral
+   boundary conditions, by default ``ics_ranks``, and of the forecast, by
+   default 1. The forecast usually has many more than the conditions. The mesh
+   agent partitions the mesh for ``ics_ranks`` and ``forecast_ranks`` when it
+   makes it, and a count of ``lbcs_ranks`` that is neither has a
+   ``partition`` step of its own.
 
 Each step runs as soon as the steps it needs are done, with their results,
 so independent branches go on at once:
@@ -97,8 +101,12 @@ so independent branches go on at once:
   ``<cycle>/ungrib``. It does not wait for the mesh.
 * ``ics``: once the static fields and the intermediate files are made, in
   ``<cycle>/make_ics``.
-* ``lbcs``: on a regional mesh, once the initial conditions are made, in
-  ``<cycle>/make_lbcs``.
+* ``partition``: on a regional mesh whose ``lbcs_ranks`` is neither
+  ``ics_ranks`` nor ``forecast_ranks``, once the mesh is made, the mesh's
+  partition for ``lbcs_ranks``, which the mesh agent's ``partition_mesh``
+  writes beside its graph.
+* ``lbcs``: on a regional mesh, once the initial conditions, and the
+  ``partition`` step if there is one, are done, in ``<cycle>/make_lbcs``.
 * ``forecast``: once its conditions are made, in ``<cycle>/forecast``.
 
 MPAS and WPS are built in the experiment's ``tools``. Each step's agent
@@ -219,7 +227,8 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                        "geog_dir": "/path/to/geog",
                        "length_hours": 48,
                        "history_interval_hours": 3,
-                       "ranks": 16,
+                       "ics_ranks": 8,
+                       "forecast_ranks": 64,
                    }
                )
                print(result["steps"]["forecast"]["result"]["history"])

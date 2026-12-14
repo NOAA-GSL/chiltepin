@@ -24,7 +24,9 @@ class Agents:
         self.downloaded = downloaded
         self.both = both
         self.slow = slow
-        self.mesh_agent = self._agent({"generate_mesh": self.generate_mesh})
+        self.mesh_agent = self._agent(
+            {"generate_mesh": self.generate_mesh, "partition_mesh": self.partition_mesh}
+        )
         self.input_data_agent = self._agent({"fetch_input_data": self.fetch_input_data})
         self.wps_agent = self._agent({"run_ungrib": self.run_ungrib})
         self.model_agent = self._agent(
@@ -63,7 +65,11 @@ class Agents:
             if self.downloaded
             else ("grid",)
         )
-        return {kind: str(directory / f"{request['name']}.{kind}.nc") for kind in kinds}
+        made = {kind: str(directory / f"{request['name']}.{kind}.nc") for kind in kinds}
+        return {**made, "graph": str(directory / f"{request['name']}.graph.info")}
+
+    def partition_mesh(self, graph, ranks):
+        return f"{graph}.part.{ranks}"
 
     def fetch_input_data(self, request):
         return {"complete": True}
@@ -108,7 +114,8 @@ def spec_for(agents, **changes):
         "input_data": {"grid": "1p00", "stores": ["aws"]},
         "geog_dir": "/data/geog",
         "length_hours": 12,
-        "ranks": 4,
+        "ics_ranks": 2,
+        "forecast_ranks": 8,
         **changes,
     }
     return {key: value for key, value in spec.items() if value is not None}
@@ -130,7 +137,10 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     assert set(order[:2]) == {"generate_mesh", "fetch_input_data"}
     assert order[-3:] == ["make_ics", "make_lbcs", "forecast"]
     mesh, mesh_data_dir = agents.request("generate_mesh")
-    assert mesh == {**REGION, "forecast_ranks": 4}
+    # Partitioned for the initial conditions, whose count the boundary
+    # conditions share, and for the forecast
+    assert mesh == {**REGION, "init_ranks": 2, "forecast_ranks": 8}
+    assert "partition_mesh" not in order
     assert mesh_data_dir == str(root / "meshes")
     (data,) = agents.request("fetch_input_data")
     assert data == {
@@ -161,7 +171,7 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "ungrib": str(cycle / "ungrib" / "ungrib.json"),
         "mpas_dir": str(root / "tools" / "mpas"),
         "run_dir": str(cycle / "make_ics"),
-        "ranks": 4,
+        "ranks": 2,
     }
     (lbcs,) = agents.request("make_lbcs")
     assert lbcs == {
@@ -169,7 +179,7 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "ungrib": str(cycle / "ungrib" / "ungrib.json"),
         "mpas_dir": str(root / "tools" / "mpas"),
         "run_dir": str(cycle / "make_lbcs"),
-        "ranks": 4,
+        "ranks": 2,
     }
     (forecast,) = agents.request("forecast")
     assert forecast == {
@@ -178,7 +188,7 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "mpas_dir": str(root / "tools" / "mpas"),
         "run_dir": str(cycle / "forecast"),
         "length_hours": 12,
-        "ranks": 4,
+        "ranks": 8,
     }
     # The manifest records the spec and every step, with what it needs
     manifest = cycle / "experiment.json"
@@ -213,7 +223,9 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     agents = Agents(tmp_path, downloaded=True)
     globe = {"resolution": "120km", "name": "globe"}
     await agents.behavior().run_experiment(
-        spec_for(agents, mesh=globe, ranks=None, length_hours=24)
+        spec_for(
+            agents, mesh=globe, ics_ranks=None, forecast_ranks=None, length_hours=24
+        )
     )
     names = [name for name, _ in agents.calls]
     assert "make_lbcs" not in names
@@ -229,6 +241,32 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
     (forecast,) = agents.request("forecast")
     assert "lbcs" not in forecast
     assert forecast["ranks"] == 1 and forecast["length_hours"] == 24
+
+
+@pytest.mark.parametrize("lbcs_ranks", [1, 2, 8])
+async def test_boundary_ranks_of_another_count_need_no_partition(tmp_path, lbcs_ranks):
+    """One rank, or the count of the initial conditions or forecast, is partitioned."""
+    agents = Agents(tmp_path)
+    await agents.behavior().run_experiment(spec_for(agents, lbcs_ranks=lbcs_ranks))
+    assert "partition_mesh" not in [name for name, _ in agents.calls]
+    (lbcs,) = agents.request("make_lbcs")
+    assert lbcs["ranks"] == lbcs_ranks
+
+
+async def test_boundary_ranks_of_a_third_count_have_a_partition_step(tmp_path):
+    agents = Agents(tmp_path, slow=("make_ics",))
+    result = await agents.behavior().run_experiment(spec_for(agents, lbcs_ranks=4))
+    graph = str(agents.root / "meshes" / "box" / "box.graph.info")
+    assert agents.request("partition_mesh") == (graph, 4)
+    (lbcs,) = agents.request("make_lbcs")
+    assert lbcs["ranks"] == 4
+    steps = result["steps"]
+    assert steps["partition"]["needs"] == ["mesh"]
+    assert steps["partition"]["result"] == f"{graph}.part.4"
+    assert steps["lbcs"]["needs"] == ["ics", "ungrib", "partition"]
+    # It runs once the mesh is made, while the initial conditions are made
+    events = agents.events
+    assert events.index("partition_mesh end") < events.index("make_ics end")
 
 
 async def test_ungrib_and_the_static_fields_do_not_wait_for_the_other_branch(tmp_path):
@@ -389,6 +427,7 @@ def test_the_behavior_is_picklable_with_its_locks():
             {"mesh": {**REGION, "forecast_ranks": 2}},
             "sets forecast_ranks of mesh",
         ),
+        ({"mesh": {**REGION, "init_ranks": 2}}, "sets init_ranks of mesh"),
         (
             {"mesh": {"name": "box", "prompt": "15 km over Texas"}},
             "cannot be a prompt, .* whether it is regional. .* generate_mesh .* "
@@ -403,8 +442,10 @@ def test_the_behavior_is_picklable_with_its_locks():
         ({"length_hours": 0}, "length_hours must be"),
         ({"lbc_interval_hours": 2.5}, "lbc_interval_hours must be"),
         ({"length_hours": 8}, r"length_hours \(8\) must be a whole number of"),
-        ({"ranks": 0}, "ranks must be a positive integer"),
-        ({"ranks": True}, "ranks must be a positive integer"),
+        ({"ics_ranks": 0}, "ics_ranks must be a positive integer"),
+        ({"lbcs_ranks": True}, "lbcs_ranks must be a positive integer"),
+        ({"forecast_ranks": "8"}, "forecast_ranks must be a positive integer"),
+        ({"ranks": 4}, "Unknown spec keys: ranks"),
         ({"extra": 1}, "Unknown spec keys: extra"),
     ],
 )

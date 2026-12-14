@@ -162,7 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
     lateral boundary conditions, and runs the forecast, each step as soon as the steps it needs
     are done, so the mesh's branch and the data's go on at once. It makes each step's request
-    from the spec and the results of the steps it needs. A step whose needed step failed is
+    from the spec and the results of the steps it needs. The initial and boundary conditions
+    and the forecast each have their own MPI ranks, `ics_ranks`, `lbcs_ranks` and
+    `forecast_ranks`, which the mesh is partitioned for. A step whose needed step failed is
     skipped. Each step's agent reuses what it has done, so an experiment run again does only
     what is not done
   - `<cycle>/experiment.log` logs each step's events as they happen, and
