@@ -428,6 +428,8 @@ class _ExperimentBehavior:
                 f"got {given!r}"
             )
         mesh["ranks"] = sorted({*given, *ranks.values()})
+        # The input data agent stages under <output_path>/<yyyymmddhh>, so the
+        # root puts the data in the cycle's directory
         input_data.update(
             yyyymmddhh=cycle,
             ics_or_lbcs="both" if regional else "ics",
