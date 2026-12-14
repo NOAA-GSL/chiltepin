@@ -545,6 +545,8 @@ def fake_full_generate(monkeypatch, behavior):
             {"ranks": [4, 36]},
             {"ranks": [4, 36]},
         ),
+        # A set, which JSON cannot send, comes back as a list
+        ({"ranks": {36, 4, 1}}, {"ranks": [1, 4, 36]}),
     ],
 )
 async def test_generate_mesh_from_a_prompt(monkeypatch, behavior, options, changes):

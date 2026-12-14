@@ -249,15 +249,13 @@ Actions
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
-     ``ranks``, a list or set of the MPI rank counts to partition the mesh
-     for, ``regional``, ``plot``, and for a
-     variable-resolution global mesh, or a ``create_region`` cut of one,
-     ``refinements``, ``transition_profile`` and ``transition_scale``, as in
-     `Refinement regions`_ and `Cuts of refined meshes`_. The
-     rank entries are positive integers giving MPI rank counts to partition
-     the mesh graph for. A count of 1 needs no partition. A name can be at
-     most 200 bytes long, which is 200 characters unless it has non-ASCII
-     characters, must not contain control characters such as a newline, and
+     ``ranks``, a list or set of positive MPI rank counts to partition the
+     mesh for, at most 16 distinct ones above 1, ``regional``, ``plot``, and
+     for a variable-resolution global mesh, or a ``create_region`` cut of
+     one, ``refinements``, ``transition_profile`` and ``transition_scale``, as
+     in `Refinement regions`_ and `Cuts of refined meshes`_. A count of 1
+     needs no partition. A name can be at most 200 bytes long, which is 200
+     characters unless it has non-ASCII characters, must not contain control characters such as a newline, and
      must not be that of a downloaded global mesh file, such as
      ``x1.2562.graph.info``, or ``made``, the directory of the made global
      meshes. ``plot`` is ``True`` or ``False``, by default

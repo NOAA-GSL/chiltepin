@@ -657,6 +657,15 @@ def test_validate_mesh_config_rejects_invalid_ranks(behavior, ranks):
         behavior._validate_mesh_config({"ranks": ranks})
 
 
+def test_validate_mesh_config_limits_the_partitions(behavior):
+    # Counts of 1 need no partition, so they do not count
+    behavior._validate_mesh_config({"ranks": [1, *range(2, 18)]})
+    with pytest.raises(
+        ValueError, match="ranks can have at most 16 distinct counts above 1, got 17"
+    ):
+        behavior._validate_mesh_config({"ranks": list(range(2, 19))})
+
+
 @pytest.mark.parametrize("key", ["init_ranks", "forecast_ranks"])
 def test_the_old_rank_keys_are_refused(behavior, key):
     with pytest.raises(ValueError, match=f"Unknown mesh_config keys: {key}"):

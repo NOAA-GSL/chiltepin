@@ -1014,6 +1014,14 @@ class _MeshBehavior:
             raise ValueError(
                 f"ranks must be a list or set of positive integers, got {ranks!r}"
             )
+        # Checked here, so a mesh is not made only for its partitions to be
+        # refused
+        partitioned = len({count for count in ranks if count > 1})
+        if partitioned > _MAX_PARTITION_RANKS:
+            raise ValueError(
+                f"ranks can have at most {_MAX_PARTITION_RANKS} distinct counts "
+                f"above 1, got {partitioned}"
+            )
         plot = mesh_config.get("plot", False)
         if not isinstance(plot, bool):
             raise ValueError(f"plot must be True or False, got {plot!r}")
@@ -4688,6 +4696,9 @@ class _MeshBehavior:
         for key in ("name", "ranks", "plot"):
             if key in mesh_config:
                 made_config[key] = mesh_config[key]
+        # As a list, since the returned config may be sent as JSON
+        if "ranks" in made_config:
+            made_config["ranks"] = sorted(set(made_config["ranks"]))
         result = await self.generate_mesh(
             dict(made_config), mesh_data_dir, overwrite=overwrite
         )
