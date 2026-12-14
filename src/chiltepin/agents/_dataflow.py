@@ -8,6 +8,11 @@ needs are done, whatever else is running, so independent branches of a run
 go on at once. A step whose needed step failed is skipped, the others run to
 their end, and ``wait()`` then raises the failure that happened first.
 
+A flow that is cancelled starts no more steps, and stops waiting for the
+running ones, but does not cancel their actions: another agent's action may
+wait for a Parsl task, which cannot be cancelled, so it runs to its end in its
+agent, and a later run can reuse what it made.
+
 Each event, a step waiting, starting, done, failed, skipped or cancelled, is
 logged, and recorded in a ``Manifest`` if the flow has one. It knows nothing
 of any model or agent.
@@ -23,6 +28,16 @@ from chiltepin.agents._manifest import Manifest
 
 class _Skipped(Exception):
     """A step did not run, since a step it needed failed."""
+
+
+def _retrieve(action: "asyncio.Future[Any]") -> None:
+    """Retrieve a step's action's error, which no one may wait for once cancelled.
+
+    Otherwise asyncio logs that it was never retrieved. A later run of the step
+    reports it, or reuses what the action made.
+    """
+    if not action.cancelled():
+        action.exception()
 
 
 class Flow:
@@ -104,12 +119,18 @@ class Flow:
                     "%s started: %s", name, json.dumps(arguments, default=str)
                 )
                 self._record(name, "running", arguments=arguments)
-                result = await action(*arguments)
+                # Shielded, so a cancelled flow stops waiting for the action
+                # but does not cancel it
+                running = asyncio.create_task(action(*arguments), name=f"action {name}")
+                running.add_done_callback(_retrieve)
+                result = await asyncio.shield(running)
                 reused = isinstance(result, dict) and result.get("reused") is True
                 self.log.info("%s done%s", name, ", reused" if reused else "")
                 self._record(name, "done", result=result)
             except asyncio.CancelledError:
-                self.log.warning("%s cancelled", name)
+                self.log.warning(
+                    "%s cancelled; its action, if it started, runs to its end", name
+                )
                 self._record(name, "cancelled")
                 raise
             except Exception as e:

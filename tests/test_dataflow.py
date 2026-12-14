@@ -155,7 +155,7 @@ async def test_a_cancelled_step_and_what_needs_it_are_recorded(events, tmp_path)
     steps = manifest.content["steps"]
     assert steps["forecast"]["state"] == "cancelled"
     assert steps["post"]["state"] == "cancelled"
-    assert "forecast cancelled" in messages
+    assert "forecast cancelled; its action, if it started, runs to its end" in messages
 
 
 async def test_a_step_needs_steps_of_its_flow(events):
@@ -217,4 +217,37 @@ async def test_a_cancelled_wait_ends_every_step_first(events):
     with pytest.raises(asyncio.CancelledError):
         await waiting
     # The step ended, and logged it, before the wait did
-    assert long.cancelled() and "forecast cancelled" in messages
+    assert (
+        long.cancelled()
+        and "forecast cancelled; its action, if it started, runs to its end" in messages
+    )
+
+
+async def test_a_cancelled_step_s_action_runs_to_its_end(events):
+    """An action may wait for a Parsl task, which cannot be cancelled."""
+    log, _ = events
+    flow = Flow(log)
+    trace = []
+    ended = asyncio.Event()
+
+    async def slow():
+        trace.append("start")
+        await asyncio.sleep(0.05)
+        trace.append("end")
+        ended.set()
+        raise ValueError("found after the flow was cancelled")
+
+    step = flow.step("forecast", slow, lambda: ())
+    while not trace:
+        await asyncio.sleep(0.01)
+    waiting = asyncio.create_task(flow.wait())
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    # The flow stopped waiting at once, and the action went on to its end,
+    # whose error is retrieved, so asyncio does not log it as never retrieved
+    assert step.cancelled() and trace == ["start"]
+    await asyncio.wait_for(ended.wait(), 1)
+    await asyncio.sleep(0)
+    assert trace == ["start", "end"]

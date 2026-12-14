@@ -199,7 +199,8 @@ class _ExperimentBehavior:
         done; on a regional mesh, the lateral boundary conditions once the
         initial conditions are made; and the forecast once its conditions are.
         A step whose needed step failed is skipped, and the others run to their
-        end. Each step's agent reuses what it has done for the same request, so
+        end. A cancelled run starts no more steps, and leaves the running ones
+        to finish in their agents, since their Parsl tasks cannot be cancelled. Each step's agent reuses what it has done for the same request, so
         running an experiment again only does the steps that are not done.
 
         The experiment's directory has the mesh in ``meshes/<name>``, with its

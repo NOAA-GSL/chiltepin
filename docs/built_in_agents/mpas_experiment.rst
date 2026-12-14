@@ -105,6 +105,12 @@ does only the steps that are not done, and a rerun after a failure starts
 again at the steps that did not finish. Runs of one cycle's experiment by one
 agent wait for each other, and runs of other cycles go on at once.
 
+A cancelled ``run_experiment`` starts no more steps, and stops waiting for the
+running ones at once, but does not cancel their actions. Their tasks run in
+Parsl, which cannot cancel a task, so each running step finishes in its agent,
+which keeps the step's locks until it does, and a later run reuses what it
+made. The log and manifest record the running steps as ``cancelled``.
+
 Each experiment of a cycle writes two records of its steps:
 
 ``<cycle>/experiment.log``

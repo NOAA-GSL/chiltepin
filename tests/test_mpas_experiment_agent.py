@@ -320,7 +320,12 @@ async def test_a_cancelled_experiment_is_recorded(tmp_path):
     assert content["steps"]["mesh"]["state"] == "cancelled"
     lines = (cycle / "experiment.log").read_text().splitlines()
     # The steps' cancellations are in the log, before the experiment's
-    assert any(line.endswith("WARNING mesh cancelled") for line in lines)
+    assert any(
+        line.endswith(
+            "WARNING mesh cancelled; its action, if it started, runs to its end"
+        )
+        for line in lines
+    )
     assert lines[-1].endswith("ERROR experiment of 2024060112 cancelled")
 
 
