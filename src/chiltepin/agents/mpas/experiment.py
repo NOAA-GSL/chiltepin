@@ -7,11 +7,21 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple
+
+from academy.handle import Handle
 
 from chiltepin.agents import agent_action, chiltepin_agent
 from chiltepin.agents._dataflow import Flow
 from chiltepin.agents._manifest import Manifest
+
+if TYPE_CHECKING:
+    # Only for the handles' types, so importing this module does not import
+    # every agent
+    from chiltepin.agents.data import InputDataAgent
+    from chiltepin.agents.mpas.mesh import MeshAgent
+    from chiltepin.agents.mpas.model import ModelAgent
+    from chiltepin.agents.wps import WPSAgent
 
 # The keys of an experiment's spec
 SPEC_KEYS = frozenset(
@@ -101,10 +111,10 @@ class _ExperimentBehavior:
 
     def __init__(
         self,
-        mesh_agent: Any,
-        input_data_agent: Any,
-        wps_agent: Any,
-        model_agent: Any,
+        mesh_agent: "Handle[MeshAgent]",
+        input_data_agent: "Handle[InputDataAgent]",
+        wps_agent: "Handle[WPSAgent]",
+        model_agent: "Handle[ModelAgent]",
     ):
         """Initialize the MPAS experiment behavior.
 
@@ -149,7 +159,9 @@ class _ExperimentBehavior:
         return value
 
     @staticmethod
-    def _request(spec: Dict[str, Any], key: str, set_keys: Any) -> Dict[str, Any]:
+    def _request(
+        spec: Dict[str, Any], key: str, set_keys: Sequence[str]
+    ) -> Dict[str, Any]:
         """Return a spec's request for a step agent, without the keys it sets.
 
         Raises
@@ -411,7 +423,9 @@ class _ExperimentBehavior:
                 if key in spec:
                     forecast[key] = spec[key]
 
-            def forecast_request(ics: Dict[str, Any], lbcs: Any = None) -> Any:
+            def forecast_request(
+                ics: Dict[str, Any], lbcs: Optional[Dict[str, Any]] = None
+            ) -> Tuple[Dict[str, Any]]:
                 request = {**forecast, "ics": ics["run_dir"]}
                 if lbcs is not None:
                     request["lbcs"] = lbcs["run_dir"]
