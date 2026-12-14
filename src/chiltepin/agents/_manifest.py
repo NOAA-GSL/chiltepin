@@ -10,7 +10,7 @@ or agent.
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Union
 
 
 def now() -> str:
@@ -29,7 +29,7 @@ class Manifest:
         What the run was asked to do
     """
 
-    def __init__(self, path: Any, spec: Dict[str, Any]):
+    def __init__(self, path: Union[str, Path], spec: Dict[str, Any]):
         self.path = Path(path)
         self.content: Dict[str, Any] = {
             "spec": spec,
