@@ -129,7 +129,7 @@ async def test_real_create_region_mesh(mesh_test_directory, launch_mesh_agent):
         circle, ellipse = await asyncio.gather(
             agent.generate_mesh(cut("circle", "circle"), mesh_data_dir),
             agent.generate_mesh(
-                {**cut("ellipse", "ellipse"), "forecast_ranks": 4}, mesh_data_dir
+                {**cut("ellipse", "ellipse"), "ranks": [4]}, mesh_data_dir
             ),
         )
         assert_valid_mesh(circle, mesh_data_dir, "circle", "circle")

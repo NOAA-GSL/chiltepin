@@ -968,7 +968,7 @@ async def test_a_refined_cut_s_partitions_keep_its_record(
         return {rank: f"{graph}.part.{rank}" for rank in ranks}
 
     monkeypatch.setattr(behavior, "partition_mesh", partition)
-    again = await behavior.generate_mesh({**CUT, "init_ranks": 4}, meshes)
+    again = await behavior.generate_mesh({**CUT, "ranks": [4]}, meshes)
     assert again["cut_regions"] == first["cut_regions"]
     record = json.loads((tmp_path / "meshes" / "cut" / "cut.mesh.json").read_text())
     assert record["cut_regions"] == first["cut_regions"]
@@ -1012,7 +1012,7 @@ async def test_a_cut_of_a_refined_mesh_without_its_config_says_so(
         return {rank: f"{graph}.part.{rank}" for rank in ranks}
 
     monkeypatch.setattr(behavior, "partition_mesh", partition)
-    again = await behavior.generate_mesh({**CUT, "init_ranks": 4}, str(meshes))
+    again = await behavior.generate_mesh({**CUT, "ranks": [4]}, str(meshes))
     assert again["reused"] is True and again["cut_warning"] == warning
     assert json.loads(record_path.read_text())["cut_warning"] == warning
     # And when replaced from the same source

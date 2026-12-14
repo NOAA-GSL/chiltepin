@@ -22,8 +22,7 @@ GLOBAL = {"resolution": "480km", "name": "globe"}
 HEXES = {
     "resolution": "50km",
     "name": "hexes",
-    "init_ranks": 4,
-    "forecast_ranks": 6,
+    "ranks": [4, 6],
     "regional": {
         "project_hexes": {
             "center_lat": 40.0,

@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A real MPAS experiment, from a mesh to a forecast, run by an experiment agent.
+
+Runs only with ``--config=<platform config>`` and ``CHILTEPIN_TEST_GEOG``, as
+``test_mpas_model_make_static.py`` does. The experiment agent runs every step
+through launched mesh, input data, WPS and model agents. The input data
+agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
+Services, about 90 MB, the WPS agent builds WPS and runs ``ungrib``, and the
+model agent builds MPAS, makes the static fields and the conditions, and runs
+the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
+conditions, 3 for the boundary conditions and 4 for the forecast, which the
+mesh is partitioned for when it is made.
+
+This lives in its own module because Parsl allows only one loaded configuration
+at a time.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+from netCDF4 import Dataset
+
+GEOG = os.environ.get("CHILTEPIN_TEST_GEOG")
+
+pytestmark = pytest.mark.skipif(
+    not GEOG, reason="CHILTEPIN_TEST_GEOG does not name a GEOG data directory"
+)
+
+CYCLE = "2024060112"
+# A region of about 1000 cells at 50km
+REGION = {
+    "resolution": "50km",
+    "name": "colorado",
+    "regional": {
+        "project_hexes": {
+            "center_lat": 40.0,
+            "center_lon": -105.0,
+            "extent_x_km": 1000,
+            "extent_y_km": 800,
+        }
+    },
+}
+UGWP = {"physics": {"config_gwdo_scheme": "bl_ugwp_gwdo", "config_ngw_scheme": True}}
+
+
+@pytest.mark.asyncio
+async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experiment):
+    root = mesh_test_directory / "experiment"
+    cycle = root / CYCLE
+    spec = {
+        "experiment": str(root),
+        "cycle": CYCLE,
+        "mesh": REGION,
+        "input_data": {"grid": "1p00", "stores": ["aws"]},
+        "geog_dir": GEOG,
+        "length_hours": 6,
+        "history_interval_hours": 3,
+        "ics_ranks": 2,
+        "lbcs_ranks": 3,
+        "forecast_ranks": 4,
+    }
+    async with launch_mpas_experiment("experiment") as agents:
+        first = await agents["experiment"].run_experiment(spec)
+        again = await agents["experiment"].run_experiment(spec)
+        # A time step that is not stable on the 50 km mesh is refused by the
+        # forecast step, once the steps before it are reused
+        with pytest.raises(
+            RuntimeError, match="The forecast step failed: .*not stable"
+        ):
+            await agents["experiment"].run_experiment({**spec, "time_step": 600})
+        steps = first["steps"]
+        ics = steps["ics"]["result"]
+        model = agents["model"]
+        # Too few first-guess levels fail in init_atmosphere, with its error
+        with pytest.raises(RuntimeError, match="config_nfglevels"):
+            await model.make_ics(
+                {
+                    **steps["ics"]["arguments"][0],
+                    "run_dir": str(cycle / "make_ics-bad"),
+                    "namelist": {"dimensions": {"config_nfglevels": 5}},
+                }
+            )
+        # The UGWP drag reads the static step's orography file, which the GSL
+        # option makes, and the GEOG data's non-stationary table
+        await model.make_static(
+            {
+                **steps["static"]["arguments"][0],
+                "namelist": {"preproc_stages": {"config_native_gwd_gsl_static": True}},
+            },
+            overwrite=True,
+        )
+        ugwp = await model.forecast(
+            {
+                **steps["forecast"]["arguments"][0],
+                "run_dir": str(cycle / "forecast-ugwp"),
+                "geog_dir": GEOG,
+                "namelist": UGWP,
+            }
+        )
+    mesh_dir = root / "meshes" / "colorado"
+    # Every step ran, and the manifest of the last run records the failure
+    assert first["state"] == "done" and again["state"] == "done"
+    assert list(steps) == [
+        "mesh",
+        "input_data",
+        "static",
+        "ungrib",
+        "ics",
+        "lbcs",
+        "forecast",
+    ]
+    assert first["manifest"] == str(cycle / "experiment.json")
+    manifest = json.loads((cycle / "experiment.json").read_text())
+    assert manifest["state"] == "failed"
+    assert manifest["steps"]["forecast"]["state"] == "failed"
+    assert first["log"] == str(cycle / "experiment.log")
+    log = (cycle / "experiment.log").read_text()
+    # Three experiments, each logged from its start to its end
+    assert log.count("INFO experiment of 2024060112 started") == 3
+    assert log.count("INFO experiment of 2024060112 done") == 2
+    assert "ERROR experiment of 2024060112 failed" in log
+    assert "INFO ungrib waiting for input_data" in log
+    assert "INFO forecast done, reused" in log
+    # Run again, every step reused what it had done
+    for name in ("static", "ungrib", "ics", "lbcs", "forecast"):
+        assert steps[name]["result"]["reused"] is False, name
+        assert again["steps"][name]["result"]["reused"] is True, name
+    assert again["steps"]["input_data"]["result"]["downloaded"] == 0
+    # The mesh, its static fields and their run, in the mesh's directory
+    assert steps["mesh"]["result"]["grid"] == str(mesh_dir / "colorado.grid.nc")
+    # Partitions for every step's ranks, made with the mesh
+    partitions = steps["mesh"]["result"]["partitions"]
+    assert sorted(partitions.values()) == [
+        str(mesh_dir / f"colorado.graph.info.part.{ranks}") for ranks in (2, 3, 4)
+    ]
+    assert steps["lbcs"]["arguments"][0]["ranks"] == 3
+    static = steps["static"]["result"]["static"]
+    assert static == str(mesh_dir / "colorado.static.nc")
+    assert (mesh_dir / "static" / "static.json").is_file()
+    # The cycle's steps, in its directory, and nothing left beside them
+    assert ics["init"] == str(cycle / "make_ics" / "init.nc")
+    lbcs = steps["lbcs"]["result"]["lbcs"]
+    assert lbcs == [
+        str(cycle / "make_lbcs" / "lbc.2024-06-01_12.00.00.nc"),
+        str(cycle / "make_lbcs" / "lbc.2024-06-01_18.00.00.nc"),
+    ]
+    forecast = steps["forecast"]["result"]
+    run = cycle / "forecast"
+    assert forecast["history"] == [
+        str(run / f"history.2024-06-01_{hour}.00.00.nc") for hour in (12, 15, 18)
+    ]
+    assert len(forecast["diagnostics"]) == 7
+    assert not (cycle / "make_ics-bad").exists()
+    assert sorted(path.name for path in cycle.iterdir() if path.name[0] == ".") == []
+    record = json.loads((run / "forecast.json").read_text())
+    # The largest divisor of an hour at most 6 s per km of about 50 km
+    assert record["time_step"] in (240, 300)
+    with Dataset(ics["init"]) as init:
+        cells = init.dimensions["nCells"].size
+        assert init.dimensions["nVertLevels"].size == 55
+        for name in ("theta", "rho", "qv", "u", "zgrid", "tslb", "smois", "sst"):
+            assert name in init.variables
+        theta = init["theta"][:]
+        assert 200 < theta.min() and theta.max() < 1500
+        assert 0 <= init["qv"][:].min() and init["qv"][:].max() < 0.1
+        assert init.data_model == "NETCDF3_64BIT_DATA"
+    for name in lbcs:
+        with Dataset(name) as lbc:
+            assert {"lbc_theta", "lbc_u", "lbc_qv", "lbc_rho"} <= set(lbc.variables)
+            assert lbc["lbc_theta"][:].min() > 200
+    for history in (forecast["history"][-1], ugwp["history"][-1]):
+        with Dataset(history) as data:
+            assert data.dimensions["nCells"].size == cells
+            assert 200 < data["t2m"][:].min() and data["t2m"][:].max() < 340
+            assert 50000 < data["surface_pressure"][:].min()
+            # MPASSIT reads the soil layers and terrain from history files
+            assert {"zs", "dzs", "ter"} <= set(data.variables)
+    log = Path(ugwp["run_dir"], "log.atmosphere.0000.out").read_text()
+    assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

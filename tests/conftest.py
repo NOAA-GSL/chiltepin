@@ -266,3 +266,83 @@ def launch_model_agent(config_file, mesh_test_directory):
                 )
 
     return launch
+
+
+@pytest.fixture(scope="module")
+def launch_mpas_experiment(config_file, mesh_test_directory):
+    """Return a function that launches an MPAS ExperimentAgent and its step agents.
+
+    One manager launches the mesh, input data, WPS and model agents, each with
+    the platform's resources its tasks run on, and an ExperimentAgent with
+    their handles, since Parsl allows one loaded configuration at a time. The
+    launch gives a dict of the handles: ``experiment``, ``mesh``, ``data``,
+    ``wps`` and ``model``. Each agent has its own run directory, named after
+    the launch's ``tag``, in ``mesh_test_directory``.
+    """
+    import chiltepin.configure
+    from chiltepin import AgentRuntime, Workflow
+    from chiltepin.agents.data import InputDataAgent
+    from chiltepin.agents.mpas import ExperimentAgent, MeshAgent, ModelAgent
+    from chiltepin.agents.wps import WPSAgent
+
+    directory = mesh_test_directory
+
+    @asynccontextmanager
+    async def launch(tag):
+        platform = chiltepin.configure.parse_file(config_file)
+        src = Path(__file__).parent.parent.resolve() / "src"
+
+        def resources(*names):
+            chosen = {}
+            for name in names:
+                resource = dict(platform[name])
+                resource["environment"] = list(resource.get("environment", [])) + [
+                    f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
+                ]
+                chosen[name] = resource
+            return chosen
+
+        workflow = Workflow(
+            {"agent-executor": {"provider": "localhost", "max_workers_per_node": 8}},
+            run_dir=str(directory / f"runinfo-{tag}"),
+        )
+        with workflow:
+            runtime = AgentRuntime(workflow)
+            async with await runtime.manager() as manager:
+
+                async def start(name, agent, names, **kwargs):
+                    return await manager.launch(
+                        agent,
+                        executor="agent-executor",
+                        kwargs=kwargs,
+                        agent_workflow_config=resources(*names) if names else None,
+                        agent_workflow_run_dir=str(
+                            directory / f"agent-runinfo-{tag}-{name}"
+                        ),
+                    )
+
+                agents = {
+                    "mesh": await start(
+                        "mesh",
+                        MeshAgent,
+                        ("service", "compute"),
+                        work_dir=str(directory / "work"),
+                    ),
+                    "data": await start("data", InputDataAgent, ("service",)),
+                    "wps": await start("wps", WPSAgent, ("service", "compute")),
+                    "model": await start(
+                        "model", ModelAgent, ("service", "compute", "mpi")
+                    ),
+                }
+                agents["experiment"] = await start(
+                    "experiment",
+                    ExperimentAgent,
+                    (),
+                    mesh_agent=agents["mesh"],
+                    input_data_agent=agents["data"],
+                    wps_agent=agents["wps"],
+                    model_agent=agents["model"],
+                )
+                yield agents
+
+    return launch

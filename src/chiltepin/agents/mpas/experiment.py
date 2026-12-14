@@ -1,0 +1,653 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run an MPAS experiment from end to end, through the agents of its steps."""
+
+import asyncio
+import datetime as dt
+import logging
+import time
+import uuid
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
+
+from academy.handle import Handle
+
+from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._dataflow import Flow
+from chiltepin.agents._manifest import Manifest
+
+if TYPE_CHECKING:
+    # Only for the handles' types, so importing this module does not import
+    # every agent
+    from chiltepin.agents.data import InputDataAgent
+    from chiltepin.agents.mpas.mesh import MeshAgent
+    from chiltepin.agents.mpas.model import ModelAgent
+    from chiltepin.agents.wps import WPSAgent
+
+# The keys of an experiment's spec
+SPEC_KEYS = frozenset(
+    (
+        "experiment",
+        "cycle",
+        "mesh",
+        "input_data",
+        "geog_dir",
+        "length_hours",
+        "lbc_interval_hours",
+        "history_interval_hours",
+        "diagnostics_interval_hours",
+        "time_step",
+        "ics_ranks",
+        "lbcs_ranks",
+        "forecast_ranks",
+    )
+)
+# The keys of the mesh and input data requests the experiment sets itself,
+# from the rest of the spec
+_MESH_SET = ("prompt",)
+_INPUT_DATA_SET = (
+    "yyyymmddhh",
+    "first_cycle",
+    "last_cycle",
+    "cycle_frequency_hours",
+    "ics_or_lbcs",
+    "forecast_length",
+    "lbc_interval_hours",
+    "output_path",
+)
+MANIFEST = "experiment.json"
+LOG = "experiment.log"
+
+
+def _logger(path: Path) -> logging.Logger:
+    """Return a logger of its own for a run, which adds its events to ``path``, in UTC.
+
+    ``_close()`` removes it when the run ends.
+
+    Parameters
+    ----------
+    path : Path
+        The run's log file, which each line is added to, and whose directory
+        is made if it is not there
+
+    Returns
+    -------
+    logging.Logger
+        The run's logger, which writes only to ``path``
+    """
+    log = logging.getLogger(f"{__name__}.run-{uuid.uuid4().hex}")
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(path)
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(message)s", "%Y-%m-%dT%H:%M:%SZ"
+    )
+    formatter.converter = time.gmtime
+    handler.setFormatter(formatter)
+    log.addHandler(handler)
+    return log
+
+
+def _close(log: logging.Logger) -> None:
+    """Close a run's logger, and remove it from the loggers logging keeps.
+
+    Parameters
+    ----------
+    log : logging.Logger
+        The run's logger, as ``_logger()`` made it
+    """
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        handler.close()
+    logging.Logger.manager.loggerDict.pop(log.name, None)
+
+
+class _ExperimentBehavior:
+    """MPAS experiment behavior: running a forecast's steps through their agents.
+
+    ``run_experiment()`` makes a mesh, stages and ungribs its input data, makes
+    the mesh's static fields, the initial and lateral boundary conditions, and
+    runs the forecast, by calling the actions of the mesh, input data, WPS and
+    model agents, whose handles the agent is launched with.
+    """
+
+    def __init__(
+        self,
+        mesh_agent: "Handle[MeshAgent]",
+        input_data_agent: "Handle[InputDataAgent]",
+        wps_agent: "Handle[WPSAgent]",
+        model_agent: "Handle[ModelAgent]",
+    ):
+        """Initialize the MPAS experiment behavior.
+
+        Parameters
+        ----------
+        mesh_agent, input_data_agent, wps_agent, model_agent
+            Handles to a launched ``MeshAgent``, ``InputDataAgent``,
+            ``WPSAgent`` and ``ModelAgent``, which run the steps
+        """
+        self.mesh_agent = mesh_agent
+        self.input_data_agent = input_data_agent
+        self.wps_agent = wps_agent
+        self.model_agent = model_agent
+        # Runs of one cycle's experiment wait for each other
+        self._locks: Dict[str, asyncio.Lock] = {}
+
+    def __getstate__(self) -> Dict[str, Any]:
+        """Return picklable state, without the locks, which cannot be pickled."""
+        state = self.__dict__.copy()
+        del state["_locks"]
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        """Restore state, with no locks.
+
+        Parameters
+        ----------
+        state : dict
+            The state ``__getstate__()`` returned
+        """
+        self.__dict__.update(state)
+        self._locks = {}
+
+    @staticmethod
+    def _cycle(value: Any) -> str:
+        """Return a cycle, checked to be a real time written as ``YYYYMMDDHH``.
+
+        Parameters
+        ----------
+        value : Any
+            The spec's ``cycle``, as it was given
+
+        Returns
+        -------
+        str
+            The cycle, as ``YYYYMMDDHH``
+
+        Raises
+        ------
+        ValueError
+            If it is not a string of ten digits that is a real time.
+        """
+        if isinstance(value, str) and len(value) == 10 and value.isdigit():
+            try:
+                dt.datetime.strptime(value, "%Y%m%d%H")
+                return value
+            except ValueError:
+                pass
+        raise ValueError(
+            f"cycle must be a real time written as YYYYMMDDHH, got {value!r}"
+        )
+
+    @staticmethod
+    def _hours(spec: Dict[str, Any], key: str, default: Optional[int]) -> int:
+        """Return a spec's whole number of hours, checked to be positive.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the hours, such as ``"length_hours"``
+        default : int or None
+            The hours if the spec does not give them, or None if it must
+
+        Returns
+        -------
+        int
+            The hours
+
+        Raises
+        ------
+        ValueError
+            If it is missing and has no default, or is not a positive integer.
+        """
+        value = spec.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(
+                f"{key} must be a positive whole number of hours, got {value!r}"
+            )
+        return value
+
+    @staticmethod
+    def _request(
+        spec: Dict[str, Any], key: str, set_keys: Sequence[str]
+    ) -> Dict[str, Any]:
+        """Return a copy of a spec's request for a step agent, checked.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the request, such as ``"mesh"``, which is an
+            empty request if the spec does not give it
+        set_keys : sequence of str
+            The keys of the request the experiment sets itself, which the spec
+            cannot give
+
+        Returns
+        -------
+        dict
+            A copy of the request, which the experiment can add its keys to
+
+        Raises
+        ------
+        ValueError
+            If it is not a dict, has a key the experiment sets, or is a mesh
+            agent's ``prompt``.
+        """
+        request = spec.get(key, {})
+        if not isinstance(request, dict):
+            raise ValueError(f"{key} must be a dict, got {type(request).__name__}")
+        given = sorted(name for name in set_keys if name in request)
+        if key == "mesh" and "prompt" in given:
+            # A prompt's mesh may be regional or global, which the experiment
+            # must know before the mesh is made
+            raise ValueError(
+                "mesh cannot be a prompt, since the experiment must know before "
+                "the mesh is made whether it is regional. Give a request for the "
+                "mesh agent's generate_mesh instead, which the mesh agent's "
+                "mesh_config_from_prompt makes from a prompt, as its mesh_config"
+            )
+        if given:
+            raise ValueError(
+                f"The experiment sets {', '.join(given)} of {key} from the rest of "
+                "its spec, so they cannot be given"
+            )
+        return dict(request)
+
+    @staticmethod
+    def _ranks(spec: Dict[str, Any], key: str, default: int) -> int:
+        """Return a spec's count of MPI ranks, checked to be positive.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the count, such as ``"forecast_ranks"``
+        default : int
+            The count if the spec does not give it
+
+        Returns
+        -------
+        int
+            The count
+
+        Raises
+        ------
+        ValueError
+            If it is not a positive integer.
+        """
+        value = spec.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{key} must be a positive integer, got {value!r}")
+        return value
+
+    @staticmethod
+    def _path(value: Any, key: str) -> Path:
+        """Return a spec's path, made absolute, with ``~`` expanded.
+
+        Parameters
+        ----------
+        value : Any
+            The path, as the spec gives it
+        key : str
+            The spec's key of the path, which the error names
+
+        Returns
+        -------
+        Path
+            The absolute path
+
+        Raises
+        ------
+        ValueError
+            If it is not a non-empty string.
+        """
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{key} must be a non-empty path, got {value!r}")
+        return Path(value).expanduser().absolute()
+
+    @agent_action
+    async def run_experiment(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """Run an MPAS forecast from end to end, reusing the steps already done.
+
+        The steps run through the agents the experiment agent was launched
+        with, each as soon as the steps it needs are done: the mesh and the
+        input data at once; the mesh's static fields once the mesh is made, and
+        ungrib once the data is staged; the initial conditions once both are
+        done; on a regional mesh, the lateral boundary conditions once the
+        initial conditions are made; and the forecast once its conditions are.
+        A step that needs a step that failed, or was skipped, is skipped, and
+        the others run to their end. A cancelled run starts no more steps, and
+        leaves the running ones to finish in their agents, since their Parsl
+        tasks cannot be cancelled. Each step's agent reuses what it has done
+        for the same request, so running an experiment again only does the
+        steps that are not done. Runs of one cycle wait for each other.
+
+        The experiment's directory has the mesh in ``meshes/<name>``, with its
+        static fields beside it, which are made once for the experiment, by a
+        run in ``meshes/<name>/static``, and MPAS and WPS in ``tools``. The
+        cycle's directory, ``<cycle>``, has the input data, in ``ics``,
+        ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
+        ``make_ics``, ``make_lbcs`` and ``forecast``. ``<cycle>/experiment.log``
+        logs each step's events as they happen, and each run adds its lines to
+        it. ``<cycle>/experiment.json``, the manifest, records the spec and
+        each step's state, the steps it needs, its arguments, and its result or
+        error, of the latest run, for tools to read.
+
+        Parameters
+        ----------
+        spec : dict
+            * ``experiment``: the experiment's directory
+            * ``cycle``: the forecast's start, ``YYYYMMDDHH``
+            * ``mesh``: the request for the mesh agent's ``generate_mesh``,
+              with a ``name``, which cannot be a ``prompt``. A ``regional`` mesh
+              needs lateral boundary conditions. Its ``ranks`` gets
+              ``ics_ranks``, ``lbcs_ranks`` and ``forecast_ranks``, besides any
+              it gives, so the mesh is partitioned for every step.
+            * ``input_data``: optionally, the ``source``, ``grid``, ``stores``
+              and ``time_offset_hours`` of the input data agent's request,
+              whose times and path are set from the rest of the spec. Only GFS
+              data is supported, as for ``make_ics``.
+            * ``geog_dir``: the GEOG data directory, as for ``install_geog()``
+            * ``length_hours``: the forecast's length, in hours
+            * ``lbc_interval_hours``: the hours between lateral boundary
+              conditions, by default 6, which ``length_hours`` must be a whole
+              number of on a regional mesh
+            * ``history_interval_hours``, ``diagnostics_interval_hours``,
+              ``time_step``: as for the model agent's ``forecast``
+            * ``ics_ranks``: the MPI ranks of the initial conditions, by
+              default 1
+            * ``lbcs_ranks``: the MPI ranks of the lateral boundary conditions,
+              by default ``ics_ranks``
+            * ``forecast_ranks``: the MPI ranks of the forecast, by default 1
+
+        Returns
+        -------
+        dict
+            The experiment's manifest: the ``spec``, its ``state``, when it
+            ``started`` and ``finished``, and its ``steps``, each with its
+            ``state``, the steps it ``needs``, its ``arguments``, ``result`` and
+            times. The result also has ``manifest`` and ``log``, the paths of
+            ``experiment.json`` and ``experiment.log``.
+
+        Raises
+        ------
+        ValueError
+            If the spec is invalid. Each step's agent checks its own request
+            when it runs.
+        RuntimeError
+            If a step fails, the first to, as ``"The <step> step failed:
+            ..."``, with the error of the step's agent and a line with the
+            paths of the log and manifest, once every step has ended. The log
+            and manifest record it.
+        asyncio.CancelledError
+            If the run is cancelled. The log and manifest record it, and the
+            steps that were running finish in their agents.
+        """
+        if not isinstance(spec, dict):
+            raise ValueError(f"The spec must be a dict, got {type(spec).__name__}")
+        unknown = sorted(str(key) for key in spec if key not in SPEC_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unknown spec keys: {', '.join(unknown)}. Valid keys: "
+                f"{', '.join(sorted(SPEC_KEYS))}"
+            )
+        root = self._path(spec.get("experiment"), "experiment")
+        cycle = self._cycle(spec.get("cycle"))
+        cycle_dir = root / cycle
+        geog_dir = self._path(spec.get("geog_dir"), "geog_dir")
+        mesh = self._request(spec, "mesh", _MESH_SET)
+        name = mesh.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"mesh must have a name, got {name!r}")
+        input_data = self._request(spec, "input_data", _INPUT_DATA_SET)
+        length = self._hours(spec, "length_hours", None)
+        lbc_hours = self._hours(spec, "lbc_interval_hours", 6)
+        ranks = {"ics": self._ranks(spec, "ics_ranks", 1)}
+        ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
+        ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
+        # As the mesh agent reads it: a regional block that is None is none
+        regional = mesh.get("regional") is not None
+        if regional and length % lbc_hours:
+            raise ValueError(
+                f"length_hours ({length}) must be a whole number of "
+                f"lbc_interval_hours ({lbc_hours}) on a regional mesh"
+            )
+        # The mesh is partitioned for every count the steps run on, and any
+        # the request gives. As a list, since a set cannot be sent as JSON.
+        given = mesh.get("ranks", [])
+        if not isinstance(given, (list, tuple, set, frozenset)) or not all(
+            not isinstance(count, bool) and isinstance(count, int) and count > 0
+            for count in given
+        ):
+            raise ValueError(
+                f"ranks of mesh must be a list or set of positive integers, "
+                f"got {given!r}"
+            )
+        mesh["ranks"] = sorted({*given, *ranks.values()})
+        # The input data agent stages under <output_path>/<yyyymmddhh>, so the
+        # root puts the data in the cycle's directory
+        input_data.update(
+            yyyymmddhh=cycle,
+            ics_or_lbcs="both" if regional else "ics",
+            output_path=str(root),
+        )
+        # The input data agent reads the length and interval only to know which
+        # boundary conditions to fetch, so a global run, which has none and
+        # stages only the initial conditions, gives neither
+        if regional:
+            input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
+        lock = self._locks.setdefault(str(cycle_dir), asyncio.Lock())
+        async with lock:
+            return await self._run(
+                spec,
+                cycle,
+                cycle_dir,
+                root,
+                mesh,
+                input_data,
+                geog_dir,
+                ranks,
+                regional,
+                length,
+            )
+
+    async def _run(
+        self,
+        spec: Dict[str, Any],
+        cycle: str,
+        cycle_dir: Path,
+        root: Path,
+        mesh: Dict[str, Any],
+        input_data: Dict[str, Any],
+        geog_dir: Path,
+        ranks: Dict[str, int],
+        regional: bool,
+        length: int,
+    ) -> Dict[str, Any]:
+        """Run a checked experiment's steps, and log and record their events.
+
+        ``run_experiment()`` checks the spec, and calls this with what it made
+        of it, while it holds the cycle's lock.
+
+        Parameters
+        ----------
+        spec : dict
+            The spec, as it was given, which the manifest records
+        cycle : str
+            The cycle, as ``YYYYMMDDHH``
+        cycle_dir : Path
+            The cycle's directory, which has its steps, log and manifest
+        root : Path
+            The experiment's directory
+        mesh : dict
+            The mesh agent's request, with the steps' counts in its ``ranks``
+        input_data : dict
+            The input data agent's request, with its times and path set
+        geog_dir : Path
+            The GEOG data directory
+        ranks : dict
+            The MPI ranks of the ``ics``, ``lbcs`` and ``forecast`` steps
+        regional : bool
+            Whether the mesh is regional, so the forecast needs lateral
+            boundary conditions
+        length : int
+            The forecast's length, in hours
+
+        Returns
+        -------
+        dict
+            The manifest, with the paths of the manifest and log, as
+            ``run_experiment()`` returns it
+
+        Raises
+        ------
+        RuntimeError
+            If a step failed, as ``Flow.wait()`` raises it, with the paths of
+            the log and manifest added.
+        asyncio.CancelledError
+            If the run was cancelled.
+        """
+        meshes = root / "meshes"
+        mpas_dir = str(root / "tools" / "mpas")
+        manifest = Manifest(cycle_dir / MANIFEST, spec)
+        log = _logger(cycle_dir / LOG)
+        log.info(f"experiment of {cycle} started")
+        flow = Flow(log, manifest)
+        try:
+            name = mesh["name"]
+            made = flow.step(
+                "mesh",
+                self.mesh_agent.generate_mesh,
+                lambda: (mesh, str(meshes)),
+            )
+            staged = flow.step(
+                "input_data",
+                self.input_data_agent.fetch_input_data,
+                lambda: (input_data,),
+            )
+            static = flow.step(
+                "static",
+                self.model_agent.make_static,
+                lambda made: (
+                    {
+                        # The grid, when the mesh has one, so make_static checks
+                        # its own record of the static fields
+                        "mesh": made.get("grid", made.get("static")),
+                        "mpas_dir": mpas_dir,
+                        "geog_dir": str(geog_dir),
+                        "run_dir": str(meshes / name / "static"),
+                    },
+                ),
+                needs=[made],
+            )
+            ungrib = flow.step(
+                "ungrib",
+                self.wps_agent.run_ungrib,
+                lambda staged: (
+                    {
+                        "input_data": str(cycle_dir / "input_data.json"),
+                        "run_dir": str(cycle_dir / "ungrib"),
+                        "wps_dir": str(root / "tools" / "wps"),
+                    },
+                ),
+                needs=[staged],
+            )
+            ics = flow.step(
+                "ics",
+                self.model_agent.make_ics,
+                lambda static, ungrib: (
+                    {
+                        "static": static["static"],
+                        "ungrib": ungrib["record"],
+                        "mpas_dir": mpas_dir,
+                        "run_dir": str(cycle_dir / "make_ics"),
+                        "ranks": ranks["ics"],
+                    },
+                ),
+                needs=[static, ungrib],
+            )
+            conditions = [ics]
+            if regional:
+                conditions.append(
+                    flow.step(
+                        "lbcs",
+                        self.model_agent.make_lbcs,
+                        lambda ics, ungrib: (
+                            {
+                                "ics": ics["run_dir"],
+                                "ungrib": ungrib["record"],
+                                "mpas_dir": mpas_dir,
+                                "run_dir": str(cycle_dir / "make_lbcs"),
+                                "ranks": ranks["lbcs"],
+                            },
+                        ),
+                        needs=[ics, ungrib],
+                    )
+                )
+            forecast = {
+                "mpas_dir": mpas_dir,
+                "run_dir": str(cycle_dir / "forecast"),
+                "length_hours": length,
+                "ranks": ranks["forecast"],
+            }
+            for key in (
+                "history_interval_hours",
+                "diagnostics_interval_hours",
+                "time_step",
+            ):
+                if key in spec:
+                    forecast[key] = spec[key]
+
+            flow.step(
+                "forecast",
+                self.model_agent.forecast,
+                # lbcs comes only on a regional mesh, since a global one has
+                # no boundary conditions
+                lambda ics, lbcs=None: (
+                    {**forecast, "ics": ics["run_dir"]}
+                    if lbcs is None
+                    else {**forecast, "ics": ics["run_dir"], "lbcs": lbcs["run_dir"]},
+                ),
+                needs=conditions,
+            )
+            await flow.wait()
+            content = manifest.finish("done")
+            log.info(f"experiment of {cycle} done")
+        except BaseException as e:
+            # Steps made before a failure to make the others are ended too
+            await flow.cancel()
+            state = "cancelled" if isinstance(e, asyncio.CancelledError) else "failed"
+            manifest.finish(state)
+            log.error(f"experiment of {cycle} {state}")
+            if isinstance(e, RuntimeError):
+                # A step's failure says where the run's records are, with the
+                # error of the step's agent as its cause
+                raise RuntimeError(
+                    f"{e}\nSee the log, {cycle_dir / LOG}, and the manifest, "
+                    f"{manifest.path}."
+                ) from e.__cause__
+            raise
+        finally:
+            _close(log)
+        return {
+            **content,
+            "manifest": str(manifest.path),
+            "log": str(cycle_dir / LOG),
+        }
+
+
+@chiltepin_agent()
+class ExperimentAgent(_ExperimentBehavior):
+    """Deployable agent that runs MPAS experiments through the agents of their steps.
+
+    Parameters
+    ----------
+    mesh_agent, input_data_agent, wps_agent, model_agent
+        Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent``
+        and ``ModelAgent``, which run the steps
+    """

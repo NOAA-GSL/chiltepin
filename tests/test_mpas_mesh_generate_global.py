@@ -23,7 +23,7 @@ from PIL import Image
 
 # 7680 / 400 = 19.2 divisions of an icosahedron edge, so 19, with 10 * 19^2 + 2
 # cells, spaced 7680 / 19 = 404.2 km
-REQUEST = {"resolution": "400km", "name": "globe", "init_ranks": 4}
+REQUEST = {"resolution": "400km", "name": "globe", "ranks": [4]}
 PARTS = 19
 CELLS = 3612
 SPACING = 7680 / PARTS

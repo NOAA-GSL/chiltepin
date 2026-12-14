@@ -145,7 +145,7 @@ async def mesh_agent(tmp_path_factory):
 
 
 def test_public_api_exports_only_agents():
-    assert mpas.__all__ == ["MeshAgent", "ModelAgent"]
+    assert mpas.__all__ == ["ExperimentAgent", "MeshAgent", "ModelAgent"]
     assert mpas.MeshAgent is MeshAgent
     assert not hasattr(mpas, "MeshBehavior")
     assert not hasattr(mpas, "_MeshBehavior")
@@ -595,8 +595,7 @@ def mesh_download(monkeypatch, tmp_path, behavior):
 PARTITIONED = {
     "resolution": "480km",
     "name": "forecast",
-    "init_ranks": 4,
-    "forecast_ranks": 8,
+    "ranks": [4, 8],
 }
 
 
@@ -636,20 +635,41 @@ def test_work_dir_is_made_absolute(monkeypatch, tmp_path):
     ("config", "expected"),
     [
         ({}, []),
-        ({"init_ranks": 1, "forecast_ranks": 1}, []),
-        ({"init_ranks": 4, "forecast_ranks": 16}, [4, 16]),
-        ({"init_ranks": 8, "forecast_ranks": 8}, [8]),
+        ({"ranks": [1, 1]}, []),
+        ({"ranks": [4, 16]}, [4, 16]),
+        ({"ranks": [8, 8]}, [8]),
+        # A set, or any order, and counts of 1 left out
+        ({"ranks": {16, 1, 4}}, [4, 16]),
+        ({"ranks": (36, 2, 36, 8)}, [2, 8, 36]),
     ],
 )
 def test_partition_ranks(config, expected):
     assert _MeshBehavior._partition_ranks(config) == expected
 
 
-@pytest.mark.parametrize("value", [0, -2, 2.5, "4", True])
+@pytest.mark.parametrize(
+    "ranks", [4, "4", None, {"a": 4}, [0], [-2], [2.5], ["4"], [True], [4, 0]]
+)
+def test_validate_mesh_config_rejects_invalid_ranks(behavior, ranks):
+    with pytest.raises(
+        ValueError, match="ranks must be a list or set of positive integers"
+    ):
+        behavior._validate_mesh_config({"ranks": ranks})
+
+
+def test_validate_mesh_config_limits_the_partitions(behavior):
+    # Counts of 1 need no partition, so they do not count
+    behavior._validate_mesh_config({"ranks": [1, *range(2, 18)]})
+    with pytest.raises(
+        ValueError, match="ranks can have at most 16 distinct counts above 1, got 17"
+    ):
+        behavior._validate_mesh_config({"ranks": list(range(2, 19))})
+
+
 @pytest.mark.parametrize("key", ["init_ranks", "forecast_ranks"])
-def test_validate_mesh_config_rejects_invalid_ranks(behavior, key, value):
-    with pytest.raises(ValueError, match=f"{key} must be a positive integer"):
-        behavior._validate_mesh_config({key: value})
+def test_the_old_rank_keys_are_refused(behavior, key):
+    with pytest.raises(ValueError, match=f"Unknown mesh_config keys: {key}"):
+        behavior._validate_mesh_config({key: 4})
 
 
 @pytest.mark.parametrize(
@@ -702,7 +722,7 @@ async def test_longest_name_gets_every_file_it_needs(
     mark_metis_installed(behavior)
     monkeypatch.setattr(behavior, "_partition_mesh", fake_partition_task())
     name = "n" * 200
-    config = {"resolution": "480km", "name": name, "forecast_ranks": 1048576}
+    config = {"resolution": "480km", "name": name, "ranks": [1048576]}
     result = await behavior.generate_mesh(config, str(output))
     assert Path(result["partitions"][1048576]).is_file()
 
@@ -710,7 +730,7 @@ async def test_longest_name_gets_every_file_it_needs(
 def test_validate_mesh_config_accepts_valid(behavior):
     behavior._validate_mesh_config({})
     behavior._validate_mesh_config(PARTITIONED)
-    behavior._validate_mesh_config({"resolution": "480km", "init_ranks": 1})
+    behavior._validate_mesh_config({"resolution": "480km", "ranks": [1]})
 
 
 HEXES = {
@@ -3132,7 +3152,7 @@ async def test_generate_create_region_mesh_with_partitions(
     mark_metis_installed(behavior)
     task = fake_partition_task()
     monkeypatch.setattr(behavior, "_partition_mesh", task)
-    config = {**create_region_config("polygon"), "init_ranks": 4, "forecast_ranks": 8}
+    config = {**create_region_config("polygon"), "ranks": [4, 8]}
     result = await behavior.generate_mesh(config, str(cutting.output))
     graph = result["graph"]
     assert result["partitions"] == {4: f"{graph}.part.4", 8: f"{graph}.part.8"}
@@ -3162,7 +3182,7 @@ async def test_failed_create_region_partition_removes_the_whole_mesh(
     monkeypatch.setattr(
         behavior, "_partition_mesh", fake_partition_task(fail_ranks={8})
     )
-    config = {**create_region_config(), "init_ranks": 4, "forecast_ranks": 8}
+    config = {**create_region_config(), "ranks": [4, 8]}
     with pytest.raises(RuntimeError, match="partition failed for 8 ranks"):
         await behavior.generate_mesh(config, str(cutting.output))
     assert {path.name for path in cutting.output.iterdir()} == set(mesh_files())
@@ -3210,7 +3230,7 @@ async def test_failed_install_leaves_no_create_region_mesh(
     [
         (create_region_config(), ["compute"], "service"),
         (create_region_config(), ["service"], "compute"),
-        ({**create_region_config(), "forecast_ranks": 4}, ["service"], "compute"),
+        ({**create_region_config(), "ranks": [4]}, ["service"], "compute"),
     ],
 )
 async def test_create_region_mesh_checks_resources_before_any_work(
@@ -3293,7 +3313,7 @@ async def test_generate_regional_mesh_with_partitions(monkeypatch, regional, beh
     mark_metis_installed(behavior)
     task = fake_partition_task()
     monkeypatch.setattr(behavior, "_partition_mesh", task)
-    config = {**regional_config(), "init_ranks": 4, "forecast_ranks": 8}
+    config = {**regional_config(), "ranks": [4, 8]}
     result = await behavior.generate_mesh(config, str(regional.output))
     graph = result["graph"]
     assert result["partitions"] == {4: f"{graph}.part.4", 8: f"{graph}.part.8"}
@@ -3337,7 +3357,7 @@ async def test_failed_regional_partition_removes_the_whole_mesh(
     monkeypatch.setattr(
         behavior, "_partition_mesh", fake_partition_task(fail_ranks={8})
     )
-    config = {**regional_config(), "init_ranks": 4, "forecast_ranks": 8}
+    config = {**regional_config(), "ranks": [4, 8]}
     with pytest.raises(RuntimeError, match="partition failed for 8 ranks"):
         await behavior.generate_mesh(config, str(regional.output))
     assert list(regional.output.iterdir()) == []
@@ -3380,7 +3400,7 @@ async def test_failed_install_leaves_no_regional_mesh(monkeypatch, tmp_path, beh
     [
         (regional_config(), ["service"], "compute"),
         (regional_config(), [], "compute"),
-        ({**regional_config(), "forecast_ranks": 4}, ["service"], "compute"),
+        ({**regional_config(), "ranks": [4]}, ["service"], "compute"),
     ],
 )
 async def test_regional_mesh_checks_resources_before_any_work(
@@ -3506,7 +3526,7 @@ async def test_generate_mesh_without_partitions_needs_no_metis(
 ):
     output, _ = mesh_download
     download, _ = mock_metis_tasks(monkeypatch, behavior)
-    config = {"resolution": "480km", "init_ranks": 1, "forecast_ranks": 1}
+    config = {"resolution": "480km", "ranks": [1, 1]}
     assert set(await behavior.generate_mesh(config, str(output))) == {
         "static",
         "graph",
@@ -3523,7 +3543,7 @@ async def test_generate_mesh_installs_metis_before_download(
     download.side_effect = lambda **kw: order.append("metis") or done_future()
     mesh.side_effect = lambda *a, **kw: order.append("mesh") or done_future()
     monkeypatch.setattr(behavior, "_partition_mesh", fake_partition_task())
-    await behavior.generate_mesh({"resolution": "480km", "init_ranks": 4}, str(output))
+    await behavior.generate_mesh({"resolution": "480km", "ranks": [4]}, str(output))
     assert order == ["metis", "mesh"]
 
 
@@ -3604,7 +3624,7 @@ async def test_failed_request_removes_the_whole_mesh_directory(
     [
         (None, "mesh_config must be a dict"),
         ([], "mesh_config must be a dict"),
-        ({"forecast_ranks": 0}, "forecast_ranks must be a positive integer"),
+        ({"ranks": [0]}, "ranks must be a list or set of positive integers"),
         ({"name": "x1.2562.graph.info"}, "downloaded global mesh file"),
         ({"name": "x1.40962.static.nc"}, "downloaded global mesh file"),
         ({"resolution": ["480km"]}, "is not valid"),
@@ -3631,7 +3651,7 @@ async def test_existing_name_fails_before_install(monkeypatch, mesh_download, be
 
 
 @pytest.mark.parametrize(
-    "config", [{"forecast_rank": 4}, {"resolution": "480km", "ranks": 4}]
+    "config", [{"forecast_rank": 4}, {"resolution": "480km", "init_ranks": 4}]
 )
 async def test_unknown_mesh_config_keys_are_rejected(
     monkeypatch, tmp_path, behavior, config
@@ -3801,7 +3821,7 @@ def test_build_script_survives_a_failed_source_cleanup():
 
 
 @pytest.mark.parametrize(
-    "config", [{"name": "a/b", "forecast_ranks": 4}, {"resolution": "0.5km"}]
+    "config", [{"name": "a/b", "ranks": [4]}, {"resolution": "0.5km"}]
 )
 async def test_ensure_tools_installed_validates_the_config(
     monkeypatch, behavior, config
@@ -3818,7 +3838,7 @@ async def test_ensure_tools_installed(monkeypatch, behavior):
     await behavior.ensure_tools_installed({"resolution": "480km"})
     download.assert_not_called()
     tools_download.assert_not_called()
-    await behavior.ensure_tools_installed({"init_ranks": 2})
+    await behavior.ensure_tools_installed({"ranks": [2]})
     download.assert_called_once()
     tools_download.assert_not_called()
 
@@ -3827,10 +3847,10 @@ async def test_ensure_tools_installed(monkeypatch, behavior):
     ("config", "metis", "mpas_tools", "limited_area"),
     [
         (regional_config(), False, True, False),
-        ({**regional_config(), "forecast_ranks": 4}, True, True, False),
-        ({"resolution": "480km", "forecast_ranks": 4}, True, False, False),
+        ({**regional_config(), "ranks": [4]}, True, True, False),
+        ({"resolution": "480km", "ranks": [4]}, True, False, False),
         (create_region_config(), False, False, True),
-        ({**create_region_config("polygon"), "init_ranks": 8}, True, False, True),
+        ({**create_region_config("polygon"), "ranks": [8]}, True, False, True),
     ],
 )
 async def test_ensure_tools_installed_for_regional_requests(
@@ -3888,7 +3908,7 @@ async def test_reuse_makes_only_the_partitions_a_mesh_lacks(
     mesh_download, partitioning, behavior
 ):
     output, _ = mesh_download
-    config = {"resolution": "480km", "name": "forecast", "init_ranks": 4}
+    config = {"resolution": "480km", "name": "forecast", "ranks": [4]}
     await behavior.generate_mesh(config, str(output))
     partitioning.reset_mock()
     result = await behavior.generate_mesh(PARTITIONED, str(output))
@@ -3948,7 +3968,7 @@ async def test_failed_partition_of_a_reused_mesh_leaves_it(
     monkeypatch, mesh_download, partitioning, behavior
 ):
     output, _ = mesh_download
-    config = {"resolution": "480km", "name": "forecast", "init_ranks": 4}
+    config = {"resolution": "480km", "name": "forecast", "ranks": [4]}
     await behavior.generate_mesh(config, str(output))
     mesh_dir = output / "forecast"
     before = {path.name for path in mesh_dir.iterdir()}
@@ -4299,7 +4319,7 @@ async def test_failed_overwrite_leaves_the_old_mesh(
     monkeypatch, mesh_download, partitioning, behavior
 ):
     output, _ = mesh_download
-    config = {"resolution": "480km", "name": "forecast", "init_ranks": 4}
+    config = {"resolution": "480km", "name": "forecast", "ranks": [4]}
     await behavior.generate_mesh(config, str(output))
     mesh_dir = output / "forecast"
     before = {path.name: path.lstat() for path in mesh_dir.iterdir()}

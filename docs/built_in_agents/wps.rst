@@ -291,22 +291,20 @@ Deployment Example
 
 This example stages the GFS data of a 24-hour limited-area run in an
 experiment directory, with the :doc:`input_data`, and runs ``ungrib`` on it,
-with WPS built in the experiment. Both agents run their tasks locally.
-``chiltepin.experiment.Experiment`` names the experiment's paths, and makes
-none of them:
+with WPS built in the experiment. Both agents run their tasks locally:
 
 .. code-block:: python
 
    import asyncio
+   from pathlib import Path
 
    from chiltepin import AgentRuntime, Workflow
    from chiltepin.agents.data import InputDataAgent
    from chiltepin.agents.wps import WPSAgent
-   from chiltepin.experiment import Experiment
 
 
    async def main():
-       experiment = Experiment("my-experiment")
+       experiment = Path("my-experiment").absolute()
        cycle = "2024060112"
        controller_config = {"agent-executor": {"provider": "localhost"}}
        local = {"provider": "localhost"}
@@ -333,14 +331,14 @@ none of them:
                        "forecast_length": 24,
                        "lbc_interval_hours": 6,
                        "grid": "1p00",
-                       "output_path": str(experiment.root),
+                       "output_path": str(experiment),
                    }
                )
                run = await wps.run_ungrib(
                    {
-                       "input_data": str(experiment.input_data(cycle)),
-                       "run_dir": str(experiment.step(cycle, "ungrib")),
-                       "wps_dir": str(experiment.tools / "wps"),
+                       "input_data": str(experiment / cycle / "input_data.json"),
+                       "run_dir": str(experiment / cycle / "ungrib"),
+                       "wps_dir": str(experiment / "tools" / "wps"),
                    }
                )
                for output in run["outputs"]:

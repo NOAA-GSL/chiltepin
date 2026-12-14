@@ -92,7 +92,7 @@ async def test_real_regional_mesh(mesh_test_directory, launch_mesh_agent):
         plain, rotated = await asyncio.gather(
             agent.generate_mesh(regional("plain"), mesh_data_dir),
             agent.generate_mesh(
-                {**regional("rotated", rotation_degrees=30), "forecast_ranks": 4},
+                {**regional("rotated", rotation_degrees=30), "ranks": [4]},
                 mesh_data_dir,
             ),
         )
@@ -154,7 +154,7 @@ async def test_real_regional_mesh(mesh_test_directory, launch_mesh_agent):
         assert reused == {**plain, "reused": True}
         # Another request of a name in use is refused, and with overwrite made
         # again in place of the old mesh
-        changed = {**regional("rotated", rotation_degrees=45), "forecast_ranks": 4}
+        changed = {**regional("rotated", rotation_degrees=45), "ranks": [4]}
         with pytest.raises(FileExistsError, match="its region differs"):
             await agent.generate_mesh(changed, mesh_data_dir)
         replaced = await agent.generate_mesh(changed, mesh_data_dir, overwrite=True)

@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Reuses an existing mesh made from a matching request, as each finished mesh records,
     making only the partitions and plot it lacks, and with `overwrite=True` makes it again
     in place of whatever has its name, leaving the old mesh if the new one fails
-  - Partitions the mesh graph for `init_ranks` and `forecast_ranks` with Metis
-    (`install_metis`, `partition_mesh`)
+  - Partitions the mesh graph with Metis for each MPI rank count a request's `ranks` lists, such
+    as those of the steps that will run on it (`install_metis`, `partition_mesh`)
   - Makes rectangular regional meshes at any resolution with MPAS-Tools' `project_hexes`,
     optionally rotated with `grid_rotate`
   - Cuts circle, ellipse, polygon and latitude-channel regional meshes from a global mesh
@@ -155,6 +155,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `ugwp_oro_data` file and the GEOG data's `ugwp_limb_tau.nc`. The agent needs the `mpas`
     extra for it
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
+- **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
+  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
+  and model agents
+  - `run_experiment` makes the mesh, stages the GFS data, makes the static fields beside the
+    mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
+    lateral boundary conditions, and runs the forecast, each step as soon as the steps it needs
+    are done, so the mesh's branch and the data's go on at once. It makes each step's request
+    from the spec and the results of the steps it needs. The initial and boundary conditions
+    and the forecast each have their own MPI ranks, `ics_ranks`, `lbcs_ranks` and
+    `forecast_ranks`, which the mesh is partitioned for. A step whose needed step failed is
+    skipped. Each step's agent reuses what it has done, so an experiment run again does only
+    what is not done
+  - `<cycle>/experiment.log` logs each step's events as they happen, and
+    `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
+    arguments, and its result or error, for tools to read. A failed run's error gives both
+    paths
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
@@ -170,9 +186,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Each run's `ungrib.json` records the WPS version, the Vtable and GRIB files it read, with
     their MD5s, and the intermediate files it made. A run of the same files, Vtable and WPS
     version is reused unless `overwrite=True`
-- **Experiment Directories**: `chiltepin.experiment.Experiment` names the paths of an
-  experiment directory, which a workflow's agents share: its tools, meshes, and each cycle's
-  input data and steps
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

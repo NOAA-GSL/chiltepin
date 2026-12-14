@@ -14,14 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from chiltepin.experiment import Experiment
-
 
 @pytest.mark.asyncio
 async def test_real_ungrib_of_gfs(
     mesh_test_directory, launch_input_data_agent, launch_wps_agent
 ):
-    experiment = Experiment(mesh_test_directory / "experiment")
+    root = mesh_test_directory / "experiment"
     cycle = "2024060112"
     async with launch_input_data_agent("data") as data:
         staged = await data.fetch_input_data(
@@ -32,22 +30,22 @@ async def test_real_ungrib_of_gfs(
                 "lbc_interval_hours": 6,
                 "grid": "1p00",
                 "stores": ["aws"],
-                "output_path": str(experiment.root),
+                "output_path": str(root),
             }
         )
     assert staged["complete"] is True
-    assert staged["cycles"][0]["manifest"] == str(experiment.input_data(cycle))
+    assert staged["cycles"][0]["manifest"] == str(root / cycle / "input_data.json")
 
     request = {
-        "input_data": str(experiment.input_data(cycle)),
-        "run_dir": str(experiment.step(cycle, "ungrib")),
-        "wps_dir": str(experiment.tools / "wps"),
+        "input_data": str(root / cycle / "input_data.json"),
+        "run_dir": str(root / cycle / "ungrib"),
+        "wps_dir": str(root / "tools" / "wps"),
     }
     async with launch_wps_agent("wps") as wps:
         first = await wps.run_ungrib(request)
         again = await wps.run_ungrib(request)
 
-    run = experiment.step(cycle, "ungrib")
+    run = root / cycle / "ungrib"
     assert first["reused"] is False and again["reused"] is True
     assert first["vtable"]["name"] == "Vtable.GFS"
     assert first["wps_version"] == "4.7.0"
@@ -59,10 +57,10 @@ async def test_real_ungrib_of_gfs(
         assert Path(output["path"]).stat().st_size > 0
     record = json.loads((run / "ungrib.json").read_text())
     assert record["outputs"] == first["outputs"]
-    installed = (experiment.tools / "wps" / "4.7.0" / ".installed").read_text()
+    installed = (root / "tools" / "wps" / "4.7.0" / ".installed").read_text()
     assert installed.startswith("WPS 4.7.0\nsha256 ")
     # With the compilers CMake found, and the settings they were built with
     assert "\nfortran " in installed and "\nc " in installed
-    settings = experiment.tools / "wps" / "4.7.0" / "share" / "chiltepin-cmake"
+    settings = root / "tools" / "wps" / "4.7.0" / "share" / "chiltepin-cmake"
     assert (settings / "wps_compilers.cmake").is_file()
     assert os.access(first["vtable"]["source"], os.R_OK)
