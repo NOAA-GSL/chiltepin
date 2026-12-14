@@ -35,6 +35,11 @@ def _retrieve(action: "asyncio.Future[Any]") -> None:
 
     Otherwise asyncio logs that it was never retrieved. A later run of the step
     reports it, or reuses what the action made.
+
+    Parameters
+    ----------
+    action : asyncio.Future
+        The step's action's task, which has ended
     """
     if not action.cancelled():
         action.exception()
@@ -58,6 +63,17 @@ class Flow:
         self.failures: List[Exception] = []
 
     def _record(self, name: str, state: str, **details: Any) -> None:
+        """Record a step's new state in the manifest, if the flow has one.
+
+        Parameters
+        ----------
+        name : str
+            The step's name
+        state : str
+            Its new state, such as ``"running"``
+        **details
+            What came with it, as ``Manifest.record()`` takes them
+        """
         if self.manifest is not None:
             self.manifest.record(name, state, **details)
 
@@ -146,7 +162,23 @@ class Flow:
         return task
 
     def _name_of(self, task: "asyncio.Task[Any]") -> str:
-        """Return the name of a step's task."""
+        """Return the name of a step's task.
+
+        Parameters
+        ----------
+        task : asyncio.Task
+            The step's task, as ``step()`` returned it
+
+        Returns
+        -------
+        str
+            The step's name
+
+        Raises
+        ------
+        ValueError
+            If the task is not a step of this flow.
+        """
         for name, known in self.tasks.items():
             if known is task:
                 return name

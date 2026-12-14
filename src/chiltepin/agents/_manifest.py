@@ -54,6 +54,17 @@ class Manifest:
 
         A step that starts or ends records when it did, as ``started`` or
         ``finished``. The first record starts the run, if ``start()`` has not.
+
+        Parameters
+        ----------
+        name : str
+            The step's name
+        state : str
+            Its new state: ``waiting``, ``running``, ``done``, ``failed``,
+            ``skipped`` or ``cancelled``
+        **details
+            What came with it, such as its ``needs``, ``arguments``, ``result``
+            or ``error``, which are added to its record
         """
         self.start()
         entry = self.content["steps"].setdefault(name, {})
@@ -65,7 +76,18 @@ class Manifest:
         self.write()
 
     def finish(self, state: str) -> Dict[str, Any]:
-        """Record the run's end, as ``done``, ``failed`` or ``cancelled``, and return it."""
+        """Record the run's end, write the manifest, and return its content.
+
+        Parameters
+        ----------
+        state : str
+            How the run ended: ``done``, ``failed`` or ``cancelled``
+
+        Returns
+        -------
+        dict
+            The manifest's content
+        """
         self.content.update(state=state, finished=now())
         self.write()
         return self.content

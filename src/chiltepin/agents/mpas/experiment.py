@@ -60,6 +60,17 @@ def _logger(path: Path) -> logging.Logger:
     """Return a logger of its own for a run, which adds its events to ``path``, in UTC.
 
     ``_close()`` removes it when the run ends.
+
+    Parameters
+    ----------
+    path : Path
+        The run's log file, which each line is added to, and whose directory
+        is made if it is not there
+
+    Returns
+    -------
+    logging.Logger
+        The run's logger, which writes only to ``path``
     """
     log = logging.getLogger(f"{__name__}.run-{uuid.uuid4().hex}")
     log.setLevel(logging.INFO)
@@ -76,7 +87,13 @@ def _logger(path: Path) -> logging.Logger:
 
 
 def _close(log: logging.Logger) -> None:
-    """Close a run's logger, and remove it from the loggers logging keeps."""
+    """Close a run's logger, and remove it from the loggers logging keeps.
+
+    Parameters
+    ----------
+    log : logging.Logger
+        The run's logger, as ``_logger()`` made it
+    """
     for handler in list(log.handlers):
         log.removeHandler(handler)
         handler.close()
@@ -121,7 +138,13 @@ class _ExperimentBehavior:
         return state
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
-        """Restore state, with no locks."""
+        """Restore state, with no locks.
+
+        Parameters
+        ----------
+        state : dict
+            The state ``__getstate__()`` returned
+        """
         self.__dict__.update(state)
         self._locks = {}
 
@@ -129,10 +152,20 @@ class _ExperimentBehavior:
     def _cycle(value: Any) -> str:
         """Return a cycle, checked to be a real time written as ``YYYYMMDDHH``.
 
+        Parameters
+        ----------
+        value : Any
+            The spec's ``cycle``, as it was given
+
+        Returns
+        -------
+        str
+            The cycle, as ``YYYYMMDDHH``
+
         Raises
         ------
         ValueError
-            If it is not.
+            If it is not a string of ten digits that is a real time.
         """
         if isinstance(value, str) and len(value) == 10 and value.isdigit():
             try:
@@ -147,6 +180,20 @@ class _ExperimentBehavior:
     @staticmethod
     def _hours(spec: Dict[str, Any], key: str, default: Optional[int]) -> int:
         """Return a spec's whole number of hours, checked to be positive.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the hours, such as ``"length_hours"``
+        default : int or None
+            The hours if the spec does not give them, or None if it must
+
+        Returns
+        -------
+        int
+            The hours
 
         Raises
         ------
@@ -164,12 +211,29 @@ class _ExperimentBehavior:
     def _request(
         spec: Dict[str, Any], key: str, set_keys: Sequence[str]
     ) -> Dict[str, Any]:
-        """Return a spec's request for a step agent, without the keys it sets.
+        """Return a copy of a spec's request for a step agent, checked.
+
+        Parameters
+        ----------
+        spec : dict
+            The experiment's spec
+        key : str
+            The spec's key of the request, such as ``"mesh"``, which is an
+            empty request if the spec does not give it
+        set_keys : sequence of str
+            The keys of the request the experiment sets itself, which the spec
+            cannot give
+
+        Returns
+        -------
+        dict
+            A copy of the request, which the experiment can add its keys to
 
         Raises
         ------
         ValueError
-            If it is not a dict, or has a key the experiment sets.
+            If it is not a dict, has a key the experiment sets, or is a mesh
+            agent's ``prompt``.
         """
         request = spec.get(key, {})
         if not isinstance(request, dict):
@@ -193,7 +257,19 @@ class _ExperimentBehavior:
 
     @staticmethod
     def _path(value: Any, key: str) -> Path:
-        """Return a spec's path, made absolute.
+        """Return a spec's path, made absolute, with ``~`` expanded.
+
+        Parameters
+        ----------
+        value : Any
+            The path, as the spec gives it
+        key : str
+            The spec's key of the path, which the error names
+
+        Returns
+        -------
+        Path
+            The absolute path
 
         Raises
         ------
@@ -335,7 +411,48 @@ class _ExperimentBehavior:
         regional: bool,
         length: int,
     ) -> Dict[str, Any]:
-        """Run a checked experiment's steps, and log and record their events."""
+        """Run a checked experiment's steps, and log and record their events.
+
+        ``run_experiment()`` checks the spec, and calls this with what it made
+        of it, while it holds the cycle's lock.
+
+        Parameters
+        ----------
+        spec : dict
+            The spec, as it was given, which the manifest records
+        cycle : str
+            The cycle, as ``YYYYMMDDHH``
+        cycle_dir : Path
+            The cycle's directory, which has its steps, log and manifest
+        root : Path
+            The experiment's directory
+        mesh : dict
+            The mesh agent's request, with ``forecast_ranks`` set
+        input_data : dict
+            The input data agent's request, with its times and path set
+        geog_dir : Path
+            The GEOG data directory
+        ranks : int
+            The MPI ranks of the conditions and the forecast
+        regional : bool
+            Whether the mesh is regional, so the forecast needs lateral
+            boundary conditions
+        length : int
+            The forecast's length, in hours
+
+        Returns
+        -------
+        dict
+            The manifest, with the paths of the manifest and log, as
+            ``run_experiment()`` returns it
+
+        Raises
+        ------
+        RuntimeError
+            If a step failed, as ``Flow.wait()`` raises it.
+        asyncio.CancelledError
+            If the run was cancelled.
+        """
         meshes = root / "meshes"
         mpas_dir = str(root / "tools" / "mpas")
         manifest = Manifest(cycle_dir / MANIFEST, spec)
@@ -430,6 +547,20 @@ class _ExperimentBehavior:
             def forecast_request(
                 ics: Dict[str, Any], lbcs: Optional[Dict[str, Any]] = None
             ) -> Tuple[Dict[str, Any]]:
+                """Return the forecast's arguments, from its conditions' results.
+
+                Parameters
+                ----------
+                ics : dict
+                    The result of ``make_ics``
+                lbcs : dict, optional
+                    The result of ``make_lbcs``, on a regional mesh
+
+                Returns
+                -------
+                tuple of dict
+                    The forecast's one argument, its request
+                """
                 request = {**forecast, "ics": ics["run_dir"]}
                 if lbcs is not None:
                     request["lbcs"] = lbcs["run_dir"]
