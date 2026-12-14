@@ -308,7 +308,7 @@ async def test_a_failed_branch_lets_the_other_run_to_its_end(tmp_path):
 
 async def test_a_cancelled_experiment_is_recorded(tmp_path):
     agents = Agents(tmp_path, slow=("generate_mesh",))
-    run = asyncio.ensure_future(agents.behavior().run_experiment(spec_for(agents)))
+    run = asyncio.create_task(agents.behavior().run_experiment(spec_for(agents)))
     while "generate_mesh start" not in agents.events:
         await asyncio.sleep(0.01)
     run.cancel()

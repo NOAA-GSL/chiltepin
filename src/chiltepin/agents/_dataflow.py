@@ -122,7 +122,7 @@ class Flow:
                 raise failure
             return result
 
-        task = asyncio.ensure_future(run())
+        task = asyncio.create_task(run(), name=f"step {name}")
         self.tasks[name] = task
         return task
 

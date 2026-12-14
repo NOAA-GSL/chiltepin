@@ -59,6 +59,13 @@ async def test_a_step_starts_as_soon_as_what_it_needs_is_done(events):
     assert results["D"]["args"] == ["C", "A"]
     assert set(results) == {"A", "B", "C", "D"}
     assert all(task.done() for task in (a, b, c, d))
+    # Each step's task is named after it, as asyncio's messages show
+    assert [task.get_name() for task in (a, b, c, d)] == [
+        "step A",
+        "step B",
+        "step C",
+        "step D",
+    ]
 
 
 async def test_the_events_are_logged_and_recorded(events, tmp_path):
@@ -204,7 +211,7 @@ async def test_a_cancelled_wait_ends_every_step_first(events):
         await asyncio.sleep(3600)
 
     long = flow.step("forecast", forever, lambda: ())
-    waiting = asyncio.ensure_future(flow.wait())
+    waiting = asyncio.create_task(flow.wait())
     await started.wait()
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
