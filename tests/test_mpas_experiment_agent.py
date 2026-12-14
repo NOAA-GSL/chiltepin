@@ -389,7 +389,11 @@ def test_the_behavior_is_picklable_with_its_locks():
             {"mesh": {**REGION, "forecast_ranks": 2}},
             "sets forecast_ranks of mesh",
         ),
-        ({"mesh": {"name": "box", "prompt": "15 km over Texas"}}, "cannot be a prompt"),
+        (
+            {"mesh": {"name": "box", "prompt": "15 km over Texas"}},
+            "cannot be a prompt, .* whether it is regional. .* generate_mesh .* "
+            "mesh_config_from_prompt makes from a prompt, as its mesh_config",
+        ),
         ({"input_data": "GFS"}, "input_data must be a dict"),
         (
             {"input_data": {"yyyymmddhh": "2024060100", "output_path": "/x"}},

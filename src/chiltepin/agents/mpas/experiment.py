@@ -179,8 +179,10 @@ class _ExperimentBehavior:
             # A prompt's mesh may be regional or global, which the experiment
             # must know before the mesh is made
             raise ValueError(
-                "mesh cannot be a prompt, since the experiment must know whether "
-                "the mesh is regional. Give the mesh agent's request"
+                "mesh cannot be a prompt, since the experiment must know before "
+                "the mesh is made whether it is regional. Give a request for the "
+                "mesh agent's generate_mesh instead, which the mesh agent's "
+                "mesh_config_from_prompt makes from a prompt, as its mesh_config"
             )
         if given:
             raise ValueError(

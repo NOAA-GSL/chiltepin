@@ -50,7 +50,9 @@ The spec has these keys:
    The request for the mesh agent's ``generate_mesh``, with a ``name``. It
    cannot be a ``prompt``, since the experiment must know before the mesh is
    made whether it is ``regional``: a regional mesh needs lateral boundary
-   conditions, and a global one does not. ``forecast_ranks`` is set from ``ranks``, so the mesh is partitioned
+   conditions, and a global one does not. The mesh agent's
+   ``mesh_config_from_prompt`` makes the request from a prompt, as its
+   ``mesh_config``. ``forecast_ranks`` is set from ``ranks``, so the mesh is partitioned
    for the forecast.
 
 ``input_data``
