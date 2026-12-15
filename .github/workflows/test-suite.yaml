@@ -165,8 +165,9 @@ jobs:
         if: always() && matrix.python-version == env.LATEST_PYTHON_VERSION
         run: |
           # Each request's time is the third | separated field of its line, to see how
-          # close the slowest prompt came to its timeout
-          docker exec chiltepin-frontend bash -c "echo '== Requests'; grep -E 'POST.*/api/(chat|generate)' /home/admin/ollama/serve.log; echo '== Last 100 lines'; tail -n 100 /home/admin/ollama/serve.log" || true
+          # close the slowest prompt came to its timeout. The lines before it say how
+          # many tokens the request held, and whether the context cut it off
+          docker exec chiltepin-frontend bash -c "echo '== Requests'; grep -E 'POST.*/api/(chat|generate)|stop processing' /home/admin/ollama/serve.log; echo '== Last 100 lines'; tail -n 100 /home/admin/ollama/serve.log" || true
       -
         name: Copy coverage reports from container
         if: always()
