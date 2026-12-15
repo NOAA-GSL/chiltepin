@@ -3,10 +3,10 @@
 
 import copy
 import hashlib
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
-def merge(base: Dict[str, Any], overrides: Dict[str, Any]) -> Dict[str, Any]:
+def merge(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
     """Return ``base`` with each group's options replaced by ``overrides``'."""
     merged = copy.deepcopy(base)
     for group, options in overrides.items():
@@ -37,7 +37,7 @@ def check_request(request: Any, keys: Any, overwrite: Any) -> None:
         )
 
 
-def namelist_overrides(request: Dict[str, Any]) -> Dict[str, Any]:
+def namelist_overrides(request: dict[str, Any]) -> dict[str, Any]:
     """Return a request's namelist options, checked to be ``{group: {option: value}}``."""
     overrides = request.get("namelist", {})
     if not isinstance(overrides, dict) or not all(
@@ -50,7 +50,7 @@ def namelist_overrides(request: Dict[str, Any]) -> Dict[str, Any]:
     return overrides
 
 
-def reject_fixed(overrides: Dict[str, Any], fixed: Any) -> None:
+def reject_fixed(overrides: dict[str, Any], fixed: Any) -> None:
     """Raise ValueError if overrides set an option that a step sets itself."""
     for group, name in fixed:
         if name in overrides.get(group, {}):
@@ -59,19 +59,19 @@ def reject_fixed(overrides: Dict[str, Any], fixed: Any) -> None:
             )
 
 
-def option(namelist: Dict[str, Any], group: str, name: str, default: Any) -> Any:
+def option(namelist: dict[str, Any], group: str, name: str, default: Any) -> Any:
     """Return an option's value in a namelist, or its MPAS default."""
     return namelist.get(group, {}).get(name, default)
 
 
-def writes_ugwp(namelist: Dict[str, Any]) -> bool:
+def writes_ugwp(namelist: dict[str, Any]) -> bool:
     """Return whether the options make the separate ``ugwp_oro_data`` file."""
     return bool(
         option(namelist, "preproc_stages", "config_native_gwd_gsl_static", False)
     )
 
 
-def optional_datasets(namelist: Dict[str, Any]) -> List[str]:
+def optional_datasets(namelist: dict[str, Any]) -> list[str]:
     """Return the optional GEOG datasets a namelist's options read."""
     needed = []
     if (
@@ -86,7 +86,7 @@ def optional_datasets(namelist: Dict[str, Any]) -> List[str]:
     return needed
 
 
-def stream(path: str) -> Dict[str, Any]:
+def stream(path: str) -> dict[str, Any]:
     """Return an output stream of init_atmosphere that writes one file once."""
     return {
         "filename_template": path,
@@ -100,12 +100,12 @@ def stream(path: str) -> Dict[str, Any]:
 
 
 def config_of(
-    namelist: Dict[str, Any],
+    namelist: dict[str, Any],
     executable: str,
     grid: str,
     static: str,
-    ugwp: Optional[str],
-) -> Dict[str, Any]:
+    ugwp: str | None,
+) -> dict[str, Any]:
     """Return uwtools' mpas_init configuration for the static step.
 
     The output streams name the files the step makes. The run directory and

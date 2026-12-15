@@ -8,7 +8,7 @@ The input is the WPS ungrib intermediate files of a run, as the WPS agent's
 import datetime as dt
 import json
 import os
-from typing import Any, Dict, List
+from typing import Any
 
 from chiltepin.agents.mpas._static import md5
 
@@ -30,7 +30,7 @@ LBC_FIXED = INIT_FIXED + (
 )
 
 
-def read_ungrib(path: str) -> Dict[str, Any]:
+def read_ungrib(path: str) -> dict[str, Any]:
     """Return what a run of ungrib made, checked to be there and fit for init_atmosphere.
 
     Returns
@@ -100,7 +100,7 @@ def read_ungrib(path: str) -> Dict[str, Any]:
     }
 
 
-def ics_namelist(graph: str) -> Dict[str, Any]:
+def ics_namelist(graph: str) -> dict[str, Any]:
     """Return the namelist options of the initial conditions step, for GFS data."""
     return {
         "nhyd_model": {"config_init_case": 7},
@@ -122,7 +122,7 @@ def ics_namelist(graph: str) -> Dict[str, Any]:
     }
 
 
-def lbcs_namelist(ics: Dict[str, Any], graph: str, step_hours: int) -> Dict[str, Any]:
+def lbcs_namelist(ics: dict[str, Any], graph: str, step_hours: int) -> dict[str, Any]:
     """Return the namelist options of the boundary conditions step.
 
     They read the first-guess data as the initial conditions did, and have
@@ -145,7 +145,7 @@ def lbcs_namelist(ics: Dict[str, Any], graph: str, step_hours: int) -> Dict[str,
     return namelist
 
 
-def boundary(ungrib: Dict[str, Any], length_hours: int) -> Dict[str, Any]:
+def boundary(ungrib: dict[str, Any], length_hours: int) -> dict[str, Any]:
     """Return uwtools' boundary conditions, which link the intermediate files."""
     return {
         "interval_hours": ungrib["step_hours"],
@@ -158,7 +158,7 @@ def boundary(ungrib: Dict[str, Any], length_hours: int) -> Dict[str, Any]:
     }
 
 
-def ics_streams(static: str) -> Dict[str, Any]:
+def ics_streams(static: str) -> dict[str, Any]:
     """Return the streams of the initial conditions step: the static file in, init.nc out."""
     return {
         "input": {
@@ -179,7 +179,7 @@ def ics_streams(static: str) -> Dict[str, Any]:
     }
 
 
-def lbcs_streams(init: str, step_hours: int) -> Dict[str, Any]:
+def lbcs_streams(init: str, step_hours: int) -> dict[str, Any]:
     """Return the streams of the boundary conditions step: init.nc in, a file per time out."""
     return {
         "input": {
@@ -200,6 +200,6 @@ def lbcs_streams(init: str, step_hours: int) -> Dict[str, Any]:
     }
 
 
-def lbc_names(times: List[dt.datetime]) -> List[str]:
+def lbc_names(times: list[dt.datetime]) -> list[str]:
     """Return the names of the boundary conditions files, one for each time."""
     return [f"lbc.{time.strftime('%Y-%m-%d_%H')}.00.00.nc" for time in times]

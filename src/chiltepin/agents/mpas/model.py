@@ -12,13 +12,14 @@ import shutil
 import textwrap
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import parsl
 from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.mpas import _forecast, _initial, _static
 from chiltepin.tasks import bash_task, python_task
 
@@ -131,7 +132,7 @@ class _ModelBehavior:
         self,
         mpas_version: str = MPAS_VERSION,
         build_jobs: int = 4,
-        ranks_per_node: Optional[int] = None,
+        ranks_per_node: int | None = None,
     ):
         """Initialize the MPAS model behavior.
 
@@ -183,9 +184,9 @@ class _ModelBehavior:
         self.build_jobs = build_jobs
         self.ranks_per_node = ranks_per_node
         # Serializes the builds of each MPAS directory
-        self._install_locks: Dict[str, asyncio.Lock] = {}
+        self._install_locks: dict[str, asyncio.Lock] = {}
 
-    def __getstate__(self) -> Dict[str, Any]:
+    def __getstate__(self) -> dict[str, Any]:
         """Return picklable state for task submission.
 
         Task methods send ``self`` to workers. A lock with waiting requests cannot
@@ -195,7 +196,7 @@ class _ModelBehavior:
         del state["_install_locks"]
         return state
 
-    def __setstate__(self, state: Dict[str, Any]) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore state on a worker, with no locks."""
         self.__dict__.update(state)
         self._install_locks = {}
@@ -203,7 +204,7 @@ class _ModelBehavior:
     # Resources
 
     @staticmethod
-    def _configured_resources() -> Optional[set]:
+    def _configured_resources() -> set | None:
         """Return the names of the resources the workflow defines.
 
         Returns None if no workflow is loaded in this process, in which case
@@ -255,7 +256,7 @@ class _ModelBehavior:
         return mpas_dir / self.mpas_version
 
     @staticmethod
-    def _executables(prefix: Path) -> Optional[Dict[str, str]]:
+    def _executables(prefix: Path) -> dict[str, str] | None:
         """Return a finished install's prefix and programs, or None if it lacks any."""
         if not (prefix / ".installed").is_file():
             return None
@@ -418,7 +419,7 @@ class _ModelBehavior:
         )
 
     @agent_action
-    async def install_mpas(self, mpas_dir: str) -> Dict[str, str]:
+    async def install_mpas(self, mpas_dir: str) -> dict[str, str]:
         """Download and build MPAS in a directory, unless it is built there.
 
         The MPAS release, the MPAS-Data tables and the physics repositories it
@@ -471,9 +472,11 @@ class _ModelBehavior:
                 stderr=str(logs / "mpas_build.stderr"),
                 inputs=[download],
             )
+            # The build runs once the download ends, even if the wait is
+            # cancelled, so a cancelled wait waits for it too
             for stage, future in (("download", download), ("build", build)):
                 try:
-                    await asyncio.wrap_future(future)
+                    await wait_for_task(future, also=[build])
                 except BashExitFailure as e:
                     raise RuntimeError(
                         f"MPAS {stage} failed (exit {e.exitcode}), see "
@@ -498,7 +501,7 @@ class _ModelBehavior:
             return (geog / entry).is_file()
         return (geog / entry / "index").is_file()
 
-    def _geog_missing(self, geog: Path, names: List[str]) -> List[str]:
+    def _geog_missing(self, geog: Path, names: list[str]) -> list[str]:
         """Return those of the datasets that ``geog`` does not have.
 
         A dataset is there if its files are. But an interrupted download leaves
@@ -521,7 +524,7 @@ class _ModelBehavior:
         ]
 
     @bash_task
-    def _download_geog(self, geog_dir: str, names: List[str]) -> str:
+    def _download_geog(self, geog_dir: str, names: list[str]) -> str:
         """Download and unpack GEOG datasets into a directory, on ``service``.
 
         Each download is checked against its SHA-256, and a mismatch removes it
@@ -585,8 +588,8 @@ class _ModelBehavior:
 
     @agent_action
     async def install_geog(
-        self, geog_dir: str, datasets: Optional[List[str]] = None
-    ) -> Dict[str, Any]:
+        self, geog_dir: str, datasets: list[str] | None = None
+    ) -> dict[str, Any]:
         """Download the geographical data MPAS interpolates to a mesh, unless it is there.
 
         The default datasets, UCAR's ``mpas_static`` bundle, are about 2.3 GB to
@@ -647,7 +650,7 @@ class _ModelBehavior:
                     stderr=str(logs / "geog_download.stderr"),
                 )
                 try:
-                    await asyncio.wrap_future(future)
+                    await wait_for_task(future)
                 except BashExitFailure as e:
                     raise RuntimeError(
                         f"The GEOG download failed (exit {e.exitcode}), see "
@@ -682,7 +685,7 @@ class _ModelBehavior:
                     "it is not replaced. Choose another run_dir, or empty it"
                 )
 
-    def _geometry(self, ranks: int) -> Dict[str, int]:
+    def _geometry(self, ranks: int) -> dict[str, int]:
         """Return the task geometry of a run on ``ranks`` ranks of ``mpi``.
 
         The ranks go on as few nodes as ``ranks_per_node`` allows, or on one.
@@ -695,7 +698,7 @@ class _ModelBehavior:
         }
 
     @staticmethod
-    async def _finished(future: Any, what: str) -> Dict[str, Any]:
+    async def _finished(future: Any, what: str) -> dict[str, Any]:
         """Wait for a run of ``_run_mpas`` and return its record.
 
         Raises
@@ -705,7 +708,7 @@ class _ModelBehavior:
             ..."``, with its errors, or the end of its log.
         """
         try:
-            made = await asyncio.wrap_future(future)
+            made = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"{what} failed: {e}") from e
         if "error" in made:
@@ -715,10 +718,10 @@ class _ModelBehavior:
     @python_task
     def _run_mpas(
         self,
-        config: Dict[str, Any],
+        config: dict[str, Any],
         run_dir: str,
-        record: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
         """Run init_atmosphere or the model on ``mpi``, in a new directory.
 
         The config's key says which uwtools driver runs: ``mpas_init`` for
@@ -808,8 +811,8 @@ class _ModelBehavior:
 
     @agent_action
     async def make_static(
-        self, request: Dict[str, Any], overwrite: bool = False
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], overwrite: bool = False
+    ) -> dict[str, Any]:
         """Make a mesh's static fields, unless they are made.
 
         init_atmosphere interpolates the geographical data in ``geog_dir`` to a
@@ -972,7 +975,7 @@ class _ModelBehavior:
 
     @staticmethod
     def _init_ranks(
-        request: Dict[str, Any], static: Path, graph: str, *paths: Path
+        request: dict[str, Any], static: Path, graph: str, *paths: Path
     ) -> int:
         """Return the ranks a request asks for, checked against the mesh and paths.
 
@@ -1001,7 +1004,7 @@ class _ModelBehavior:
         return ranks
 
     @staticmethod
-    def _init_reusable(path: Path, wanted: Dict[str, Any], files: List[Path]) -> bool:
+    def _init_reusable(path: Path, wanted: dict[str, Any], files: list[Path]) -> bool:
         """Return whether a run's record is ``wanted`` and its files are there."""
         try:
             record = json.loads(path.read_text())
@@ -1011,8 +1014,8 @@ class _ModelBehavior:
 
     @agent_action
     async def make_ics(
-        self, request: Dict[str, Any], overwrite: bool = False
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], overwrite: bool = False
+    ) -> dict[str, Any]:
         """Make a run's initial conditions, unless they are made.
 
         init_atmosphere interpolates the first-guess fields of the run's first
@@ -1130,8 +1133,8 @@ class _ModelBehavior:
 
     @agent_action
     async def make_lbcs(
-        self, request: Dict[str, Any], overwrite: bool = False
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], overwrite: bool = False
+    ) -> dict[str, Any]:
         """Make a run's lateral boundary conditions, unless they are made.
 
         init_atmosphere interpolates the first-guess fields of each valid time
@@ -1268,7 +1271,7 @@ class _ModelBehavior:
 
     # Forecasts
 
-    def _read_ics(self, ics_dir: Path) -> Dict[str, Any]:
+    def _read_ics(self, ics_dir: Path) -> dict[str, Any]:
         """Return the record of a run of ``make_ics``, checked to be usable.
 
         Raises
@@ -1294,7 +1297,7 @@ class _ModelBehavior:
         return ics
 
     @staticmethod
-    def _hours(request: Dict[str, Any], key: str, default: Optional[int]) -> int:
+    def _hours(request: dict[str, Any], key: str, default: int | None) -> int:
         """Return a request's whole number of hours, checked to be positive.
 
         Raises
@@ -1311,8 +1314,8 @@ class _ModelBehavior:
 
     @agent_action
     async def forecast(
-        self, request: Dict[str, Any], overwrite: bool = False
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], overwrite: bool = False
+    ) -> dict[str, Any]:
         """Run MPAS-Atmosphere's model from a run's conditions, unless it has run.
 
         The model, atmosphere, starts from the initial conditions ``make_ics``
@@ -1399,7 +1402,7 @@ class _ModelBehavior:
             step = _forecast.safe_step(mesh["spacing_m"])
         start = dt.datetime.fromisoformat(ics["start"])
         lbcs_dir = None
-        lbcs: Dict[str, Any] = {}
+        lbcs: dict[str, Any] = {}
         if mesh["regional"]:
             if request.get("lbcs") is None:
                 raise ValueError(
@@ -1570,9 +1573,7 @@ class _ModelBehavior:
             return {**result, "reused": False}
 
     @staticmethod
-    def _static_reusable(
-        path: Path, wanted: Dict[str, Any]
-    ) -> Optional[Dict[str, Any]]:
+    def _static_reusable(path: Path, wanted: dict[str, Any]) -> dict[str, Any] | None:
         """Return the record of a run that made what ``wanted`` would, and made it all."""
         try:
             record = json.loads(path.read_text())

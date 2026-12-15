@@ -86,7 +86,7 @@ def test_module_imports_only_the_standard_library_at_the_top():
             imported |= {alias.name.split(".")[0] for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module.split(".")[0])
-    assert imported <= {"math", "pathlib", "typing", "chiltepin"}
+    assert imported <= {"collections", "math", "pathlib", "typing", "chiltepin"}
 
 
 # Vectors

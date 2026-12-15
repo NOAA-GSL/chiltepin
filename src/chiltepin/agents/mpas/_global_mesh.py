@@ -21,7 +21,6 @@ numpy.
 import math
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Dict, Tuple
 
 # ``dx = DIVISION_FACTOR / N`` for the UCAR meshes
 DIVISION_FACTOR = 7680.0
@@ -137,7 +136,7 @@ def density_code(spacing_km: float) -> str:
 
 
 def config_text(
-    requested_km: float, parts: int, spacing_km: float, tools: Dict[str, str]
+    requested_km: float, parts: int, spacing_km: float, tools: dict[str, str]
 ) -> str:
     """Return the configuration grid.nc records, as the ``mpas_jigsaw`` YAML.
 
@@ -157,7 +156,7 @@ def config_text(
     return "\n".join(lines) + "\n"
 
 
-def convert_jigsaw(mesh_file: Path, directory: Path) -> Tuple[int, int]:
+def convert_jigsaw(mesh_file: Path, directory: Path) -> tuple[int, int]:
     """Write the points and triangles of a JIGSAW mesh in the files mkgrid reads.
 
     ``SaveVertices`` gets the coordinates of each point and ``SaveTriangles``

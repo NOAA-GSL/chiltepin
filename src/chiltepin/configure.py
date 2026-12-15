@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import yaml
 from globus_compute_sdk import Client, Executor
@@ -18,7 +18,7 @@ from parsl.providers import LocalProvider, PBSProProvider, SlurmProvider
 from parsl.providers.base import ExecutionProvider
 
 
-def parse_file(filename: str) -> Dict[str, Any]:
+def parse_file(filename: str) -> dict[str, Any]:
     """Parse a YAML resource comfiguration file and return its contents as a dict
 
 
@@ -31,7 +31,7 @@ def parse_file(filename: str) -> Dict[str, Any]:
     Returns
     -------
 
-    Dict[str, Any]
+    dict[str, Any]
     """
 
     # Open and parse the yaml config
@@ -45,13 +45,13 @@ def parse_file(filename: str) -> Dict[str, Any]:
     return yaml_config if yaml_config is not None else {}
 
 
-def create_provider(config: Dict[str, Any]) -> ExecutionProvider:
+def create_provider(config: dict[str, Any]) -> ExecutionProvider:
     """Create the appropriate ExecutionProvider from the given configuration
 
     Parameters
     ----------
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the following configuration options.
         Not all options are valid for all providers.
 
@@ -137,7 +137,7 @@ def create_provider(config: Dict[str, Any]) -> ExecutionProvider:
         raise ValueError(f"Unsupported provider: {provider}")
 
 
-def create_htex_executor(name: str, config: Dict[str, Any]) -> HighThroughputExecutor:
+def create_htex_executor(name: str, config: dict[str, Any]) -> HighThroughputExecutor:
     """Construct a HighThroughputExecutor from the input configuration
 
     Parameters
@@ -147,7 +147,7 @@ def create_htex_executor(name: str, config: Dict[str, Any]) -> HighThroughputExe
         A label that will be assigned to the returned HighThroughputExecutor
         for naming purposes
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the following configuration options:
 
         Option key                Default value
@@ -181,7 +181,7 @@ def create_htex_executor(name: str, config: Dict[str, Any]) -> HighThroughputExe
 
 def create_mpi_executor(
     name: str,
-    config: Dict[str, Any],
+    config: dict[str, Any],
 ) -> MPIExecutor:
     """Construct a MPIExecutor from the input configuration
 
@@ -192,7 +192,7 @@ def create_mpi_executor(
         A label that will be assigned to the returned MPIExecutor
         for naming purposes
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the following configuration options:
 
         Option key                Default value
@@ -230,8 +230,8 @@ def create_mpi_executor(
 
 def create_globus_compute_executor(
     name: str,
-    config: Dict[str, Any],
-    client: Optional[Client] = None,
+    config: dict[str, Any],
+    client: Client | None = None,
 ) -> GlobusComputeExecutor:
     """Construct a GlobusComputeExecutor from the input configuration
 
@@ -242,7 +242,7 @@ def create_globus_compute_executor(
         A label that will be assigned to the returned GlobusComputeExecutor
         for naming purposes
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the following configuration options:
 
         Option key                Default value
@@ -305,8 +305,8 @@ def create_globus_compute_executor(
 
 def create_executor(
     name: str,
-    config: Dict[str, Any],
-    client: Optional[Client] = None,
+    config: dict[str, Any],
+    client: Client | None = None,
 ) -> ParslExecutor:
     """Create an Executor specified by the given resource configuration
 
@@ -316,7 +316,7 @@ def create_executor(
     name: str
         The name of the resource
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the resource's configuration
 
     client: Client | None
@@ -341,10 +341,10 @@ def create_executor(
 
 
 def load(
-    config: Dict[str, Any],
-    include: Optional[List[str]] = None,
-    client: Optional[Client] = None,
-    run_dir: Optional[str] = None,
+    config: dict[str, Any],
+    include: list[str] | None = None,
+    client: Client | None = None,
+    run_dir: str | None = None,
 ) -> Config:
     """Return a Parsl Config initialized by a list of Executors created  from
     the input configuration dictionary.
@@ -354,11 +354,11 @@ def load(
     Parameters
     ----------
 
-    config: Dict[str, Any]
+    config: dict[str, Any]
         YAML configuration block that contains the configuration for a list of
         resources
 
-    include: List[str] | None
+    include: list[str] | None
         A list of the labels of the resource configurations to load. The
         default is None. If None, all resource configurations are loaded.
         Otherwise the configurations for resources whose labels are in the

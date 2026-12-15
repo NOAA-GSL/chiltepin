@@ -55,9 +55,9 @@ Define an MPI task using task geometry::
     ).result()
 """
 
+from collections.abc import Callable
 from functools import wraps
 from inspect import Parameter, signature
-from typing import Callable, Optional
 
 from parsl.app.app import bash_app, join_app, python_app
 
@@ -101,7 +101,7 @@ def _create_filtered_wrapper(function: Callable) -> Callable:
 
 
 def _merge_chiltepin_task_geometry(
-    chiltepin_task_geometry: Optional[dict], kwargs: dict
+    chiltepin_task_geometry: dict | None, kwargs: dict
 ) -> None:
     """Merge chiltepin_task_geometry into parsl_resource_specification in kwargs.
 

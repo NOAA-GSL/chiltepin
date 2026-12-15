@@ -13,13 +13,14 @@ import shutil
 import textwrap
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import parsl
 from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.wps import _ungrib
 from chiltepin.tasks import bash_task, python_task
 
@@ -77,9 +78,9 @@ class _WPSBehavior:
         self.wps_version = wps_version
         self.build_jobs = build_jobs
         # Serializes the builds of each WPS directory
-        self._install_locks: Dict[str, asyncio.Lock] = {}
+        self._install_locks: dict[str, asyncio.Lock] = {}
 
-    def __getstate__(self) -> Dict[str, Any]:
+    def __getstate__(self) -> dict[str, Any]:
         """Return picklable state for task submission.
 
         Task methods send ``self`` to workers. A lock with waiting requests cannot
@@ -89,7 +90,7 @@ class _WPSBehavior:
         del state["_install_locks"]
         return state
 
-    def __setstate__(self, state: Dict[str, Any]) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore state on a worker, with no locks."""
         self.__dict__.update(state)
         self._install_locks = {}
@@ -97,7 +98,7 @@ class _WPSBehavior:
     # Resources
 
     @staticmethod
-    def _configured_resources() -> Optional[set]:
+    def _configured_resources() -> set | None:
         """Return the names of the resources the workflow defines.
 
         Returns None if no workflow is loaded in this process, in which case
@@ -149,7 +150,7 @@ class _WPSBehavior:
         return wps_dir / self.wps_version
 
     @staticmethod
-    def _executable(prefix: Path) -> Optional[Path]:
+    def _executable(prefix: Path) -> Path | None:
         """Return the ungrib a finished install has, or None if it has none."""
         if not (prefix / ".installed").is_file():
             return None
@@ -314,9 +315,11 @@ class _WPSBehavior:
                 stderr=str(logs / "wps_build.stderr"),
                 inputs=[download],
             )
+            # The build runs once the download ends, even if the wait is
+            # cancelled, so a cancelled wait waits for it too
             for stage, future in (("download", download), ("build", build)):
                 try:
-                    await asyncio.wrap_future(future)
+                    await wait_for_task(future, also=[build])
                 except BashExitFailure as e:
                     raise RuntimeError(
                         f"WPS {stage} failed (exit {e.exitcode}), see "
@@ -337,11 +340,11 @@ class _WPSBehavior:
     @python_task
     def _run_ungrib(
         self,
-        config: Dict[str, Any],
+        config: dict[str, Any],
         run_dir: str,
-        custom_vtable: Optional[str],
-        record: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        custom_vtable: str | None,
+        record: dict[str, Any],
+    ) -> dict[str, Any]:
         """Run ungrib on ``compute``, in a new directory beside ``run_dir``.
 
         The new directory takes ``run_dir``'s place once every intermediate
@@ -428,8 +431,8 @@ class _WPSBehavior:
 
     @agent_action
     async def run_ungrib(
-        self, request: Dict[str, Any], overwrite: bool = False
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], overwrite: bool = False
+    ) -> dict[str, Any]:
         """Run ungrib on a run's input data, unless it has already run on it.
 
         The GRIB files are those the input data agent staged for one run, as
@@ -574,7 +577,7 @@ class _WPSBehavior:
             executor=["compute"],
         )
         try:
-            made = await asyncio.wrap_future(future)
+            made = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Running ungrib failed: {e}") from e
         if "error" in made:
@@ -587,7 +590,7 @@ class _WPSBehavior:
         }
 
     @staticmethod
-    def _reusable(path: Path, wanted: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _reusable(path: Path, wanted: dict[str, Any]) -> dict[str, Any] | None:
         """Return a run's record if it read what ``wanted`` would, and made it all."""
         try:
             record = json.loads(path.read_text())

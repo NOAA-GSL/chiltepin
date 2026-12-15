@@ -14,14 +14,16 @@ import shlex
 import shutil
 import unicodedata
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import parsl
 from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.mpas import _global_mesh, _refinement
 from chiltepin.agents.mpas._geo_lookup import BOUNDARY_LAYERS
 from chiltepin.agents.mpas._mesh_quality import format_lines
@@ -165,7 +167,7 @@ class SiblingsMeet(ValueError):
     ``meeting`` holds them, as ``_refinement.meeting_siblings()`` gives them.
     """
 
-    def __init__(self, message: str, meeting: List[Dict[str, Any]]):
+    def __init__(self, message: str, meeting: list[dict[str, Any]]):
         super().__init__(message)
         self.meeting = meeting
 
@@ -177,7 +179,7 @@ class Unsettled(ValueError):
     ``_read_prompt()`` gives it, its siblings merged where they could be.
     """
 
-    def __init__(self, message: str, result: Dict[str, Any]):
+    def __init__(self, message: str, result: dict[str, Any]):
         super().__init__(message)
         self.result = result
 
@@ -199,12 +201,12 @@ class _MeshBehavior:
         metis_version: str = "5.2.1",
         mpas_tools_version: str = "2.0.0",
         limited_area_version: str = "2.2",
-        nominatim_contact: Optional[str] = None,
+        nominatim_contact: str | None = None,
         jigsaw_version: str = _JIGSAW_COMMIT,
         mkgrid_version: str = _MKGRID_REF,
         mesh_tools_version: str = _MESH_TOOLS_COMMIT,
         mkgrid_ranks: int = 4,
-        mkgrid_ranks_per_node: Optional[int] = None,
+        mkgrid_ranks_per_node: int | None = None,
     ):
         """Initialize the mesh behavior.
 
@@ -329,10 +331,10 @@ class _MeshBehavior:
 
         # Serializes downloads of each global mesh to each directory, so a
         # request never replaces a mesh file another one is reading
-        self._download_locks: Dict[Any, asyncio.Lock] = {}
+        self._download_locks: dict[Any, asyncio.Lock] = {}
         # Serializes making each made global mesh, so concurrent requests for
         # it make it once
-        self._made_locks: Dict[str, asyncio.Lock] = {}
+        self._made_locks: dict[str, asyncio.Lock] = {}
 
         # Mesh data
         self.mesh_data_url = "https://www2.mmm.ucar.edu/projects/mpas/atmosphere_meshes"
@@ -356,7 +358,7 @@ class _MeshBehavior:
             "3km": 65536002,
         }
 
-    def __getstate__(self) -> Dict[str, Any]:
+    def __getstate__(self) -> dict[str, Any]:
         """Return picklable state for task submission.
 
         Task methods send ``self`` to workers. A lock with waiting requests cannot
@@ -368,7 +370,7 @@ class _MeshBehavior:
         del state["_made_locks"]
         return state
 
-    def __setstate__(self, state: Dict[str, Any]) -> None:
+    def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore state on a worker, with fresh locks."""
         self.__dict__.update(state)
         self._install_lock = asyncio.Lock()
@@ -397,7 +399,7 @@ class _MeshBehavior:
         return ref.replace("/", "%2F")
 
     @staticmethod
-    def _installed_commit(prefix: Path) -> Optional[str]:
+    def _installed_commit(prefix: Path) -> str | None:
         """Return the commit an install was built from, which its marker holds."""
         try:
             return (prefix / ".installed").read_text().strip() or None
@@ -433,7 +435,7 @@ class _MeshBehavior:
             )
 
     @staticmethod
-    def _orientation(block: Dict[str, Any]) -> float:
+    def _orientation(block: dict[str, Any]) -> float:
         """Return an ellipse block's orientation within one turn, by default 0.
 
         A tiny negative angle gives exactly 360.0 from %, which is the same
@@ -442,7 +444,7 @@ class _MeshBehavior:
         orientation = block.get("orientation_degrees", 0) % 360
         return 0.0 if orientation >= 360 else orientation
 
-    def _mesh_identity(self, mesh_config: Dict[str, Any]) -> Dict[str, Any]:
+    def _mesh_identity(self, mesh_config: dict[str, Any]) -> dict[str, Any]:
         """Return what makes a validated request's mesh: what an existing one must match.
 
         That is the resolution, the ``regional`` block, and the version of the
@@ -465,7 +467,7 @@ class _MeshBehavior:
             block = regional["create_region"]["ellipse"]
             # As the points file writes it
             block["orientation_degrees"] = self._orientation(block)
-        identity: Dict[str, Any] = {
+        identity: dict[str, Any] = {
             "resolution": mesh_config.get("resolution", "120km"),
             "regional": regional,
         }
@@ -484,7 +486,7 @@ class _MeshBehavior:
             )
         return identity
 
-    def _made_identity(self, resolution: str) -> Dict[str, Any]:
+    def _made_identity(self, resolution: str) -> dict[str, Any]:
         """Return what makes the made global mesh of a resolution.
 
         That is its number of divisions and the versions of the three tools
@@ -500,8 +502,8 @@ class _MeshBehavior:
         }
 
     def _made_mesh_identity(
-        self, resolution: str, refinement: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+        self, resolution: str, refinement: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Return what makes a made global mesh, uniform or refined.
 
         A uniform one is ``_made_identity()``. A refined one also has its
@@ -515,7 +517,7 @@ class _MeshBehavior:
         return identity
 
     @staticmethod
-    def _refinement_tree(refinement: Dict[str, Any]) -> Dict[str, Any]:
+    def _refinement_tree(refinement: dict[str, Any]) -> dict[str, Any]:
         """Return a refinement as a tree whose children are in a fixed order.
 
         Each region is its resolution, division, shape and block, its
@@ -561,7 +563,7 @@ class _MeshBehavior:
                     return name
         return resolution
 
-    def _uses_made_mesh(self, mesh_config: Dict[str, Any]) -> bool:
+    def _uses_made_mesh(self, mesh_config: dict[str, Any]) -> bool:
         """Whether a validated request needs a global mesh that is made, not downloaded.
 
         That is a global mesh, or a ``create_region`` cut from one, at a
@@ -588,12 +590,12 @@ class _MeshBehavior:
         cls,
         mesh_dir: Path,
         mesh_name: str,
-        identity: Dict[str, Any],
-        partitions: Dict[int, str],
-        generated: Optional[Dict[str, Any]] = None,
-        source: Optional[Dict[str, Any]] = None,
-        cut_regions: Optional[Dict[str, Any]] = None,
-        cut_warning: Optional[str] = None,
+        identity: dict[str, Any],
+        partitions: dict[int, str],
+        generated: dict[str, Any] | None = None,
+        source: dict[str, Any] | None = None,
+        cut_regions: dict[str, Any] | None = None,
+        cut_warning: str | None = None,
     ) -> None:
         """Write a mesh's record, with the Metis version of each partition.
 
@@ -604,7 +606,7 @@ class _MeshBehavior:
         ``mesh_config``. It is written to a temporary file and renamed, so a
         record is never partly written.
         """
-        record: Dict[str, Any] = {
+        record: dict[str, Any] = {
             "mesh": identity,
             "partitions": {str(rank): version for rank, version in partitions.items()},
         }
@@ -626,7 +628,7 @@ class _MeshBehavior:
             raise
 
     @staticmethod
-    def _recorded_source(source: Optional[Dict[str, Any]]) -> Optional[Dict]:
+    def _recorded_source(source: dict[str, Any] | None) -> dict | None:
         """Return what a cut's record keeps of its source: all but the report.
 
         The report is read from beside the source when the cut is reused, and
@@ -637,7 +639,7 @@ class _MeshBehavior:
         return {k: v for k, v in source.items() if k not in ("quality", "reused")}
 
     @classmethod
-    def _read_mesh_record(cls, mesh_dir: Path, mesh_name: str) -> Optional[Dict]:
+    def _read_mesh_record(cls, mesh_dir: Path, mesh_name: str) -> dict | None:
         """Return a finished mesh's record, or None if it has no valid one.
 
         Only a real directory counts, not a link to one, so a request can never
@@ -662,7 +664,7 @@ class _MeshBehavior:
         return record
 
     @staticmethod
-    def _mesh_differences(made: Dict[str, Any], requested: Dict[str, Any]) -> List[str]:
+    def _mesh_differences(made: dict[str, Any], requested: dict[str, Any]) -> list[str]:
         """Return how a recorded mesh differs from a requested one, in words."""
 
         def kind(identity):
@@ -732,7 +734,7 @@ class _MeshBehavior:
                 )
         return differences
 
-    def _validate_mesh_config(self, mesh_config: Dict[str, Any]) -> None:
+    def _validate_mesh_config(self, mesh_config: dict[str, Any]) -> None:
         """Check a mesh request configuration, as passed to ``generate_mesh()``.
 
         Every action that takes a mesh configuration calls this first, so
@@ -789,7 +791,7 @@ class _MeshBehavior:
         self._validate_ranks_and_plot(mesh_config)
 
     @classmethod
-    def _validate_refinements(cls, mesh_config: Dict[str, Any]) -> None:
+    def _validate_refinements(cls, mesh_config: dict[str, Any]) -> None:
         """Check a request's ``refinements``, ``transition_profile`` and scale.
 
         Refinements are for a global mesh, or a ``create_region`` cut of one.
@@ -863,7 +865,7 @@ class _MeshBehavior:
     @classmethod
     def _refinement_blocks(
         cls, refinements: Any, where: str, depth: int
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Check one level of refinements, and theirs, and return their blocks.
 
         ``where`` names the level's parent in messages, and ``depth`` is the
@@ -925,7 +927,7 @@ class _MeshBehavior:
                     f"{here}.channel goes from pole to pole, which is the whole "
                     "globe. Give the mesh that resolution instead"
                 )
-            entry: Dict[str, Any] = {"resolution_km": spacing, shape: block}
+            entry: dict[str, Any] = {"resolution_km": spacing, shape: block}
             if "refinements" in refinement:
                 entry["refinements"] = cls._refinement_blocks(
                     refinement["refinements"], f"{here}.", depth + 1
@@ -933,7 +935,7 @@ class _MeshBehavior:
             blocks.append(entry)
         return blocks
 
-    def _refinement(self, mesh_config: Dict[str, Any]) -> Dict[str, Any]:
+    def _refinement(self, mesh_config: dict[str, Any]) -> dict[str, Any]:
         """Return a validated request's refinement, at the icosahedral divisions."""
 
         def blocks(refinements):
@@ -943,7 +945,7 @@ class _MeshBehavior:
                     (k, v) for k, v in refinement.items() if k in _REFINEMENT_SHAPES
                 )
                 # As a request's JSON reads it back, so tuples are lists
-                entry: Dict[str, Any] = {
+                entry: dict[str, Any] = {
                     "resolution_km": self._parse_resolution_km(
                         refinement["resolution"]
                     ),
@@ -998,7 +1000,7 @@ class _MeshBehavior:
             )
 
     @staticmethod
-    def _validate_ranks_and_plot(mesh_config: Dict[str, Any]) -> None:
+    def _validate_ranks_and_plot(mesh_config: dict[str, Any]) -> None:
         """Check a request's rank counts and ``plot``.
 
         Raises
@@ -1026,7 +1028,7 @@ class _MeshBehavior:
         if not isinstance(plot, bool):
             raise ValueError(f"plot must be True or False, got {plot!r}")
 
-    def _validate_prompt_config(self, mesh_config: Dict[str, Any]) -> None:
+    def _validate_prompt_config(self, mesh_config: dict[str, Any]) -> None:
         """Check a mesh request made from a prompt.
 
         Raises
@@ -1103,7 +1105,7 @@ class _MeshBehavior:
             )
 
     @classmethod
-    def _number(cls, config: Dict[str, Any], key: str, where: str) -> float:
+    def _number(cls, config: dict[str, Any], key: str, where: str) -> float:
         """Return a required or optional value as a finite number.
 
         Booleans and strings are rejected, since a mesh request must give real
@@ -1183,7 +1185,7 @@ class _MeshBehavior:
             cls._number(config, "rotation_degrees", where)
 
     @staticmethod
-    def _check_project_hexes_reach(config: Dict[str, Any], spacing_km: float) -> None:
+    def _check_project_hexes_reach(config: dict[str, Any], spacing_km: float) -> None:
         """Check that a valid ``project_hexes`` block's mesh does not reach a pole.
 
         project_hexes' cone has its apex at the pole, and cells at or past it
@@ -1299,7 +1301,7 @@ class _MeshBehavior:
 
     @classmethod
     def _validate_shape(
-        cls, shape: str, block: Any, where: str, shapes: Dict[str, Tuple]
+        cls, shape: str, block: Any, where: str, shapes: dict[str, tuple]
     ) -> None:
         """Check one shape's block, with the keys ``shapes`` gives it.
 
@@ -1440,7 +1442,7 @@ class _MeshBehavior:
         )
 
     @classmethod
-    def _create_region_points(cls, config: Dict[str, Any]) -> str:
+    def _create_region_points(cls, config: dict[str, Any]) -> str:
         """Return the points file that create_region reads for a region.
 
         ``config`` is a validated ``regional.create_region`` block. Sizes are
@@ -1481,7 +1483,7 @@ class _MeshBehavior:
         return "\n".join(lines) + "\n"
 
     @staticmethod
-    def _partition_ranks(mesh_config: Dict[str, Any]) -> List[int]:
+    def _partition_ranks(mesh_config: dict[str, Any]) -> list[int]:
         """Return the distinct rank counts above 1 a mesh config asks for, in order.
 
         A single rank needs no partition. The config must already have been
@@ -1490,7 +1492,7 @@ class _MeshBehavior:
         return sorted({count for count in mesh_config.get("ranks", []) if count > 1})
 
     @staticmethod
-    def _configured_resources() -> Optional[set]:
+    def _configured_resources() -> set | None:
         """Return the names of the resources the workflow defines.
 
         Returns None if no workflow is loaded in this process, in which case
@@ -1541,8 +1543,8 @@ class _MeshBehavior:
         log_name: str,
         download_task: Callable[..., Any],
         build_task: Callable[..., Any],
-        stages: Tuple[str, str] = ("download", "build"),
-        executors: Tuple[str, str] = ("service", "compute"),
+        stages: tuple[str, str] = ("download", "build"),
+        executors: tuple[str, str] = ("service", "compute"),
     ) -> None:
         """Download and build a tool, and report the first failure.
 
@@ -1570,9 +1572,11 @@ class _MeshBehavior:
             stderr=str(self.log_dir / f"{log_name}_{second}.stderr"),
             inputs=[download_future],
         )
+        # The build runs once the download ends, even if the wait is
+        # cancelled, so a cancelled wait waits for it too
         for stage, future in ((first, download_future), (second, build_future)):
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future, also=[build_future])
             except BashExitFailure as e:
                 raise RuntimeError(
                     f"{label} {stage} failed (exit {e.exitcode}), "
@@ -1645,7 +1649,7 @@ class _MeshBehavior:
         """Directory cartopy reads the Natural Earth map layers from."""
         return self._plot_prefix / "natural_earth"
 
-    def _map_layer_paths(self) -> List[Path]:
+    def _map_layer_paths(self) -> list[Path]:
         """Paths of the map layer files, where cartopy stores and finds them."""
         return [layer_path(self._map_data_dir, layer) for layer in MAP_LAYERS]
 
@@ -2255,7 +2259,7 @@ class _MeshBehavior:
 
     @bash_task
     def _run_plot_mesh(
-        self, mesh_path: str, output_path: str, options: List[str]
+        self, mesh_path: str, output_path: str, options: list[str]
     ) -> str:
         """Run the plotting script with the Python of the task.
 
@@ -2380,10 +2384,10 @@ class _MeshBehavior:
         requested_km: float,
         parts: int,
         spacing_km: float,
-        tools: Dict[str, str],
-        refinement: Optional[Dict[str, Any]] = None,
-        hfun: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        tools: dict[str, str],
+        refinement: dict[str, Any] | None = None,
+        hfun: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Convert JIGSAW's mesh into the files mkgrid reads, and write the density.
 
         Runs on ``compute``, which reads and writes the mesh directory. The
@@ -2414,7 +2418,7 @@ class _MeshBehavior:
         return {"points": points, "triangles": triangles}
 
     @python_task
-    def _record_mesh_config(self, mesh: str, config_file: str) -> Dict[str, Any]:
+    def _record_mesh_config(self, mesh: str, config_file: str) -> dict[str, Any]:
         """Write a made mesh's ``mesh_config`` from ``SaveConfig``, if mkgrid did not.
 
         Runs on ``compute``, which reads and writes the mesh directory. mkgrid
@@ -2439,7 +2443,7 @@ class _MeshBehavior:
         return {"written": True}
 
     @python_task
-    def _check_refinement_overlaps(self, refinement: Dict[str, Any]) -> Dict[str, Any]:
+    def _check_refinement_overlaps(self, refinement: dict[str, Any]) -> dict[str, Any]:
         """Check that siblings' transitions do not meet, and children fit their parents.
 
         Runs on ``compute``, since it measures many boundary points with numpy.
@@ -2467,8 +2471,8 @@ class _MeshBehavior:
 
     @python_task
     def _finish_refined_cut(
-        self, source: str, cut: str, refinement: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, source: str, cut: str, refinement: dict[str, Any]
+    ) -> dict[str, Any]:
         """Copy a refined global mesh's ``mesh_config`` into its cut, and count cores.
 
         Runs on ``compute``, since it reads every cell of the global mesh.
@@ -2528,8 +2532,8 @@ class _MeshBehavior:
 
     @python_task
     def _prepare_refined_start(
-        self, mesh_dir: str, refinement: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, mesh_dir: str, refinement: dict[str, Any]
+    ) -> dict[str, Any]:
         """Write the size grid, and the points JIGSAW starts from, for a refinement.
 
         Runs on ``compute``, in a mesh directory holding ``sphtri_subdiv``'s
@@ -2665,9 +2669,9 @@ class _MeshBehavior:
         prompt: str,
         model: str,
         buffer_km: float,
-        reasoning_effort: Optional[str] = None,
-        correction: Optional[Tuple[Dict[str, Any], str]] = None,
-    ) -> Dict[str, Any]:
+        reasoning_effort: str | None = None,
+        correction: tuple[dict[str, Any], str] | None = None,
+    ) -> dict[str, Any]:
         """Ask the model what mesh a prompt describes, and return its request.
 
         Runs on ``service``, whose environment holds the model's credentials.
@@ -2710,7 +2714,7 @@ class _MeshBehavior:
                 cache_dir=self._nominatim_cache_dir,
                 prompt=prompt,
             )
-            request: Dict[str, Any] = {
+            request: dict[str, Any] = {
                 "mesh_config": config,
                 "answer": answer.model_dump(mode="json"),
             }
@@ -2784,10 +2788,10 @@ class _MeshBehavior:
         self,
         prompt: str,
         buffer_km: float,
-        answer: Dict[str, Any],
-        mesh_config: Dict[str, Any],
-        meeting: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
+        answer: dict[str, Any],
+        mesh_config: dict[str, Any],
+        meeting: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Merge an answer's siblings that meet, and return the request it makes.
 
         Runs on ``service``, where places are looked up. ``answer`` and
@@ -2823,7 +2827,7 @@ class _MeshBehavior:
             return {"error": redact(str(e))}
         except Exception as e:
             raise RuntimeError(redact(f"{type(e).__name__}: {e}")) from None
-        request: Dict[str, Any] = {
+        request: dict[str, Any] = {
             "mesh_config": config,
             "answer": merged.model_dump(mode="json"),
             "labels": refinement_labels(merged),
@@ -2835,8 +2839,8 @@ class _MeshBehavior:
 
     @python_task
     def _check_quality(
-        self, mesh_path: str, resolution_km: Optional[float]
-    ) -> Dict[str, Any]:
+        self, mesh_path: str, resolution_km: float | None
+    ) -> dict[str, Any]:
         """Check a mesh file, and return its report as ``{"report": ...}``.
 
         Runs on ``compute``, whose Python has the ``chiltepin[mpas]`` extra. A
@@ -2899,8 +2903,8 @@ class _MeshBehavior:
     async def partition_mesh(
         self,
         mesh_path: str,
-        num_ranks: Union[int, List[int]],
-    ) -> Union[str, Dict[int, str]]:
+        num_ranks: int | list[int],
+    ) -> str | dict[int, str]:
         """Partition an MPAS graph file for MPI execution with Metis.
 
         Installs Metis first if it is not already installed.
@@ -2969,10 +2973,14 @@ class _MeshBehavior:
             )
             for rank in ranks
         ]
-        results = await asyncio.gather(
-            *[asyncio.wrap_future(future) for future in futures],
-            return_exceptions=True,
-        )
+        # In turn, since they all run already, with those after each in its
+        # also, so a cancelled wait waits for every one still running
+        results: list[Any] = []
+        for index, future in enumerate(futures):
+            try:
+                results.append(await wait_for_task(future, also=futures[index + 1 :]))
+            except Exception as e:
+                results.append(e)
         for rank, result in zip(ranks, results):
             if isinstance(result, BashExitFailure):
                 raise RuntimeError(
@@ -3265,7 +3273,7 @@ class _MeshBehavior:
         return mesh.with_name(f"{name}.png")
 
     @classmethod
-    def _plot_paths(cls, mesh: Path, regions: int = 1) -> List[Path]:
+    def _plot_paths(cls, mesh: Path, regions: int = 1) -> list[Path]:
         """Return the image paths of a mesh drawn with its default view.
 
         A refined mesh with ``regions`` top-level regions gets one image per
@@ -3280,12 +3288,12 @@ class _MeshBehavior:
     async def _plot(
         self,
         mesh_path: str,
-        title: Optional[str] = None,
-        zoom: Optional[float] = None,
-        center_lat: Optional[float] = None,
-        center_lon: Optional[float] = None,
-        resolutions: Optional[Dict[str, str]] = None,
-    ) -> Tuple[List[str], Optional[str]]:
+        title: str | None = None,
+        zoom: float | None = None,
+        center_lat: float | None = None,
+        center_lon: float | None = None,
+        resolutions: dict[str, str] | None = None,
+    ) -> tuple[list[str], str | None]:
         """Draw a mesh, and return the images' paths and any warning about them.
 
         ``resolutions`` are a refined mesh's resolutions as its request writes
@@ -3322,7 +3330,7 @@ class _MeshBehavior:
         log = self.log_dir / f"plot_mesh.{call_id}"
         partial = output.with_name(f".{output.stem}.{call_id}.png")
         # One argument per option, so values starting with "-" stay values
-        options: List[str] = []
+        options: list[str] = []
         if title is not None:
             options.append(f"--title={title}")
         if zoom is not None:
@@ -3343,7 +3351,7 @@ class _MeshBehavior:
         )
         try:
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future)
             except BashExitFailure as e:
                 if e.exitcode == EXIT_VIEW_OF_REGIONAL_MESH:
                     raise ValueError(
@@ -3383,11 +3391,11 @@ class _MeshBehavior:
     async def plot_mesh(
         self,
         mesh_path: str,
-        title: Optional[str] = None,
-        zoom: Optional[float] = None,
-        center_lat: Optional[float] = None,
-        center_lon: Optional[float] = None,
-    ) -> List[str]:
+        title: str | None = None,
+        zoom: float | None = None,
+        center_lat: float | None = None,
+        center_lon: float | None = None,
+    ) -> list[str]:
         """Draw PNG images of a mesh, and return their paths.
 
         The image is written next to the mesh as ``<name>.png``, replacing an
@@ -3450,8 +3458,8 @@ class _MeshBehavior:
 
     @agent_action
     async def check_mesh_quality(
-        self, mesh_path: str, resolution_km: Optional[float] = None
-    ) -> Dict[str, Any]:
+        self, mesh_path: str, resolution_km: float | None = None
+    ) -> dict[str, Any]:
         """Check a mesh's integrity and quality, and return a report.
 
         Errors name a broken mesh: connectivity that contradicts itself, Voronoi
@@ -3507,7 +3515,7 @@ class _MeshBehavior:
         self._require_resources("Checking mesh quality", "compute")
         future = self._check_quality(str(mesh), resolution_km, executor=["compute"])
         try:
-            result = await asyncio.wrap_future(future)
+            result = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Checking the mesh failed: {e}") from None
         if "error" in result:
@@ -3623,8 +3631,8 @@ class _MeshBehavior:
         prompt: str,
         model: str,
         buffer_km: float = _DEFAULT_BUFFER_KM,
-        reasoning_effort: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        reasoning_effort: str | None = None,
+    ) -> dict[str, Any]:
         """Return the mesh request a prompt describes, without making the mesh.
 
         An LLM reads the prompt on the ``service`` resource, and answers with
@@ -3676,7 +3684,7 @@ class _MeshBehavior:
         mesh_config, fallback, merged = await self._request_from_prompt(
             prompt, model, buffer_km, reasoning_effort
         )
-        result: Dict[str, Any] = {"mesh_config": mesh_config}
+        result: dict[str, Any] = {"mesh_config": mesh_config}
         if fallback is not None:
             result["fallback"] = fallback
         if merged:
@@ -3688,8 +3696,8 @@ class _MeshBehavior:
         prompt: str,
         model: str,
         buffer_km: float,
-        reasoning_effort: Optional[str],
-    ) -> Tuple[Dict[str, Any], Optional[Dict[str, str]], List[Dict[str, Any]]]:
+        reasoning_effort: str | None,
+    ) -> tuple[dict[str, Any], dict[str, str] | None, list[dict[str, Any]]]:
         """Return the request a prompt describes, the fallback it took, and merges.
 
         The request, its fallback, as ``_mesh_prompt.mesh_request()`` gives
@@ -3707,7 +3715,7 @@ class _MeshBehavior:
         self._require_resources("Reading a prompt", "service", "compute")
         await self.install_prompting()
         result = await self._prompt_result(prompt, model, margin, reasoning_effort)
-        merged: List[Dict[str, Any]] = []
+        merged: list[dict[str, Any]] = []
         try:
             result = await self._settled(prompt, margin, result, merged)
         except Unsettled as e:
@@ -3739,9 +3747,9 @@ class _MeshBehavior:
         self,
         prompt: str,
         buffer_km: float,
-        result: Dict[str, Any],
-        merged: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
+        result: dict[str, Any],
+        merged: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Return a prompt's result once its regions can be made together.
 
         Siblings of one resolution that meet are merged, and the request made
@@ -3783,9 +3791,9 @@ class _MeshBehavior:
         self,
         prompt: str,
         buffer_km: float,
-        result: Dict[str, Any],
-        meeting: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
+        result: dict[str, Any],
+        meeting: list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Merge a result's siblings that meet on ``service``, and return the result.
 
         It is ``_merge_siblings()``'s, checked as ``_prompt_result()`` checks
@@ -3800,7 +3808,7 @@ class _MeshBehavior:
             executor=["service"],
         )
         try:
-            again = await asyncio.wrap_future(future)
+            again = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Merging refinements failed: {e}") from None
         if "error" in again:
@@ -3819,7 +3827,7 @@ class _MeshBehavior:
         return again
 
     @staticmethod
-    def _regions_may_meet(mesh_config: Dict[str, Any]) -> bool:
+    def _regions_may_meet(mesh_config: dict[str, Any]) -> bool:
         """Whether a request has regions that could meet, or not fit each other.
 
         One region alone has nothing to meet or fit in, so needs no check.
@@ -3834,9 +3842,9 @@ class _MeshBehavior:
         prompt: str,
         model: str,
         buffer_km: float,
-        reasoning_effort: Optional[str],
-        correction: Optional[Tuple[Dict[str, Any], str]] = None,
-    ) -> Dict[str, Any]:
+        reasoning_effort: str | None,
+        correction: tuple[dict[str, Any], str] | None = None,
+    ) -> dict[str, Any]:
         """Read a prompt on ``service``, and return its checked request.
 
         The result is ``_read_prompt()``'s.
@@ -3854,7 +3862,7 @@ class _MeshBehavior:
             prompt, model, buffer_km, reasoning_effort, executor=["service"], **options
         )
         try:
-            result = await asyncio.wrap_future(future)
+            result = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Reading the prompt failed: {e}") from None
         if "error" in result:
@@ -3876,7 +3884,7 @@ class _MeshBehavior:
         return result
 
     @staticmethod
-    def _named_regions(message: str, labels: Dict[str, str]) -> str:
+    def _named_regions(message: str, labels: dict[str, str]) -> str:
         """Return a message with a request's regions named by their places.
 
         ``labels`` maps how checks name regions, as ``refinements[0]``, to
@@ -3888,7 +3896,7 @@ class _MeshBehavior:
         return message[:1].upper() + message[1:]
 
     @agent_action
-    async def ensure_tools_installed(self, mesh_config: Dict[str, Any]) -> None:
+    async def ensure_tools_installed(self, mesh_config: dict[str, Any]) -> None:
         """Install the tools a mesh request needs.
 
         Can be called early to overlap tool installation with other work.
@@ -3915,7 +3923,7 @@ class _MeshBehavior:
         self._validate_mesh_config(mesh_config)
         await self._install_tools(mesh_config, plotting=True)
 
-    async def _install_tools(self, mesh_config: Dict[str, Any], plotting: bool) -> None:
+    async def _install_tools(self, mesh_config: dict[str, Any], plotting: bool) -> None:
         """Install the tools a validated mesh request needs.
 
         ``generate_mesh()`` passes ``plotting=False`` and installs plotting only
@@ -3947,7 +3955,7 @@ class _MeshBehavior:
         call_id: str,
         *args: Any,
         executor: str = "compute",
-        geometry: Optional[Dict[str, int]] = None,
+        geometry: dict[str, int] | None = None,
     ) -> None:
         """Run a program, on ``compute`` unless ``executor`` says, and report a failure.
 
@@ -3970,7 +3978,7 @@ class _MeshBehavior:
             **extra,
         )
         try:
-            await asyncio.wrap_future(future)
+            await wait_for_task(future)
         except BashExitFailure as e:
             raise RuntimeError(
                 f"{program} failed (exit {e.exitcode}), "
@@ -3998,8 +4006,8 @@ class _MeshBehavior:
         self,
         resolution: str,
         mesh_data_dir: Path,
-        refinement: Optional[Dict[str, Any]] = None,
-    ) -> Tuple[Path, str]:
+        refinement: dict[str, Any] | None = None,
+    ) -> tuple[Path, str]:
         """Return the directory and file name of a made global mesh.
 
         A uniform one is ``<mesh_data_dir>/made/x1.<cells>.<key>``, its files
@@ -4022,8 +4030,8 @@ class _MeshBehavior:
         entry: Path,
         name: str,
         resolution: str,
-        refinement: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict[str, Any]]:
+        refinement: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         """Return a finished made global mesh, or None if there is none.
 
         It is finished if its record is of that made mesh and its mesh and
@@ -4040,7 +4048,7 @@ class _MeshBehavior:
         if not (grid.is_file() and graph.is_file()):
             return None
         generated = record.get("generated")
-        found: Dict[str, Any] = {
+        found: dict[str, Any] = {
             "grid": str(grid),
             "graph": str(graph),
             "cells": self._made_cells(name, generated),
@@ -4052,7 +4060,7 @@ class _MeshBehavior:
         return found
 
     @staticmethod
-    def _made_cells(name: str, generated: Any) -> Optional[int]:
+    def _made_cells(name: str, generated: Any) -> int | None:
         """Return a made global mesh's number of cells.
 
         A uniform one's name gives it, and a refined one's record of how it was
@@ -4064,7 +4072,7 @@ class _MeshBehavior:
             return generated["cells"]
         return None
 
-    def _read_quality(self, mesh: Path) -> Optional[Dict[str, Any]]:
+    def _read_quality(self, mesh: Path) -> dict[str, Any] | None:
         """Return the quality report beside a mesh, naming where it is, or None."""
         report_file = self._quality_path(mesh)
         try:
@@ -4082,8 +4090,8 @@ class _MeshBehavior:
         self,
         resolution: str,
         mesh_data_dir: Path,
-        refinement: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        refinement: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Return a made global mesh, uniform or refined, making it if there is none.
 
         Made global meshes are shared by every request in ``mesh_data_dir``, as
@@ -4167,7 +4175,7 @@ class _MeshBehavior:
             str(mesh), str(config_file), executor=["compute"]
         )
         try:
-            recorded = await asyncio.wrap_future(future)
+            recorded = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Recording the mesh's mesh_config failed: {e}") from e
         if "error" in recorded:
@@ -4186,8 +4194,8 @@ class _MeshBehavior:
         mesh_dir: Path,
         mesh_name: str,
         resolution: str,
-        refinement: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        refinement: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Make a global mesh at a resolution that is not downloaded, or a refined one.
 
         It is made as Duda's "Generating meshes for MPAS-Atmosphere" describes:
@@ -4258,10 +4266,10 @@ class _MeshBehavior:
         self._require_output(
             mesh_dir / _global_mesh.INITIAL_FILE, "sphtri_subdiv", call_id
         )
-        start: Dict[str, Any] = {}
+        start: dict[str, Any] = {}
         if refinement is not None:
             try:
-                start = await asyncio.wrap_future(
+                start = await wait_for_task(
                     self._prepare_refined_start(
                         str(mesh_dir), refinement, executor=["compute"]
                     )
@@ -4277,7 +4285,7 @@ class _MeshBehavior:
         await self._run_program(self._run_jigsaw, "jigsaw", call_id, str(mesh_dir))
         self._require_output(mesh_dir / _global_mesh.MESH_FILE, "jigsaw", call_id)
         try:
-            prepared = await asyncio.wrap_future(
+            prepared = await wait_for_task(
                 self._prepare_mkgrid_inputs(
                     str(mesh_dir),
                     requested,
@@ -4334,7 +4342,7 @@ class _MeshBehavior:
                 f"{'; '.join(report['errors'])}. Its logs are {self.log_dir}/"
                 f"*.{call_id}.*"
             )
-        generated: Dict[str, Any] = {
+        generated: dict[str, Any] = {
             "requested_resolution_km": requested,
             "division": parts,
             "nominal_spacing_km": spacing,
@@ -4373,8 +4381,8 @@ class _MeshBehavior:
         mesh_dir: Path,
         mesh_name: str,
         resolution: str,
-        config: Dict[str, Any],
-    ) -> Dict[str, str]:
+        config: dict[str, Any],
+    ) -> dict[str, str]:
         """Generate a regional mesh with project_hexes, rotated if requested.
 
         Everything is written in ``mesh_dir``, which the caller created and
@@ -4456,10 +4464,10 @@ class _MeshBehavior:
         mesh_dir: Path,
         mesh_name: str,
         resolution: str,
-        config: Dict[str, Any],
+        config: dict[str, Any],
         mesh_data_dir: Path,
-        refinement: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        refinement: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Cut a regional mesh from a global mesh with create_region.
 
         The global mesh of ``resolution`` is downloaded to ``mesh_data_dir`` at
@@ -4566,8 +4574,8 @@ class _MeshBehavior:
         return result
 
     async def _measure_refined_cut(
-        self, source: str, cut: Path, refinement: Dict[str, Any]
-    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        self, source: str, cut: Path, refinement: dict[str, Any]
+    ) -> tuple[dict[str, Any], str | None]:
         """Give a refined cut its source's ``mesh_config``, and measure it on ``compute``.
 
         Returns the regions and a warning, which is None unless the source has
@@ -4589,12 +4597,12 @@ class _MeshBehavior:
             source, str(cut), refinement, executor=["compute"]
         )
         try:
-            measured = await asyncio.wrap_future(future)
+            measured = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Measuring the refined cut failed: {e}") from e
         if "error" in measured:
             raise RuntimeError(f"Measuring the refined cut failed: {measured['error']}")
-        regions: Dict[str, Any] = {}
+        regions: dict[str, Any] = {}
         for path, counts in measured["regions"].items():
             core, inside = counts["core_cells"], counts["in_cut"]
             holds = "none" if inside == 0 else "whole" if inside >= core else "part"
@@ -4625,7 +4633,7 @@ class _MeshBehavior:
         self,
         resolution: str,
         mesh_data_dir: str,
-    ) -> Dict[str, str]:
+    ) -> dict[str, str]:
         """Download precomputed global mesh files for specified resolution.
 
         Parameters
@@ -4667,7 +4675,7 @@ class _MeshBehavior:
                 executor=["service"],
             )
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future)
             except Exception as e:
                 raise RuntimeError("Global mesh download failed") from e
 
@@ -4678,8 +4686,8 @@ class _MeshBehavior:
         }
 
     async def _generate_mesh_from_prompt(
-        self, mesh_config: Dict[str, Any], mesh_data_dir: str, overwrite: bool
-    ) -> Dict[str, Any]:
+        self, mesh_config: dict[str, Any], mesh_data_dir: str, overwrite: bool
+    ) -> dict[str, Any]:
         """Make the mesh a validated request with a prompt describes.
 
         The prompt is read into a request, the request's own keys are added to
@@ -4712,10 +4720,10 @@ class _MeshBehavior:
     @agent_action
     async def generate_mesh(
         self,
-        mesh_config: Dict[str, Any],
+        mesh_config: dict[str, Any],
         mesh_data_dir: str,
         overwrite: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Generate requested mesh.
 
         Without a ``regional`` block the request is for a global mesh, which is
@@ -4942,7 +4950,7 @@ class _MeshBehavior:
         return result
 
     @staticmethod
-    def _requested_resolutions(mesh_config: Dict[str, Any]) -> Dict[str, str]:
+    def _requested_resolutions(mesh_config: dict[str, Any]) -> dict[str, str]:
         """Return a refined request's resolutions as it writes them, by region.
 
         The regions are by their paths, as ``"0.1"``, and the background is
@@ -4961,7 +4969,7 @@ class _MeshBehavior:
         add(mesh_config["refinements"], "")
         return written
 
-    async def _check_overlaps(self, mesh_config: Dict[str, Any]) -> None:
+    async def _check_overlaps(self, mesh_config: dict[str, Any]) -> None:
         """Check on ``compute`` that a refined request's regions can be made together.
 
         Siblings' transitions must not meet, and each child, with its
@@ -4978,7 +4986,7 @@ class _MeshBehavior:
             self._refinement(mesh_config), executor=["compute"]
         )
         try:
-            checked = await asyncio.wrap_future(future)
+            checked = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Checking the refinement regions failed: {e}") from e
         if checked.get("missing"):
@@ -4994,11 +5002,11 @@ class _MeshBehavior:
         self,
         mesh_dir: Path,
         mesh_name: str,
-        mesh_config: Dict[str, Any],
-        identity: Dict[str, Any],
-        ranks: List[int],
+        mesh_config: dict[str, Any],
+        identity: dict[str, Any],
+        ranks: list[int],
         mesh_data_dir: Path,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Make a validated request's mesh and partitions in a new directory.
 
         The record is written last, once everything else is complete. If
@@ -5007,8 +5015,8 @@ class _MeshBehavior:
         """
         regional = mesh_config.get("regional")
         resolution = mesh_config.get("resolution", "120km")
-        result: Dict[str, Any] = {}
-        generated: Optional[Dict[str, Any]] = None
+        result: dict[str, Any] = {}
+        generated: dict[str, Any] | None = None
         complete = False
         try:
             # Install tools before downloading so a failure wastes no download
@@ -5089,10 +5097,10 @@ class _MeshBehavior:
         self,
         mesh_dir: Path,
         mesh_name: str,
-        mesh_config: Dict[str, Any],
-        identity: Dict[str, Any],
-        ranks: List[int],
-    ) -> Dict[str, Any]:
+        mesh_config: dict[str, Any],
+        identity: dict[str, Any],
+        ranks: list[int],
+    ) -> dict[str, Any]:
         """Make a request's mesh again, and put it in place of whatever has its name.
 
         The mesh is made in a new directory beside ``mesh_dir``. Only once it is
@@ -5130,7 +5138,7 @@ class _MeshBehavior:
         def moved(path: str) -> str:
             return str(mesh_dir / Path(path).relative_to(build_dir))
 
-        result: Dict[str, Any] = {
+        result: dict[str, Any] = {
             key: moved(made[key]) for key in ("static", "grid", "graph") if key in made
         }
         if "partitions" in made:
@@ -5165,9 +5173,9 @@ class _MeshBehavior:
         self,
         mesh_dir: Path,
         mesh_name: str,
-        identity: Dict[str, Any],
-        ranks: List[int],
-    ) -> Dict[str, Any]:
+        identity: dict[str, Any],
+        ranks: list[int],
+    ) -> dict[str, Any]:
         """Return an existing mesh a request matches, with the partitions it asks for.
 
         Partitions it lacks, or that another Metis version made, are made. They
@@ -5213,7 +5221,7 @@ class _MeshBehavior:
                 f"Mesh {mesh_name!r} in {mesh_dir.parent} is missing "
                 f"{', '.join(missing)}. {replace}"
             )
-        result: Dict[str, Any] = {kind: str(path) for kind, path in meshes.items()}
+        result: dict[str, Any] = {kind: str(path) for kind, path in meshes.items()}
         result["graph"] = str(graph)
         if ranks:
             made = {

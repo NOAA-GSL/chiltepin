@@ -50,8 +50,8 @@ import re
 import sys
 import time
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
 
 # Unlike 1 and 2, which Python and argparse exit with
 EXIT_MISSING_MAP = 4
@@ -200,7 +200,7 @@ def default_title(mesh: Path) -> str:
     return f"MPAS mesh: {name}"
 
 
-def layer_path(map_data: Path, layer: Tuple[str, str, str]) -> Path:
+def layer_path(map_data: Path, layer: tuple[str, str, str]) -> Path:
     """Return the path cartopy stores a Natural Earth layer at."""
     resolution, category, name = layer
     return (
@@ -223,7 +223,7 @@ def layer_complete(path: Path) -> bool:
     )
 
 
-def layer_url(layer: Tuple[str, str, str]) -> str:
+def layer_url(layer: tuple[str, str, str]) -> str:
     """Return the address a Natural Earth layer is downloaded from."""
     resolution, category, name = layer
     return NATURAL_EARTH_URL.format(resolution=resolution, category=category, name=name)
@@ -233,7 +233,7 @@ def download_map_data(
     map_data: Path,
     attempts: int = 3,
     timeout: float = 60,
-    layers: Sequence[Tuple[str, str, str]] = MAP_LAYERS,
+    layers: Sequence[tuple[str, str, str]] = MAP_LAYERS,
 ) -> None:
     """Download Natural Earth layers to where cartopy finds them in ``map_data``.
 
@@ -338,17 +338,17 @@ def visible_dot(zoom: float) -> float:
     return math.cos(math.asin(corner))
 
 
-def sphere_coastline(zoom: float) -> Tuple[str, str, str]:
+def sphere_coastline(zoom: float) -> tuple[str, str, str]:
     """Return the coastline layer for a sphere at a zoom, finer when zoomed in."""
     return COASTLINE if zoom > DETAILED_COASTLINE_ZOOM else GLOBE_COASTLINE
 
 
-def view_center(lat: Optional[float], lon: Optional[float]) -> Tuple[float, float]:
+def view_center(lat: float | None, lon: float | None) -> tuple[float, float]:
     """Return the view center of a global mesh, by default 0N 0E."""
     return (0.0, 0.0) if lat is None else (float(lat), float(lon))
 
 
-def flat_map_inches(lon_span: float, lat_span: float) -> Tuple[float, float]:
+def flat_map_inches(lon_span: float, lat_span: float) -> tuple[float, float]:
     """Return the size of a flat map, which keeps the shape of the region.
 
     A degree of latitude is drawn as large as a degree of longitude. The map is
@@ -502,8 +502,8 @@ def is_regional(mesh: Path) -> bool:
 
 
 def map_layer(
-    map_data: Path, layer: Tuple[str, str, str], missing: List[Path]
-) -> Optional[Path]:
+    map_data: Path, layer: tuple[str, str, str], missing: list[Path]
+) -> Path | None:
     """Return a map layer's path, or record it as missing and return None."""
     path = layer_path(map_data, layer)
     if layer_complete(path):
@@ -518,8 +518,8 @@ def draw_flat(
     title: str,
     map_data: Path,
     refinement=None,
-    lat_range: Optional[Tuple[float, float]] = None,
-) -> List[Path]:
+    lat_range: tuple[float, float] | None = None,
+) -> list[Path]:
     """Draw a regional mesh on a flat map, and return the missing map layers.
 
     With ``lat_range``, a global mesh's cells between those latitudes are
@@ -670,7 +670,7 @@ def draw_flat(
         )
     ax.set_extent([x_min, x_max, y_min, y_max], crs=projection)
 
-    missing: List[Path] = []
+    missing: list[Path] = []
     lines = [(COASTLINE, "black", 1.0), (BORDERS, "#222222", 1.2)]
     center_lat = float((lat_cell.min() + lat_cell.max()) / 2)
     if shows_states(lon_span, lat_span, center_lat, center_lon):
@@ -826,14 +826,14 @@ def recorded_refinement(mesh: Path):
         return _recorded_refinement(ds)
 
 
-def _lat_lon(vector) -> Tuple[float, float]:
+def _lat_lon(vector) -> tuple[float, float]:
     return (
         math.degrees(math.asin(max(-1.0, min(1.0, vector[2])))),
         math.degrees(math.atan2(vector[1], vector[0])),
     )
 
 
-def sphere_views(args: argparse.Namespace, refinement) -> List[dict]:
+def sphere_views(args: argparse.Namespace, refinement) -> list[dict]:
     """Return the images to draw of a global mesh: their files, views and titles.
 
     A refined mesh, unless a view is given, gets one image per top-level region,
@@ -984,7 +984,7 @@ def zone_outline(region, offset_km: float, view):
     return _on_near_side(points, view)
 
 
-def _tint(color: str, strength: float) -> Tuple[float, float, float]:
+def _tint(color: str, strength: float) -> tuple[float, float, float]:
     import matplotlib.colors
 
     return tuple(1 - strength * (1 - c) for c in matplotlib.colors.to_rgb(color))
@@ -1098,9 +1098,9 @@ def draw_sphere(
     title: str,
     map_data: Path,
     zoom: float,
-    center: Tuple[float, float],
+    center: tuple[float, float],
     refinement=None,
-) -> List[Path]:
+) -> list[Path]:
     """Draw a global mesh on a sphere, and return the missing map layers.
 
     Cell edges fade with each cell's size seen face on, from full at
@@ -1290,7 +1290,7 @@ def draw_sphere(
             if len(piece) > 1 and front[piece[0]]:
                 yield line[piece]
 
-    missing: List[Path] = []
+    missing: list[Path] = []
     path = map_layer(map_data, sphere_coastline(zoom), missing)
     if path is not None:
         for geometry in shpreader.Reader(str(path)).geometries():

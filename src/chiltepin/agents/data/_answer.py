@@ -11,7 +11,7 @@ library and chiltepin's own modules, so the agent process can run it.
 """
 
 import datetime as dt
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chiltepin.agents.data._catalog import format_cycle
@@ -40,7 +40,7 @@ ANSWER_KEYS = (
 )
 
 
-def zone(name: Optional[str]) -> dt.tzinfo:
+def zone(name: str | None) -> dt.tzinfo:
     """Return the time zone a prompt names, by its IANA name, or UTC.
 
     Raises
@@ -136,8 +136,8 @@ def _count(word: str) -> int:
 
 
 def moment(
-    day: Any, hour: Optional[int], timezone: Optional[str], now: dt.datetime
-) -> Tuple[dt.datetime, Optional[str]]:
+    day: Any, hour: int | None, timezone: str | None, now: dt.datetime
+) -> tuple[dt.datetime, str | None]:
     """Return the UTC hour of a day and hour the model read, and its default, if any.
 
     The day is worked out in the time zone, so "yesterday at noon Mountain
@@ -182,8 +182,8 @@ def moment(
 
 
 def request_of(
-    answer: Dict[str, Any], given: Dict[str, Any], now: dt.datetime
-) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    answer: dict[str, Any], given: dict[str, Any], now: dt.datetime
+) -> tuple[dict[str, Any], dict[str, str]]:
     """Return the request a model's answer makes, with the caller's keys, and its defaults.
 
     ``answer`` is the model's answer, as ``_prompt.InputDataAnswer`` has it.
@@ -198,10 +198,10 @@ def request_of(
     ValueError
         If the answer's times are not ones, as ``moment()`` raises.
     """
-    request: Dict[str, Any] = {
+    request: dict[str, Any] = {
         key: answer[key] for key in ANSWER_KEYS if answer.get(key) is not None
     }
-    defaults: Dict[str, str] = {}
+    defaults: dict[str, str] = {}
     # The caller's times are used, if it gives any, so the model's cannot
     # conflict with them
     timed = not any(key in given for key in TIME_KEYS)

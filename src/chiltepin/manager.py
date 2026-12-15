@@ -9,7 +9,7 @@ Chiltepin-specific workflow configuration parameters.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from academy.handle import Handle
 from academy.manager import Manager as AcademyManager
@@ -33,29 +33,29 @@ class Manager(AcademyManager):
 
     async def launch(
         self,
-        agent_class: Type[AgentT],
-        args: Optional[Tuple[Any, ...]] = None,
-        kwargs: Optional[Dict[str, Any]] = None,
-        agent_workflow_config: Optional[Union[str, Path, Dict[str, Any]]] = None,
-        agent_workflow_include: Optional[List[str]] = None,
-        agent_workflow_run_dir: Optional[str] = None,
+        agent_class: type[AgentT],
+        args: tuple[Any, ...] | None = None,
+        kwargs: dict[str, Any] | None = None,
+        agent_workflow_config: str | Path | dict[str, Any] | None = None,
+        agent_workflow_include: list[str] | None = None,
+        agent_workflow_run_dir: str | None = None,
         **manager_kwargs: Any,
     ) -> Handle[AgentT]:
         """Launch an agent, supporting chiltepin-specific configuration.
 
         Parameters
         ----------
-        agent_class : Type[AgentT]
+        agent_class : type[AgentT]
             The agent class to launch
-        args : Optional[Tuple[Any, ...]]
+        args : tuple[Any, ...] | None
             Tuple of positional arguments for agent __init__ (behavior logic only)
-        kwargs : Optional[Dict[str, Any]]
+        kwargs : dict[str, Any] | None
             Dict of keyword arguments for agent __init__ (behavior logic only)
-        agent_workflow_config : Optional[Union[str, Path, Dict[str, Any]]]
+        agent_workflow_config : str | Path | dict[str, Any] | None
             Workflow configuration dict or path (chiltepin agents only)
-        agent_workflow_include : Optional[List[str]]
+        agent_workflow_include : list[str] | None
             Optional list of executor labels for workflow (chiltepin agents only)
-        agent_workflow_run_dir : Optional[str]
+        agent_workflow_run_dir : str | None
             Optional run directory for workflow (chiltepin agents only).
             **Important**: When launching multiple agents on shared filesystems,
             provide unique run_dir values to avoid Parsl directory collisions.

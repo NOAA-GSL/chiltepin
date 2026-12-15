@@ -9,7 +9,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, Optional, Union
 
 import yaml
 
@@ -231,7 +230,7 @@ def get_chiltepin_app() -> GlobusApp:
     return app
 
 
-def login(*, interactive: bool = True) -> Dict[str, Union[Client, TransferClient]]:
+def login(*, interactive: bool = True) -> dict[str, Client | TransferClient]:
     """Log in to the Chiltepin app
 
     This initiates the Globus login flow to log the user in to the Globus compute
@@ -253,7 +252,7 @@ def login(*, interactive: bool = True) -> Dict[str, Union[Client, TransferClient
     Returns
     -------
 
-    Dict[str, Client | TransferClient]
+    dict[str, Client | TransferClient]
         Authenticated clients under the "compute" and "transfer" keys.
 
     Raises
@@ -304,8 +303,8 @@ def logout():
 
 def configure(
     name: str,
-    config_dir: Optional[str] = None,
-    timeout: Optional[float] = None,
+    config_dir: str | None = None,
+    timeout: float | None = None,
 ) -> bool:
     """Configure a Globus Compute Endpoint
 
@@ -446,8 +445,8 @@ def configure(
 
 
 def show(
-    config_dir: Optional[str] = None,
-) -> Dict[str, Dict[str, Optional[str]]]:
+    config_dir: str | None = None,
+) -> dict[str, dict[str, str | None]]:
     """Return a dictionary of configured Globus Compute Endpoints
 
     This returns endpoint information in a dict with keys corresponding to
@@ -463,7 +462,7 @@ def show(
     Returns
     -------
 
-    Dict[str, Dict[str, Optional[str]]]
+    dict[str, dict[str, str | None]]
     """
     _check_endpoint_management_available()
 
@@ -477,7 +476,7 @@ def show(
 
 def exists(
     name: str,
-    config_dir: Optional[str] = None,
+    config_dir: str | None = None,
 ) -> bool:
     """Return True if the endpoint exists, otherwise False
 
@@ -505,7 +504,7 @@ def exists(
 
 def is_running(
     name: str,
-    config_dir: Optional[str] = None,
+    config_dir: str | None = None,
 ) -> bool:
     """Return True if the endpoint is running, otherwise False
 
@@ -536,8 +535,8 @@ def is_running(
 
 def is_online(
     name: str,
-    config_dir: Optional[str] = None,
-    compute_client: Optional[Client] = None,
+    config_dir: str | None = None,
+    compute_client: Client | None = None,
 ) -> bool:
     """Return True if the endpoint is online to the Compute service.
 
@@ -616,8 +615,8 @@ def _link_token_store(config_dir: str) -> None:
 
 def start(
     name: str,
-    config_dir: Optional[str] = None,
-    timeout: Optional[float] = None,
+    config_dir: str | None = None,
+    timeout: float | None = None,
 ):
     """Start the specified Globus Compute Endpoint
 
@@ -726,8 +725,8 @@ def start(
 
 def stop(
     name: str,
-    config_dir: Optional[str] = None,
-    timeout: Optional[float] = None,
+    config_dir: str | None = None,
+    timeout: float | None = None,
 ):
     """Stop the specified Globus Compute Endpoint
 
@@ -791,8 +790,8 @@ def stop(
 
 def delete(
     name: str,
-    config_dir: Optional[str] = None,
-    timeout: Optional[float] = None,
+    config_dir: str | None = None,
+    timeout: float | None = None,
 ):
     """Delete the specified Globus Compute Endpoint
 

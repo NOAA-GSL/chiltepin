@@ -13,7 +13,7 @@ process can run it.
 import datetime as dt
 import os
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from chiltepin.agents.data._catalog import (
     check_template,
@@ -52,8 +52,8 @@ STORE_KEYS = frozenset(("name", "url", "path", "file_names"))
 
 
 def plan(
-    request: Dict[str, Any], catalog: Dict[str, Dict[str, Any]], now: dt.datetime
-) -> Dict[str, Any]:
+    request: dict[str, Any], catalog: dict[str, dict[str, Any]], now: dt.datetime
+) -> dict[str, Any]:
     """Check a request and return the files it needs, by cycle.
 
     ``now`` is the current UTC time, which decides which cycles have run and
@@ -151,7 +151,7 @@ def plan(
             )
         )
 
-    checked: Dict[str, Any] = {
+    checked: dict[str, Any] = {
         "source": name,
         "grid": grid_name,
         "ics_or_lbcs": "both" if len(roles) == 2 else roles[0],
@@ -164,7 +164,7 @@ def plan(
     return {**checked, "cycles": cycles}
 
 
-def _source(request: Dict[str, Any], catalog: Dict[str, Dict[str, Any]]):
+def _source(request: dict[str, Any], catalog: dict[str, dict[str, Any]]):
     """Return the source a request names, by its name in the catalog."""
     wanted = request.get("source", "GFS")
     name = _named(wanted, catalog)
@@ -173,7 +173,7 @@ def _source(request: Dict[str, Any], catalog: Dict[str, Dict[str, Any]]):
     raise ValueError(f"Unknown source {wanted!r}. Known sources: {', '.join(catalog)}")
 
 
-def _roles(value: Any) -> List[str]:
+def _roles(value: Any) -> list[str]:
     """Return the roles ``ics_or_lbcs`` asks for, ``ics`` before ``lbcs``."""
     if value is None:
         raise ValueError(
@@ -190,8 +190,8 @@ def _roles(value: Any) -> List[str]:
 
 
 def _whole(
-    request: Dict[str, Any], key: str, low: int, default: Optional[int] = None
-) -> Optional[int]:
+    request: dict[str, Any], key: str, low: int, default: int | None = None
+) -> int | None:
     """Return a whole number of hours of a request, at least ``low``, or ``default``."""
     if key not in request:
         return default
@@ -206,9 +206,9 @@ def _whole(
 def _check_hours(
     name: str,
     grid_name: str,
-    grid: Dict[str, Any],
+    grid: dict[str, Any],
     role: str,
-    hours: List[int],
+    hours: list[int],
     cycle_hour: int,
     run: dt.datetime,
 ) -> None:
@@ -261,8 +261,8 @@ def _output_path(value: Any) -> str:
 
 
 def _stores(
-    name: str, source: Dict[str, Any], grid: Dict[str, Any], value: Any
-) -> List[Any]:
+    name: str, source: dict[str, Any], grid: dict[str, Any], value: Any
+) -> list[Any]:
     """Return the stores to try, in order: those a request gives, or the catalog's.
 
     Each is the name of one of the catalog's stores, or a store the request
@@ -277,7 +277,7 @@ def _stores(
             f"stores with a url or path, got {value!r}"
         )
     known = ", ".join(source["stores"])
-    stores: List[Any] = []
+    stores: list[Any] = []
     for number, wanted in enumerate(value, 1):
         if isinstance(wanted, dict):
             stores.append(_own_store(wanted, number, grid))
@@ -295,7 +295,7 @@ def _stores(
     return stores
 
 
-def _own_store(store: Dict[str, Any], number: int, grid: Dict[str, Any]) -> Dict:
+def _own_store(store: dict[str, Any], number: int, grid: dict[str, Any]) -> dict:
     """Return a store a request gives itself, checked, with its defaults.
 
     It has a ``url``, starting with ``http://`` or ``https://``, or an
@@ -353,7 +353,7 @@ def _own_store(store: Dict[str, Any], number: int, grid: Dict[str, Any]) -> Dict
     return {"name": label.strip(), kind: place, "file_names": list(names)}
 
 
-def _named(value: Any, names: Dict[str, Any]) -> Optional[str]:
+def _named(value: Any, names: dict[str, Any]) -> str | None:
     """Return the name in ``names`` that ``value`` is, in any case, or None."""
     if isinstance(value, str):
         for name in names:
@@ -362,7 +362,7 @@ def _named(value: Any, names: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _cycles(request: Dict[str, Any]) -> List[dt.datetime]:
+def _cycles(request: dict[str, Any]) -> list[dt.datetime]:
     """Return the run's cycles: one ``yyyymmddhh``, or the range's."""
     ranged = [key for key in _RANGE_KEYS if key in request]
     if "yyyymmddhh" in request:
@@ -401,7 +401,7 @@ def _cycles(request: Dict[str, Any]) -> List[dt.datetime]:
     return [first + dt.timedelta(hours=frequency * step) for step in range(count)]
 
 
-def _cycle(request: Dict[str, Any], key: str) -> dt.datetime:
+def _cycle(request: dict[str, Any], key: str) -> dt.datetime:
     """Return a cycle of a request, written as ``YYYYMMDDHH``, as text or a number."""
     value = request[key]
     text = (
@@ -416,19 +416,19 @@ def _cycle(request: Dict[str, Any], key: str) -> dt.datetime:
 def _cycle_files(
     cycle: dt.datetime,
     source_cycle: dt.datetime,
-    roles: List[str],
-    hours: Dict[str, List[int]],
-    grid: Dict[str, Any],
-    source: Dict[str, Any],
-    stores: List[Any],
+    roles: list[str],
+    hours: dict[str, list[int]],
+    grid: dict[str, Any],
+    source: dict[str, Any],
+    stores: list[Any],
     output: str,
     now: dt.datetime,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Return the files of one cycle, and the stores that cannot have them."""
     # For each store that may have the cycle, its kind, the template of the
     # directory of its files, and those of its file names
-    places: Dict[str, tuple] = {}
-    skipped: Dict[str, str] = {}
+    places: dict[str, tuple] = {}
+    skipped: dict[str, str] = {}
     for store in stores:
         if isinstance(store, dict):
             if "url" in store:

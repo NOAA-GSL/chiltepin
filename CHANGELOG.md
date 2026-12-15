@@ -235,6 +235,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `agent_workflow_config`, `agent_workflow_include` and `agent_workflow_run_dir`
 - **Shutdown Warning**: Manager shutdown no longer warns that it canceled pending Parsl tasks.
   Parsl cannot cancel them, so shutdown waits for them
+- **Cancelled Actions**: A cancelled agent action waits for its running Parsl tasks to end
+  before it raises the cancellation, so it keeps its locks until then, and a new call cannot
+  start a run beside them. Parsl cannot cancel the tasks, which run to their end either way
 - **Workflow Logger Test**: Fixed a bug in the workflow logger cleanup test
 
 [Unreleased]: https://github.com/NOAA-GSL/chiltepin/compare/v0.1.7...HEAD

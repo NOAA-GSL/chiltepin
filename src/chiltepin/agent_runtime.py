@@ -8,7 +8,7 @@ of setting up Academy Manager with ParslPoolExecutors and HttpExchangeFactory.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 from academy.exchange.cloud.client import HttpExchangeFactory
 from academy.exchange.cloud.scopes import AcademyExchangeScopes
@@ -41,7 +41,7 @@ class AgentRuntime:
     ----------
     workflow : Workflow
         The Workflow instance to use for executing tasks and agents
-    exchange_address : Optional[str]
+    exchange_address : str | None
         The exchange server address. If None (default), academy's built-in
         default exchange URL is used, which matches the API version of the
         installed academy release.
@@ -72,7 +72,7 @@ class AgentRuntime:
     def __init__(
         self,
         workflow: Workflow,
-        exchange_address: Optional[str] = None,
+        exchange_address: str | None = None,
         auth_method: str = "globus",
     ) -> None:
         """Initialize the AgentRuntime.
@@ -81,7 +81,7 @@ class AgentRuntime:
         ----------
         workflow : Workflow
             The Workflow instance with started dfk
-        exchange_address : Optional[str]
+        exchange_address : str | None
             The exchange server address. If None (default), academy's built-in
             default exchange URL is used, which matches the API version of the
             installed academy release.
@@ -97,7 +97,7 @@ class AgentRuntime:
         self.workflow = workflow
         self.exchange_address = exchange_address
         self.auth_method = auth_method
-        self._executors: Optional[Dict[str, ParslPoolExecutor]] = None
+        self._executors: dict[str, ParslPoolExecutor] | None = None
 
     def _create_executors(self) -> None:
         """Create ParslPoolExecutors for all executors in the running workflow."""
@@ -143,7 +143,7 @@ class AgentRuntime:
         # (Academy 0.5.0 moved the public exchange to a versioned "/v1" URL;
         # hardcoding the old unversioned address makes the server reject
         # messages with 400 Bad Request.)
-        factory_kwargs: Dict[str, Any] = {"auth_method": self.auth_method}
+        factory_kwargs: dict[str, Any] = {"auth_method": self.auth_method}
         if self.auth_method == "globus":
             app = get_chiltepin_app()
             if app.login_required():
@@ -169,7 +169,7 @@ class AgentRuntime:
         )
 
     @property
-    def executors(self) -> Optional[Dict[str, ParslPoolExecutor]]:
+    def executors(self) -> dict[str, ParslPoolExecutor] | None:
         """Access the created ParslPoolExecutors.
 
         Returns None if executors haven't been created yet.

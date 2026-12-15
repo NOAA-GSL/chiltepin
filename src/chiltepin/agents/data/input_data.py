@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Find and stage the input data of model runs, from GFS, HRRR or RAP."""
 
-import asyncio
 import datetime as dt
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import parsl
 from parsl.errors import NoDataFlowKernelError
 
 import chiltepin
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.data import _answer, _catalog, _http, _request, _stage
 from chiltepin.tasks import python_task
 
@@ -86,7 +86,7 @@ class _InputDataBehavior:
         return dt.datetime.now(dt.UTC)
 
     @staticmethod
-    def _configured_resources() -> Optional[set]:
+    def _configured_resources() -> set | None:
         """Return the names of the resources the workflow defines.
 
         Returns None if no workflow is loaded in this process, in which case
@@ -121,11 +121,11 @@ class _InputDataBehavior:
     @python_task
     def _find_files(
         self,
-        candidates: List[List[Dict[str, str]]],
+        candidates: list[list[dict[str, str]]],
         timeout: float,
         user_agent: str,
         connections: int,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Find which store has each file, on ``service``, as ``_http.find()`` does."""
         return _http.find(candidates, timeout, user_agent, connections)
 
@@ -134,9 +134,9 @@ class _InputDataBehavior:
         self,
         prompt: str,
         model: str,
-        reasoning_effort: Optional[str],
-        correction: Optional[List[Any]] = None,
-    ) -> Dict[str, Any]:
+        reasoning_effort: str | None,
+        correction: list[Any] | None = None,
+    ) -> dict[str, Any]:
         """Read a prompt with the model, on ``service``, as ``_prompt.read()`` does.
 
         Returns ``{"answer": ...}``, or ``{"error": ...}``, since the exception
@@ -161,9 +161,9 @@ class _InputDataBehavior:
         self,
         prompt: str,
         model: str,
-        reasoning_effort: Optional[str],
-        correction: Optional[List[Any]] = None,
-    ) -> Dict[str, Any]:
+        reasoning_effort: str | None,
+        correction: list[Any] | None = None,
+    ) -> dict[str, Any]:
         """Return the model's answer to a prompt, read on ``service``.
 
         Raises
@@ -176,14 +176,14 @@ class _InputDataBehavior:
             prompt, model, reasoning_effort, correction, executor=["service"]
         )
         try:
-            read = await asyncio.wrap_future(future)
+            read = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Reading the prompt failed: {e}") from e
         if "error" in read:
             raise RuntimeError(f"Reading the prompt failed: {read['error']}")
         return read["answer"]
 
-    async def _request_from_prompt(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _request_from_prompt(self, request: dict[str, Any]) -> dict[str, Any]:
         """Return the request a request with a prompt makes, planned.
 
         The model reads the prompt, the request is made from its answer, with
@@ -267,7 +267,7 @@ class _InputDataBehavior:
         return result
 
     def _made(
-        self, answer: Dict[str, Any], given: Dict[str, Any], now: dt.datetime
+        self, answer: dict[str, Any], given: dict[str, Any], now: dt.datetime
     ) -> tuple:
         """Return the request a model's answer makes, its defaults, and its plan.
 
@@ -293,8 +293,8 @@ class _InputDataBehavior:
 
     @agent_action
     async def input_data_request_from_prompt(
-        self, prompt: str, model: str, reasoning_effort: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, prompt: str, model: str, reasoning_effort: str | None = None
+    ) -> dict[str, Any]:
         """Return the request for a run's input data a prompt describes.
 
         An LLM reads the prompt on the ``service`` resource, such as "data to
@@ -343,7 +343,7 @@ class _InputDataBehavior:
         )
         return {key: value for key, value in made.items() if key != "plan"}
 
-    async def _planned(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def _planned(self, request: dict[str, Any]) -> dict[str, Any]:
         """Return a request's plan, reading its prompt first if it has one.
 
         A plan from a prompt also has the ``request`` it made and its
@@ -367,17 +367,17 @@ class _InputDataBehavior:
     @python_task
     def _stage_files(
         self,
-        cycles: List[Dict[str, Any]],
-        header: Dict[str, Any],
+        cycles: list[dict[str, Any]],
+        header: dict[str, Any],
         overwrite: bool,
         timeout: float,
         user_agent: str,
         connections: int,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Stage every run's files, on ``service``, as ``_stage.stage()`` does."""
         return _stage.stage(cycles, header, overwrite, timeout, user_agent, connections)
 
-    async def _ask_stores(self, result: Dict[str, Any]) -> None:
+    async def _ask_stores(self, result: dict[str, Any]) -> None:
         """Ask the stores which has each file of a plan, on ``service``.
 
         Each file gets the answer of ``_http.find()``, and ``result`` gets
@@ -397,7 +397,7 @@ class _InputDataBehavior:
             executor=["service"],
         )
         try:
-            found = await asyncio.wrap_future(future)
+            found = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Asking the stores for the files failed: {e}") from e
         unavailable = []
@@ -420,8 +420,8 @@ class _InputDataBehavior:
 
     @agent_action
     async def resolve_input_data(
-        self, request: Dict[str, Any], check: bool = True
-    ) -> Dict[str, Any]:
+        self, request: dict[str, Any], check: bool = True
+    ) -> dict[str, Any]:
         """Return the files a request for a run's input data needs, without fetching them.
 
         Parameters
@@ -505,10 +505,10 @@ class _InputDataBehavior:
     @agent_action
     async def fetch_input_data(
         self,
-        request: Dict[str, Any],
+        request: dict[str, Any],
         overwrite: bool = False,
         allow_incomplete: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Stage the files a request for a run's input data needs.
 
         The request is resolved as ``resolve_input_data()`` resolves it, and
@@ -591,7 +591,7 @@ class _InputDataBehavior:
             executor=["service"],
         )
         try:
-            staged = await asyncio.wrap_future(future)
+            staged = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Staging the files failed: {e}") from e
 
