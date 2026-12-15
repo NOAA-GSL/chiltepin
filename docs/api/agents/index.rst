@@ -9,6 +9,7 @@ For deployment instructions and examples, see :doc:`../../built_in_agents/index`
 
    mpas_mesh
    mpas_model
+   mpassit
    mpas_experiment
    input_data
    wps

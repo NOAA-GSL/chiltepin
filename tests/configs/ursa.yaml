@@ -21,6 +21,7 @@ mpi:
     - "module load cmake"
     - "module load netcdf-fortran"
     - "module load parallel-netcdf"
+    - "module load esmf"
     - "export CHILTEPIN_MPIF90=$MPIF90"
 service:
   mpi: False

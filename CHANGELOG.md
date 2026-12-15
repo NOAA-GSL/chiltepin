@@ -171,6 +171,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
     arguments, and its result or error, for tools to read. A failed run's error gives both
     paths
+- **MPASSIT Agent**: New built-in agent, `chiltepin.agents.mpas.MPASSITAgent`, that builds
+  MPASSIT and interpolates an MPAS forecast to a regular grid with it, in WRF's form, for UPP
+  - `install_mpassit` downloads MPASSIT on the `service` resource and builds it on the
+    `compute` resource with its CMake build, which needs ESMF, in a directory the caller gives,
+    such as an experiment's own. It builds NOAA-GSL's `gsl/develop` at `58fc18d`, from
+    `christopherwharrop-noaa/MPASSIT` at `5c2d9ec`, which fixes the staggered `V` wind's
+    unmapped points that `gsl/develop` leaves missing
+  - `run_mpassit` runs MPASSIT on the `mpi` resource for each time a forecast wrote a history
+    and a diagnostics file, at once, through uwtools' MPASSIT driver. MPASSIT's variable lists
+    leave out the variables the forecast's files do not have. A regional mesh's default target
+    grid is a Lambert conformal grid inside the mesh's interior cells, at its finest spacing,
+    and a global mesh's a global latitude-longitude grid, and a request can give its own,
+    which is checked before anything is built. The
+    record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
+    is reused
+- **ESMF in Test Configurations**: The test platform configurations load spack-stack's `esmf`
+  module, which MPASSIT is built and run with
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on
