@@ -272,17 +272,22 @@ def launch_model_agent(config_file, mesh_test_directory):
 def launch_mpas_experiment(config_file, mesh_test_directory):
     """Return a function that launches an MPAS ExperimentAgent and its step agents.
 
-    One manager launches the mesh, input data, WPS and model agents, each with
-    the platform's resources its tasks run on, and an ExperimentAgent with
-    their handles, since Parsl allows one loaded configuration at a time. The
-    launch gives a dict of the handles: ``experiment``, ``mesh``, ``data``,
-    ``wps`` and ``model``. Each agent has its own run directory, named after
+    One manager launches the mesh, input data, WPS, model and MPASSIT agents,
+    each with the platform's resources its tasks run on, and an
+    ExperimentAgent with their handles, since Parsl allows one loaded
+    configuration at a time. The launch gives a dict of the handles:
+    ``experiment``, ``mesh``, ``data``, ``wps``, ``model`` and ``mpassit``. Each agent has its own run directory, named after
     the launch's ``tag``, in ``mesh_test_directory``.
     """
     import chiltepin.configure
     from chiltepin import AgentRuntime, Workflow
     from chiltepin.agents.data import InputDataAgent
-    from chiltepin.agents.mpas import ExperimentAgent, MeshAgent, ModelAgent
+    from chiltepin.agents.mpas import (
+        ExperimentAgent,
+        MeshAgent,
+        ModelAgent,
+        MPASSITAgent,
+    )
     from chiltepin.agents.wps import WPSAgent
 
     directory = mesh_test_directory
@@ -333,6 +338,9 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                     "model": await start(
                         "model", ModelAgent, ("service", "compute", "mpi")
                     ),
+                    "mpassit": await start(
+                        "mpassit", MPASSITAgent, ("service", "compute", "mpi")
+                    ),
                 }
                 agents["experiment"] = await start(
                     "experiment",
@@ -342,6 +350,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                     input_data_agent=agents["data"],
                     wps_agent=agents["wps"],
                     model_agent=agents["model"],
+                    mpassit_agent=agents["mpassit"],
                 )
                 yield agents
 

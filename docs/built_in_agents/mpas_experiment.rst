@@ -3,8 +3,8 @@ MPAS Experiment Agent
 
 ``chiltepin.agents.mpas.ExperimentAgent`` runs an MPAS forecast from end to
 end. It runs no programs itself: it calls the actions of the agents of each
-step, a :doc:`mpas_mesh`, an :doc:`input_data`, a :doc:`wps` and a
-:doc:`mpas_model`, through their handles, and makes each step's request from
+step, a :doc:`mpas_mesh`, an :doc:`input_data`, a :doc:`wps`, a
+:doc:`mpas_model` and an :doc:`mpassit`, through their handles, and makes each step's request from
 the experiment's spec and the steps before it, so the steps agree on the
 mesh, the times and the directories.
 
@@ -15,17 +15,19 @@ Requirements
 
 * Chiltepin installed in the agent's execution environment. The agent needs
   no extra and no resources of its own.
-* Launched mesh, input data, WPS and model agents, with the resources their
-  steps need, as their pages describe. The model agent needs the ``mpi``
-  resource, and the ``mpas`` extra, for its forecast.
+* Launched mesh, input data, WPS, model and MPASSIT agents, with the
+  resources their steps need, as their pages describe. The model agent needs
+  the ``mpi`` resource, and the ``mpas`` extra, for its forecast, and the
+  MPASSIT agent the ``mpi`` resource, the ``mpas`` extra and ESMF.
 * The experiment's directory at the same path on every agent and resource.
 
 Launch Arguments
 ----------------
 
-``mesh_agent``, ``input_data_agent``, ``wps_agent``, ``model_agent``
-   Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent`` and
-   ``ModelAgent``, which the manager that launched them gives. They can be
+``mesh_agent``, ``input_data_agent``, ``wps_agent``, ``model_agent``, ``mpassit_agent``
+   Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent``,
+   ``ModelAgent`` and ``MPASSITAgent``, which the manager that launched them
+   gives. They can be
    launched by the same manager, as in `Deployment Example`_.
 
 Actions
@@ -52,9 +54,9 @@ The spec has these keys:
    made whether it is ``regional``: a regional mesh needs lateral boundary
    conditions, and a global one does not. The mesh agent's
    ``mesh_config_from_prompt`` makes the request from a prompt, as its
-   ``mesh_config``. Its ``ranks`` gets ``ics_ranks``, ``lbcs_ranks`` and
-   ``forecast_ranks``, besides any it gives, so the mesh agent partitions the
-   mesh for every step when it makes it.
+   ``mesh_config``. Its ``ranks`` gets ``ics_ranks``, ``lbcs_ranks``,
+   ``forecast_ranks`` and ``mpassit_ranks``, besides any it gives, so the mesh
+   agent partitions the mesh for every step when it makes it.
 
 ``input_data``
    Optionally, the ``source``, ``grid``, ``stores`` and ``time_offset_hours``
@@ -74,10 +76,11 @@ The spec has these keys:
 ``history_interval_hours``, ``diagnostics_interval_hours``, ``time_step``
    Optionally, as for the model agent's ``forecast``.
 
-``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``
+``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``, ``mpassit_ranks``
    The MPI ranks of the initial conditions, by default 1, of the lateral
-   boundary conditions, by default ``ics_ranks``, and of the forecast, by
-   default 1. The forecast usually has many more than the conditions.
+   boundary conditions, by default ``ics_ranks``, of the forecast, by default
+   1, and of each time MPASSIT interpolates, by default 1. The forecast
+   usually has many more than the others.
 
 Each step runs as soon as the steps it needs are done, with their results,
 so independent branches go on at once:
@@ -85,7 +88,7 @@ so independent branches go on at once:
 .. code-block:: text
 
    mesh ─────────> static ──┐
-                            ├──> ics ──> lbcs ──> forecast
+                            ├──> ics ──> lbcs ──> forecast ──> mpassit
    input_data ───> ungrib ──┘     │                  ^
                                   └──────────────────┘
 
@@ -102,8 +105,11 @@ so independent branches go on at once:
 * ``lbcs``: on a regional mesh, once the initial conditions are made, in
   ``<cycle>/make_lbcs``.
 * ``forecast``: once its conditions are made, in ``<cycle>/forecast``.
+* ``mpassit``: once the forecast is done, its history times on a regular
+  grid, in WRF's form, which UPP reads, in ``<cycle>/mpassit``, on the target
+  grid MPASSIT's agent derives from the mesh.
 
-MPAS and WPS are built in the experiment's ``tools``. Each step's agent
+MPAS, WPS and MPASSIT are built in the experiment's ``tools``. Each step's agent
 reuses what it made for the same request, so running an experiment again
 does only the steps that are not done, and a rerun after a failure starts
 again at the steps that did not finish. Runs of one cycle's experiment by one
@@ -164,7 +170,12 @@ manager, from a platform configuration that has ``service``, ``compute`` and
    import chiltepin.configure
    from chiltepin import AgentRuntime, Workflow
    from chiltepin.agents.data import InputDataAgent
-   from chiltepin.agents.mpas import ExperimentAgent, MeshAgent, ModelAgent
+   from chiltepin.agents.mpas import (
+       ExperimentAgent,
+       MeshAgent,
+       ModelAgent,
+       MPASSITAgent,
+   )
    from chiltepin.agents.wps import WPSAgent
 
 
@@ -199,6 +210,9 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                        "model_agent": await start(
                            ModelAgent, ("service", "compute", "mpi")
                        ),
+                       "mpassit_agent": await start(
+                           MPASSITAgent, ("service", "compute", "mpi")
+                       ),
                    },
                )
                result = await experiment.run_experiment(
@@ -226,6 +240,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                    }
                )
                print(result["steps"]["forecast"]["result"]["history"])
+               print(result["steps"]["mpassit"]["result"]["outputs"])
 
 
    asyncio.run(main())

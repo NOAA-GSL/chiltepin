@@ -156,15 +156,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     extra for it
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
 - **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
-  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
-  and model agents
+  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS,
+  model and MPASSIT agents
   - `run_experiment` makes the mesh, stages the GFS data, makes the static fields beside the
     mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
-    lateral boundary conditions, and runs the forecast, each step as soon as the steps it needs
-    are done, so the mesh's branch and the data's go on at once. It makes each step's request
-    from the spec and the results of the steps it needs. The initial and boundary conditions
-    and the forecast each have their own MPI ranks, `ics_ranks`, `lbcs_ranks` and
-    `forecast_ranks`, which the mesh is partitioned for. A step whose needed step failed is
+    lateral boundary conditions, runs the forecast, and interpolates it to a regular grid with
+    MPASSIT, each step as soon as the steps it needs are done, so the mesh's branch and the
+    data's go on at once. It makes each step's request from the spec and the results of the
+    steps it needs. The initial and boundary conditions, the forecast and MPASSIT each have
+    their own MPI ranks, `ics_ranks`, `lbcs_ranks`, `forecast_ranks` and `mpassit_ranks`,
+    which the mesh is partitioned for. A step whose needed step failed is
     skipped. Each step's agent reuses what it has done, so an experiment run again does only
     what is not done
   - `<cycle>/experiment.log` logs each step's events as they happen, and
