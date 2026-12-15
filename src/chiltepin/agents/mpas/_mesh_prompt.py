@@ -803,7 +803,7 @@ def refinement_labels(answer: MeshPromptResponse) -> dict[str, str]:
 def ask(
     prompt: str,
     model: str,
-    timeout: float = 120,
+    timeout: float = 300,
     reasoning_effort: str | None = None,
     correction: tuple[MeshPromptResponse, str] | None = None,
     fix: str = "with place names that fix this",
