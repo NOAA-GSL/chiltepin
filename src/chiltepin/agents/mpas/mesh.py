@@ -3655,7 +3655,7 @@ class _MeshBehavior:
             the region's diameter.
         reasoning_effort : str, optional
             How much the model reasons before answering, passed to litellm,
-            such as ``"none"`` to turn reasoning off for Ollama's Qwen and
+            such as ``"none"`` to turn reasoning off for Ollama's
             Gemma models, or ``"low"`` for GPT-OSS. Reasoning is slow without
             a GPU. By default the model's own setting is used.
 

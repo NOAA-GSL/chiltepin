@@ -52,13 +52,13 @@ def ask(
 
     ``system`` is the system prompt, which says what to answer and how.
     ``model`` is a litellm model string, such as
-    ``bedrock/us.anthropic.claude-sonnet-5-5`` or ``ollama_chat/qwen3:8b``.
+    ``bedrock/us.anthropic.claude-sonnet-5-5`` or ``ollama_chat/gpt-oss:20b``.
     Models that cannot be made to call a tool, as some Bedrock models cannot,
     are asked to, which ``drop_params`` lets litellm do.
 
     ``reasoning_effort``, if given, is passed to litellm, which sets how much
     a model reasons before answering. ``"none"`` turns reasoning off for
-    Ollama's Qwen and Gemma models, and ``"low"`` keeps it short for GPT-OSS,
+    Ollama's Gemma models, and ``"low"`` keeps it short for GPT-OSS,
     which cannot turn it off. Reasoning is slow without a GPU. Providers that
     do not take it drop it.
 

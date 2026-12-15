@@ -210,10 +210,10 @@ frontend with ``.github/scripts/start-ollama.sh``:
 
 .. code-block:: console
 
-   $ .github/scripts/start-ollama.sh ~/ollama qwen3:8b <version> <sha256>
+   $ .github/scripts/start-ollama.sh ~/ollama gpt-oss:20b <version> <sha256> <python> low
    $ CHILTEPIN_TEST_LLM_ENV=~/ollama/ollama.env \
      CHILTEPIN_TEST_LLM_MODEL=ollama_chat/chiltepin-test \
-     CHILTEPIN_TEST_LLM_REASONING=none \
+     CHILTEPIN_TEST_LLM_REASONING=low \
      pytest --config=tests/configs/docker.yaml tests/test_mpas_mesh_from_prompt.py
 
 The Ollama version and its checksum are in ``.github/workflows/test-suite.yaml``.

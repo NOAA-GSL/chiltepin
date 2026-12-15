@@ -9,7 +9,7 @@
 #
 #   DIR        where Ollama, its models and its logs are kept, on the home
 #              volume every node shares
-#   MODEL      the Ollama model to test with, such as qwen3:8b
+#   MODEL      the Ollama model to test with, such as gpt-oss:20b
 #   VERSION    the Ollama release, such as 0.40.16
 #   SHA256     that release's checksum for ollama-linux-amd64.tar.zst
 #   PYTHON     optionally, a Python with chiltepin[llm], which reads a first

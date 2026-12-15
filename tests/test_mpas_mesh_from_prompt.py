@@ -14,7 +14,7 @@ any. For example, with a Bedrock API key::
     $ CHILTEPIN_TEST_LLM_ENV=~/.config/chiltepin/bedrock.env pytest \\
         tests/test_mpas_mesh_from_prompt.py --config=tests/configs/docker.yaml
 
-CI tests with qwen3:8b in Ollama, which needs no credentials, as
+CI tests with gpt-oss:20b in Ollama, which needs no credentials, as
 ``.github/scripts/start-ollama.sh`` starts it. The prompts name what they ask
 for, and the checks accept any sound reading of them, so a small model passes.
 
