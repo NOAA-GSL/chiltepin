@@ -23,6 +23,7 @@ from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.mpas import _global_mesh, _refinement
 from chiltepin.agents.mpas._geo_lookup import BOUNDARY_LAYERS
 from chiltepin.agents.mpas._mesh_quality import format_lines
@@ -1571,9 +1572,11 @@ class _MeshBehavior:
             stderr=str(self.log_dir / f"{log_name}_{second}.stderr"),
             inputs=[download_future],
         )
+        # The build runs once the download ends, even if the wait is
+        # cancelled, so a cancelled wait waits for it too
         for stage, future in ((first, download_future), (second, build_future)):
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future, also=[build_future])
             except BashExitFailure as e:
                 raise RuntimeError(
                     f"{label} {stage} failed (exit {e.exitcode}), "
@@ -2970,10 +2973,14 @@ class _MeshBehavior:
             )
             for rank in ranks
         ]
-        results = await asyncio.gather(
-            *[asyncio.wrap_future(future) for future in futures],
-            return_exceptions=True,
-        )
+        # In turn, since they all run already, with those after each in its
+        # also, so a cancelled wait waits for every one still running
+        results: list[Any] = []
+        for index, future in enumerate(futures):
+            try:
+                results.append(await wait_for_task(future, also=futures[index + 1 :]))
+            except Exception as e:
+                results.append(e)
         for rank, result in zip(ranks, results):
             if isinstance(result, BashExitFailure):
                 raise RuntimeError(
@@ -3344,7 +3351,7 @@ class _MeshBehavior:
         )
         try:
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future)
             except BashExitFailure as e:
                 if e.exitcode == EXIT_VIEW_OF_REGIONAL_MESH:
                     raise ValueError(
@@ -3508,7 +3515,7 @@ class _MeshBehavior:
         self._require_resources("Checking mesh quality", "compute")
         future = self._check_quality(str(mesh), resolution_km, executor=["compute"])
         try:
-            result = await asyncio.wrap_future(future)
+            result = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Checking the mesh failed: {e}") from None
         if "error" in result:
@@ -3801,7 +3808,7 @@ class _MeshBehavior:
             executor=["service"],
         )
         try:
-            again = await asyncio.wrap_future(future)
+            again = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Merging refinements failed: {e}") from None
         if "error" in again:
@@ -3855,7 +3862,7 @@ class _MeshBehavior:
             prompt, model, buffer_km, reasoning_effort, executor=["service"], **options
         )
         try:
-            result = await asyncio.wrap_future(future)
+            result = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Reading the prompt failed: {e}") from None
         if "error" in result:
@@ -3971,7 +3978,7 @@ class _MeshBehavior:
             **extra,
         )
         try:
-            await asyncio.wrap_future(future)
+            await wait_for_task(future)
         except BashExitFailure as e:
             raise RuntimeError(
                 f"{program} failed (exit {e.exitcode}), "
@@ -4168,7 +4175,7 @@ class _MeshBehavior:
             str(mesh), str(config_file), executor=["compute"]
         )
         try:
-            recorded = await asyncio.wrap_future(future)
+            recorded = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Recording the mesh's mesh_config failed: {e}") from e
         if "error" in recorded:
@@ -4262,7 +4269,7 @@ class _MeshBehavior:
         start: dict[str, Any] = {}
         if refinement is not None:
             try:
-                start = await asyncio.wrap_future(
+                start = await wait_for_task(
                     self._prepare_refined_start(
                         str(mesh_dir), refinement, executor=["compute"]
                     )
@@ -4278,7 +4285,7 @@ class _MeshBehavior:
         await self._run_program(self._run_jigsaw, "jigsaw", call_id, str(mesh_dir))
         self._require_output(mesh_dir / _global_mesh.MESH_FILE, "jigsaw", call_id)
         try:
-            prepared = await asyncio.wrap_future(
+            prepared = await wait_for_task(
                 self._prepare_mkgrid_inputs(
                     str(mesh_dir),
                     requested,
@@ -4590,7 +4597,7 @@ class _MeshBehavior:
             source, str(cut), refinement, executor=["compute"]
         )
         try:
-            measured = await asyncio.wrap_future(future)
+            measured = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Measuring the refined cut failed: {e}") from e
         if "error" in measured:
@@ -4668,7 +4675,7 @@ class _MeshBehavior:
                 executor=["service"],
             )
             try:
-                await asyncio.wrap_future(future)
+                await wait_for_task(future)
             except Exception as e:
                 raise RuntimeError("Global mesh download failed") from e
 
@@ -4979,7 +4986,7 @@ class _MeshBehavior:
             self._refinement(mesh_config), executor=["compute"]
         )
         try:
-            checked = await asyncio.wrap_future(future)
+            checked = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Checking the refinement regions failed: {e}") from e
         if checked.get("missing"):

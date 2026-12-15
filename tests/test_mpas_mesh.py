@@ -1523,6 +1523,38 @@ async def test_concurrent_installs_run_once(monkeypatch, behavior):
     )
 
 
+async def test_a_cancelled_install_holds_its_lock_until_its_tasks_end(
+    monkeypatch, behavior
+):
+    # Parsl cannot cancel the download or the build that follows it, so the
+    # next request must not start an install of its own beside them
+    pending, build_pending = Future(), Future()
+    download, build = mock_metis_tasks(monkeypatch, behavior)
+    download.return_value = pending
+    build.side_effect = lambda **kwargs: build_pending
+    first = asyncio.create_task(behavior.install_metis())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    first.cancel()
+    second = asyncio.create_task(behavior.install_metis())
+    for _ in range(10):
+        await asyncio.sleep(0)
+    pending.set_result(None)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # Still waiting for the build
+    assert not first.done() and not second.done()
+    mark_metis_installed(behavior)
+    build_pending.set_result(None)
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The second request finds the install the first's tasks made
+    await second
+    download.assert_called_once()
+    build.assert_called_once()
+    assert behavior.metis_built
+
+
 @pytest.mark.parametrize("stage", ["download", "build"])
 async def test_failed_install_is_reported_and_retried(monkeypatch, behavior, stage):
     failure = BashExitFailure("task", 3)
@@ -3490,6 +3522,32 @@ async def test_unexpected_partition_error_becomes_a_runtime_error(
     ) as info:
         await behavior.partition_mesh(str(tmp_path / "graph.info"), 4)
     assert info.value.__cause__ is failure
+
+
+async def test_a_cancelled_partition_waits_for_every_rank(
+    monkeypatch, tmp_path, behavior
+):
+    mark_metis_installed(behavior)
+    futures = {4: Future(), 8: Future()}
+    monkeypatch.setattr(
+        behavior,
+        "_partition_mesh",
+        Mock(side_effect=lambda mesh_path, rank, **kwargs: futures[rank]),
+    )
+    waiting = asyncio.create_task(
+        behavior.partition_mesh(str(tmp_path / "graph.info"), [4, 8])
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    waiting.cancel()
+    futures[4].set_result(None)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    # The second rank's task runs, so the cancelled call waits for it too
+    assert not waiting.done()
+    futures[8].set_result(None)
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
 
 
 async def test_concurrent_partitions_use_separate_logs(monkeypatch, tmp_path, behavior):

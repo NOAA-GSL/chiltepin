@@ -41,6 +41,8 @@ from typing import (
 
 from academy.agent import Agent
 
+from chiltepin.agents._parsl import wait_for_task
+
 if TYPE_CHECKING:
     from academy.agent import AgentT
 else:
@@ -382,7 +384,6 @@ def chiltepin_agent(
 
         workflow.cleanup()
     """
-    import asyncio
     import inspect
 
     from academy.agent import action as academy_action
@@ -643,7 +644,7 @@ def chiltepin_agent(
                             # Check if it's a Parsl AppFuture (from task decorator)
                             if isinstance(result, AppFuture):
                                 # It's a Parsl AppFuture - wrap it
-                                return await asyncio.wrap_future(result)
+                                return await wait_for_task(result)
                             return result
 
                         method = getattr(behavior_class, method_name)

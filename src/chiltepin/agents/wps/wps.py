@@ -20,6 +20,7 @@ from parsl.app.errors import BashExitFailure
 from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.wps import _ungrib
 from chiltepin.tasks import bash_task, python_task
 
@@ -314,9 +315,11 @@ class _WPSBehavior:
                 stderr=str(logs / "wps_build.stderr"),
                 inputs=[download],
             )
+            # The build runs once the download ends, even if the wait is
+            # cancelled, so a cancelled wait waits for it too
             for stage, future in (("download", download), ("build", build)):
                 try:
-                    await asyncio.wrap_future(future)
+                    await wait_for_task(future, also=[build])
                 except BashExitFailure as e:
                     raise RuntimeError(
                         f"WPS {stage} failed (exit {e.exitcode}), see "
@@ -574,7 +577,7 @@ class _WPSBehavior:
             executor=["compute"],
         )
         try:
-            made = await asyncio.wrap_future(future)
+            made = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Running ungrib failed: {e}") from e
         if "error" in made:

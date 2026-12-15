@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Find and stage the input data of model runs, from GFS, HRRR or RAP."""
 
-import asyncio
 import datetime as dt
 import logging
 from pathlib import Path
@@ -12,6 +11,7 @@ from parsl.errors import NoDataFlowKernelError
 
 import chiltepin
 from chiltepin.agents import agent_action, chiltepin_agent
+from chiltepin.agents._parsl import wait_for_task
 from chiltepin.agents.data import _answer, _catalog, _http, _request, _stage
 from chiltepin.tasks import python_task
 
@@ -176,7 +176,7 @@ class _InputDataBehavior:
             prompt, model, reasoning_effort, correction, executor=["service"]
         )
         try:
-            read = await asyncio.wrap_future(future)
+            read = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Reading the prompt failed: {e}") from e
         if "error" in read:
@@ -397,7 +397,7 @@ class _InputDataBehavior:
             executor=["service"],
         )
         try:
-            found = await asyncio.wrap_future(future)
+            found = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Asking the stores for the files failed: {e}") from e
         unavailable = []
@@ -591,7 +591,7 @@ class _InputDataBehavior:
             executor=["service"],
         )
         try:
-            staged = await asyncio.wrap_future(future)
+            staged = await wait_for_task(future)
         except Exception as e:
             raise RuntimeError(f"Staging the files failed: {e}") from e
 
