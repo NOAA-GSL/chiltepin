@@ -25,16 +25,37 @@ Requirements
 * On the ``compute`` resource: CMake, ``make``, a Fortran and a C compiler,
   MPI, NetCDF for C and Fortran, and **ESMF 8.3 or newer**, all of which
   CMake finds in the resource's environment. With spack-stack, load the
-  ``esmf`` module after ``netcdf-fortran`` and ``parallel-netcdf``.
-* On the ``mpi`` resource: the same modules, since MPASSIT reads ESMF's
-  libraries when it runs, and uwtools.
+  ``esmf`` module after ``netcdf-fortran`` and ``parallel-netcdf``, and put
+  ``PYTHONPATH`` back, as `ESMF's module`_ describes.
+* On the ``mpi`` resource: the same modules, and uwtools. MPASSIT links ESMF
+  statically, but its dependencies, such as ``libpioc.so``, come with the
+  ``esmf`` module.
 * The forecast, the mesh's partitions, and the directories MPASSIT is built
   and run in, at the same paths on the agent and the ``mpi`` resource.
 
-spack-stack's ``esmf`` module also loads its Python and numpy, for another
-Python than the workflow's, and puts them on ``PYTHONPATH``. The agent's tasks
-import no numpy, so they run, but other tasks on the same resources that do
-may not.
+ESMF's module
+~~~~~~~~~~~~~
+
+spack-stack's ``esmf`` module also loads its own Python and numpy, and puts
+that Python first on ``PATH`` and its packages on ``PYTHONPATH``. A Python of
+another version, such as the workflow's, then cannot import numpy at all, so
+any task that needs numpy or netCDF4 on a resource that loads the module
+fails. The agent's own tasks import neither. To keep other tasks working,
+put ``PYTHONPATH`` back after the module is loaded, in the resource's
+``environment``:
+
+.. code-block:: yaml
+
+   environment:
+     - "module load netcdf-fortran"
+     - "module load parallel-netcdf"
+     - "_pythonpath=$PYTHONPATH"
+     - "module load esmf"
+     - "export PYTHONPATH=$_pythonpath"
+
+``python3`` on ``PATH`` is still the module's Python. The workflow's workers
+keep the Python they were installed with, so this affects only scripts that
+run ``python3`` by name.
 
 Launch Arguments
 ----------------

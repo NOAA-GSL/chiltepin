@@ -188,7 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
     is reused
 - **ESMF in Test Configurations**: The test platform configurations load spack-stack's `esmf`
-  module, which MPASSIT is built and run with
+  module, which MPASSIT is built and run with, and put `PYTHONPATH` back afterwards, since the
+  module's own Python packages keep the workflow's Python from importing numpy
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on

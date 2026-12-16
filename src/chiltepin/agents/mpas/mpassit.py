@@ -26,7 +26,10 @@ from chiltepin.tasks import bash_task, python_task
 logger = logging.getLogger(__name__)
 
 # The MPASSIT built: NOAA-GSL's gsl/develop at 58fc18d, with the fill of the
-# staggered V's unmapped points fixed, until NOAA-GSL has the fix
+# staggered V's unmapped points fixed, until NOAA-GSL has the fix. The pin also
+# has to stay on this MPASSIT until UPP has the change that matches the
+# gsl/develop that followed it, which writes PHB as a geopotential, in m2 s-2,
+# not as the height, in m, that this MPASSIT writes and UPP reads.
 REPOSITORY = "christopherwharrop-noaa/MPASSIT"
 COMMIT = "5c2d9ec8d3cb44d7fb3023d2220a243eca875361"
 # The keys of a request to run MPASSIT
