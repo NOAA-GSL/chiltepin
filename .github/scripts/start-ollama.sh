@@ -9,7 +9,7 @@
 #
 #   DIR        where Ollama, its models and its logs are kept, on the home
 #              volume every node shares
-#   MODEL      the Ollama model to test with, such as qwen3:8b
+#   MODEL      the Ollama model to test with, such as gpt-oss:20b
 #   VERSION    the Ollama release, such as 0.40.16
 #   SHA256     that release's checksum for ollama-linux-amd64.tar.zst
 #   PYTHON     optionally, a Python with chiltepin[llm], which reads a first
@@ -18,7 +18,9 @@
 #              default none
 #
 # The model is copied as "chiltepin-test" at temperature 0, so its answers
-# repeat, and loaded before the test, which then needs no time to load it.
+# repeat, and with a context of 8192 tokens, since a long prompt and answer of
+# gpt-oss:20b came within 170 of the default 4096. It is loaded before the
+# test, which then needs no time to load it.
 # With PYTHON, a prompt is read as each agent reads one, so each agent's
 # instructions, which its prompts start with, are already processed and kept
 # by Ollama, and its test's first prompt is not slower than its timeout. Ollama
@@ -61,7 +63,7 @@ curl -sf "$api/api/version"
 echo
 
 OLLAMA_HOST="$api" bin/ollama pull "$model"
-printf 'FROM %s\nPARAMETER temperature 0\n' "$model" > Modelfile
+printf 'FROM %s\nPARAMETER temperature 0\nPARAMETER num_ctx 8192\n' "$model" > Modelfile
 OLLAMA_HOST="$api" bin/ollama create chiltepin-test -f Modelfile
 start=$SECONDS
 curl -sf "$api/api/generate" \

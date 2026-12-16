@@ -1222,13 +1222,13 @@ as any other is.
 
 ``model`` is a litellm model string, such as
 ``"bedrock/us.anthropic.claude-sonnet-5-5"`` for Amazon Bedrock or
-``"ollama_chat/qwen3:8b"`` for Ollama. Models that cannot be made to answer
+``"ollama_chat/gpt-oss:20b"`` for Ollama. Models that cannot be made to answer
 in the fields, as some Bedrock models cannot, are asked to instead.
 ``reasoning_effort``, passed to litellm, sets how much the model reasons before
-answering: ``"none"`` turns reasoning off for Ollama's Qwen 3 and Gemma 4
+answering: ``"none"`` turns reasoning off for Ollama's Gemma 4
 models, and ``"low"`` keeps it short for GPT-OSS. Without a GPU, reasoning can
-take minutes, while ``qwen3:8b`` with reasoning off answers in under a minute
-on 8 CPUs.
+take minutes, while ``gemma4:e4b`` with reasoning off usually answers in under a
+minute on 8 CPUs.
 
 Prompts with refinements
 ~~~~~~~~~~~~~~~~~~~~~~~~

@@ -7,7 +7,7 @@ its tasks, holding what the model needs, as for the mesh agent's prompt test,
 ``test_mpas_mesh_from_prompt.py``. ``CHILTEPIN_TEST_LLM_MODEL`` names the
 model, by default Claude Sonnet 5.5 on Bedrock, and
 ``CHILTEPIN_TEST_LLM_REASONING`` its reasoning effort, if any. CI tests with
-qwen3:8b in Ollama. The prompts name what they ask for, so a small model
+gpt-oss:20b in Ollama. The prompts name what they ask for, so a small model
 reads them. The ``service`` resource needs chiltepin with the ``llm`` extra,
 and sends HEAD requests to the stores, downloading nothing.
 """

@@ -316,7 +316,7 @@ class _InputDataBehavior:
             resource.
         reasoning_effort : str, optional
             How much the model reasons before answering, passed to litellm,
-            such as ``"none"`` to turn reasoning off for Ollama's Qwen models.
+            such as ``"none"`` to turn reasoning off for Ollama's Gemma models.
             By default the model's own setting is used.
 
         Returns

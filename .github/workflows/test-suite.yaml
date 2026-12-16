@@ -11,7 +11,9 @@ env:
   # for ollama-linux-amd64.tar.zst.
   OLLAMA_VERSION: '0.40.16'
   OLLAMA_SHA256: '87bfafb2acbc89b2e6a1be0a9043de6aa75fb450696f86bc426e65fc448f788d'
-  OLLAMA_MODEL: 'qwen3:8b'
+  OLLAMA_MODEL: 'gpt-oss:20b'
+  # gpt-oss does not accept "none", its lowest effort is "low"
+  OLLAMA_REASONING: 'low'
 
 on:
   push:
@@ -141,7 +143,7 @@ jobs:
           # reach it. It needs no credentials.
           # A first prompt is read too, with the test's Python and reasoning,
           # so the agent's instructions are processed before the test
-          docker exec chiltepin-frontend bash -c "/home/admin/chiltepin/.github/scripts/start-ollama.sh /home/admin/ollama ${{ env.OLLAMA_MODEL }} ${{ env.OLLAMA_VERSION }} ${{ env.OLLAMA_SHA256 }} /home/admin/work/.venv-py${{ matrix.python-version }}/bin/python none"
+          docker exec chiltepin-frontend bash -c "/home/admin/chiltepin/.github/scripts/start-ollama.sh /home/admin/ollama ${{ env.OLLAMA_MODEL }} ${{ env.OLLAMA_VERSION }} ${{ env.OLLAMA_SHA256 }} /home/admin/work/.venv-py${{ matrix.python-version }}/bin/python ${{ env.OLLAMA_REASONING }}"
       -
         name: Run test suite with coverage
         id: pytest
@@ -152,17 +154,20 @@ jobs:
           # Python only, and skips without these settings
           CHILTEPIN_TEST_LLM_ENV: ${{ matrix.python-version == env.LATEST_PYTHON_VERSION && '/home/admin/ollama/ollama.env' || '' }}
           CHILTEPIN_TEST_LLM_MODEL: ollama_chat/chiltepin-test
-          CHILTEPIN_TEST_LLM_REASONING: none
+          CHILTEPIN_TEST_LLM_REASONING: ${{ env.OLLAMA_REASONING }}
           # The static fields test downloads 2.3 GB of GEOG data, 30 GB
           # unpacked, so it runs on the latest Python only
           CHILTEPIN_TEST_GEOG: ${{ matrix.python-version == env.LATEST_PYTHON_VERSION && '/home/admin/work/geog' || '' }}
         run: |
-          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING -e CHILTEPIN_TEST_GEOG chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml"
+          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING -e CHILTEPIN_TEST_GEOG chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml"
       -
-        name: Show the local model's log
-        if: failure() && matrix.python-version == env.LATEST_PYTHON_VERSION
+        name: Show the local model's requests and log
+        if: always() && matrix.python-version == env.LATEST_PYTHON_VERSION
         run: |
-          docker exec chiltepin-frontend bash -c "tail -n 100 /home/admin/ollama/serve.log" || true
+          # Each request's time is the third | separated field of its line, to see how
+          # close the slowest prompt came to its timeout. The lines before it say how
+          # many tokens the request held, and whether the context cut it off
+          docker exec chiltepin-frontend bash -c "echo '== Requests'; grep -E 'POST.*/api/(chat|generate)|stop processing' /home/admin/ollama/serve.log; echo '== Last 100 lines'; tail -n 100 /home/admin/ollama/serve.log" || true
       -
         name: Copy coverage reports from container
         if: always()
@@ -292,7 +297,7 @@ jobs:
           GLOBUS_COMPUTE_CLIENT_ID: ${{ secrets.GC_CLIENT_ID }}
           GLOBUS_COMPUTE_CLIENT_SECRET: ${{ secrets.GC_CLIENT_SECRET }}
         run: |
-          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" chiltepin-frontend bash -l -c "cd work; source .venv-py${{ env.LATEST_PYTHON_VERSION }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --config=tests/configs/docker.yaml"
+          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" chiltepin-frontend bash -l -c "cd work; source .venv-py${{ env.LATEST_PYTHON_VERSION }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --config=tests/configs/docker.yaml"
       -
         name: Shut down Slurm cluster containers
         if: always()

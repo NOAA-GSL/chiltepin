@@ -313,8 +313,8 @@ def test_ask(model):
 def test_reasoning_effort_is_passed_only_when_given(model):
     answer = {"resolution": "15km", "name": "texas", "region_names": ["Texas"]}
     model.answers = [answer, answer]
-    prompt.ask("Texas", "ollama_chat/qwen3:8b")
-    prompt.ask("Texas", "ollama_chat/qwen3:8b", reasoning_effort="none")
+    prompt.ask("Texas", "ollama_chat/gemma4:e4b")
+    prompt.ask("Texas", "ollama_chat/gemma4:e4b", reasoning_effort="none")
     assert "reasoning_effort" not in model.calls[0]
     assert model.calls[1]["reasoning_effort"] == "none"
 
