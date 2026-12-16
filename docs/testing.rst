@@ -141,7 +141,7 @@ The test suite is organized into several files:
 * ``test_parsl_mpi.py`` - MPI-enabled Parsl integration tests
 * ``test_globus_compute_hello.py`` - Basic Globus Compute integration tests (Linux only)
 * ``test_globus_compute_mpi.py`` - MPI-enabled Globus Compute integration tests (Linux only)
-* ``test_mpas_*.py`` - Tests for the MPAS mesh and model agents, as described below
+* ``test_mpas_*.py`` - Tests for the MPAS mesh, model, MPASSIT and experiment agents, as described below
 * ``test_input_data_*.py`` - Tests for the input data agent, as described below
 * ``test_wps_*.py`` - Tests for the WPS agent, as described below
 
@@ -289,17 +289,31 @@ builds stood in, except the last:
   record of their events, and the MPAS experiment agent's ``run_experiment``,
   with the step agents' handles stood in.
 * ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
-  experiment agent through launched mesh, input data, WPS and model agents,
+  experiment agent through launched mesh, input data, WPS, model and MPASSIT
+  agents,
   which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
   ``test_mpas_model_make_static.py`` does. The input data agent's ``service``
   resource downloads two 1 degree GFS files from Amazon Web Services, about
   90 MB, the WPS agent builds WPS and runs ``ungrib``, and the model agent
-  makes the static fields, and the conditions and the forecast on 4 ranks. The
+  makes the static fields, and the conditions and the forecast on 4 ranks, and
+  the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
+  ``mpi`` resources, and interpolates the forecast's history times on 2 ranks,
+  with no values missing on the grid it derives from the mesh. The
   test checks the log and manifest, runs the experiment again, to check every
   step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
-  a forecast with the UGWP drag. It takes about 15 minutes.
+  a forecast with the UGWP drag. It takes about 20 minutes.
+
+MPASSIT Agent Tests
+-------------------
+
+The MPASSIT agent's tests run without ``--config``, with MPASSIT stood in.
+``test_mpas_experiment.py`` builds and runs it for real.
+
+* ``test_mpas_mpassit_config.py`` - Times, variable lists, target grids,
+  missing values, and uwtools' MPASSIT configuration
+* ``test_mpas_mpassit_agent.py`` - The agent's actions
 
 WPS Agent Tests
 ---------------

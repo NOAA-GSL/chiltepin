@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from chiltepin.agents.data import InputDataAgent
     from chiltepin.agents.mpas.mesh import MeshAgent
     from chiltepin.agents.mpas.model import ModelAgent
+    from chiltepin.agents.mpas.mpassit import MPASSITAgent
     from chiltepin.agents.wps import WPSAgent
 
 # The keys of an experiment's spec
@@ -40,6 +41,7 @@ SPEC_KEYS = frozenset(
         "ics_ranks",
         "lbcs_ranks",
         "forecast_ranks",
+        "mpassit_ranks",
     )
 )
 # The keys of the mesh and input data requests the experiment sets itself,
@@ -118,19 +120,22 @@ class _ExperimentBehavior:
         input_data_agent: "Handle[InputDataAgent]",
         wps_agent: "Handle[WPSAgent]",
         model_agent: "Handle[ModelAgent]",
+        mpassit_agent: "Handle[MPASSITAgent]",
     ):
         """Initialize the MPAS experiment behavior.
 
         Parameters
         ----------
-        mesh_agent, input_data_agent, wps_agent, model_agent
+        mesh_agent, input_data_agent, wps_agent, model_agent, mpassit_agent
             Handles to a launched ``MeshAgent``, ``InputDataAgent``,
-            ``WPSAgent`` and ``ModelAgent``, which run the steps
+            ``WPSAgent``, ``ModelAgent`` and ``MPASSITAgent``, which run the
+            steps
         """
         self.mesh_agent = mesh_agent
         self.input_data_agent = input_data_agent
         self.wps_agent = wps_agent
         self.model_agent = model_agent
+        self.mpassit_agent = mpassit_agent
         # Runs of one cycle's experiment wait for each other
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -320,7 +325,9 @@ class _ExperimentBehavior:
         input data at once; the mesh's static fields once the mesh is made, and
         ungrib once the data is staged; the initial conditions once both are
         done; on a regional mesh, the lateral boundary conditions once the
-        initial conditions are made; and the forecast once its conditions are.
+        initial conditions are made; the forecast once its conditions are; and
+        MPASSIT's interpolation of the forecast to a regular grid once it is
+        done.
         A step that needs a step that failed, or was skipped, is skipped, and
         the others run to their end. A cancelled run starts no more steps, and
         leaves the running ones to finish in their agents, since their Parsl
@@ -330,10 +337,10 @@ class _ExperimentBehavior:
 
         The experiment's directory has the mesh in ``meshes/<name>``, with its
         static fields beside it, which are made once for the experiment, by a
-        run in ``meshes/<name>/static``, and MPAS and WPS in ``tools``. The
-        cycle's directory, ``<cycle>``, has the input data, in ``ics``,
-        ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
-        ``make_ics``, ``make_lbcs`` and ``forecast``. ``<cycle>/experiment.log``
+        run in ``meshes/<name>/static``, and MPAS, WPS and MPASSIT in
+        ``tools``. The cycle's directory, ``<cycle>``, has the input data, in
+        ``ics``, ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
+        ``make_ics``, ``make_lbcs``, ``forecast`` and ``mpassit``. ``<cycle>/experiment.log``
         logs each step's events as they happen, and each run adds its lines to
         it. ``<cycle>/experiment.json``, the manifest, records the spec and
         each step's state, the steps it needs, its arguments, and its result or
@@ -347,8 +354,9 @@ class _ExperimentBehavior:
             * ``mesh``: the request for the mesh agent's ``generate_mesh``,
               with a ``name``, which cannot be a ``prompt``. A ``regional`` mesh
               needs lateral boundary conditions. Its ``ranks`` gets
-              ``ics_ranks``, ``lbcs_ranks`` and ``forecast_ranks``, besides any
-              it gives, so the mesh is partitioned for every step.
+              ``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks`` and
+              ``mpassit_ranks``, besides any it gives, so the mesh is
+              partitioned for every step.
             * ``input_data``: optionally, the ``source``, ``grid``, ``stores``
               and ``time_offset_hours`` of the input data agent's request,
               whose times and path are set from the rest of the spec. Only GFS
@@ -365,6 +373,8 @@ class _ExperimentBehavior:
             * ``lbcs_ranks``: the MPI ranks of the lateral boundary conditions,
               by default ``ics_ranks``
             * ``forecast_ranks``: the MPI ranks of the forecast, by default 1
+            * ``mpassit_ranks``: the MPI ranks of each time MPASSIT
+              interpolates, by default 1
 
         Returns
         -------
@@ -411,6 +421,7 @@ class _ExperimentBehavior:
         ranks = {"ics": self._ranks(spec, "ics_ranks", 1)}
         ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
         ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
+        ranks["mpassit"] = self._ranks(spec, "mpassit_ranks", 1)
         # As the mesh agent reads it: a regional block that is None is none
         regional = mesh.get("regional") is not None
         if regional and length % lbc_hours:
@@ -492,7 +503,8 @@ class _ExperimentBehavior:
         geog_dir : Path
             The GEOG data directory
         ranks : dict
-            The MPI ranks of the ``ics``, ``lbcs`` and ``forecast`` steps
+            The MPI ranks of the ``ics``, ``lbcs``, ``forecast`` and ``mpassit``
+            steps
         regional : bool
             Whether the mesh is regional, so the forecast needs lateral
             boundary conditions
@@ -604,7 +616,7 @@ class _ExperimentBehavior:
                 if key in spec:
                     forecast[key] = spec[key]
 
-            flow.step(
+            forecast_step = flow.step(
                 "forecast",
                 self.model_agent.forecast,
                 # lbcs comes only on a regional mesh, since a global one has
@@ -615,6 +627,19 @@ class _ExperimentBehavior:
                     else {**forecast, "ics": ics["run_dir"], "lbcs": lbcs["run_dir"]},
                 ),
                 needs=conditions,
+            )
+            flow.step(
+                "mpassit",
+                self.mpassit_agent.run_mpassit,
+                lambda forecast: (
+                    {
+                        "forecast": forecast["run_dir"],
+                        "mpassit_dir": str(root / "tools" / "mpassit"),
+                        "run_dir": str(cycle_dir / "mpassit"),
+                        "ranks": ranks["mpassit"],
+                    },
+                ),
+                needs=[forecast_step],
             )
             await flow.wait()
             content = manifest.finish("done")
@@ -648,7 +673,7 @@ class ExperimentAgent(_ExperimentBehavior):
 
     Parameters
     ----------
-    mesh_agent, input_data_agent, wps_agent, model_agent
-        Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent``
-        and ``ModelAgent``, which run the steps
+    mesh_agent, input_data_agent, wps_agent, model_agent, mpassit_agent
+        Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent``,
+        ``ModelAgent`` and ``MPASSITAgent``, which run the steps
     """

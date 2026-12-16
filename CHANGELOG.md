@@ -156,21 +156,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     extra for it
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
 - **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
-  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS
-  and model agents
+  runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS,
+  model and MPASSIT agents
   - `run_experiment` makes the mesh, stages the GFS data, makes the static fields beside the
     mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
-    lateral boundary conditions, and runs the forecast, each step as soon as the steps it needs
-    are done, so the mesh's branch and the data's go on at once. It makes each step's request
-    from the spec and the results of the steps it needs. The initial and boundary conditions
-    and the forecast each have their own MPI ranks, `ics_ranks`, `lbcs_ranks` and
-    `forecast_ranks`, which the mesh is partitioned for. A step whose needed step failed is
+    lateral boundary conditions, runs the forecast, and interpolates it to a regular grid with
+    MPASSIT, each step as soon as the steps it needs are done, so the mesh's branch and the
+    data's go on at once. It makes each step's request from the spec and the results of the
+    steps it needs. The initial and boundary conditions, the forecast and MPASSIT each have
+    their own MPI ranks, `ics_ranks`, `lbcs_ranks`, `forecast_ranks` and `mpassit_ranks`,
+    which the mesh is partitioned for. A step whose needed step failed is
     skipped. Each step's agent reuses what it has done, so an experiment run again does only
     what is not done
   - `<cycle>/experiment.log` logs each step's events as they happen, and
     `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
     arguments, and its result or error, for tools to read. A failed run's error gives both
     paths
+- **MPASSIT Agent**: New built-in agent, `chiltepin.agents.mpas.MPASSITAgent`, that builds
+  MPASSIT and interpolates an MPAS forecast to a regular grid with it, in WRF's form, for UPP
+  - `install_mpassit` downloads MPASSIT on the `service` resource and builds it on the
+    `compute` resource with its CMake build, which needs ESMF, in a directory the caller gives,
+    such as an experiment's own. It builds NOAA-GSL's `gsl/develop` at `58fc18d`, from
+    `christopherwharrop-noaa/MPASSIT` at `5c2d9ec`, which fixes the staggered `V` wind's
+    unmapped points that `gsl/develop` leaves missing
+  - `run_mpassit` runs MPASSIT on the `mpi` resource for each time a forecast wrote a history
+    and a diagnostics file, at once, through uwtools' MPASSIT driver. MPASSIT's variable lists
+    leave out the variables the forecast's files do not have. A regional mesh's default target
+    grid is a Lambert conformal grid inside the mesh's interior cells, at its finest spacing,
+    and a global mesh's a global latitude-longitude grid, and a request can give its own,
+    which is checked before anything is built. The
+    record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
+    is reused
+- **ESMF in Test Configurations**: The test platform configurations load spack-stack's `esmf`
+  module, which MPASSIT is built and run with, and put `PYTHONPATH` back afterwards, since the
+  module's own Python packages keep the workflow's Python from importing numpy
 - **WPS Agent**: New built-in agent, `chiltepin.agents.wps.WPSAgent`, that builds WPS's
   `ungrib` and runs it on the input data agent's files
   - `install_wps` downloads WPS 4.7.0 on the `service` resource and builds it without WRF on

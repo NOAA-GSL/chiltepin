@@ -20,6 +20,12 @@ mpi:
     - "module load cmake"
     - "module load netcdf-fortran"
     - "module load parallel-netcdf"
+    # spack-stack's esmf module puts its own Python first on PATH and its
+    # packages on PYTHONPATH, which keep the workflow's Python from importing
+    # numpy, so PYTHONPATH is put back
+    - "_chiltepin_pythonpath=$PYTHONPATH"
+    - "module load esmf"
+    - "export PYTHONPATH=$_chiltepin_pythonpath"
     - "export CHILTEPIN_MPIF90=$MPIF90"
 service:
   mpi: False

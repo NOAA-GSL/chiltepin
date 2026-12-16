@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A real MPAS experiment, from a mesh to a forecast, run by an experiment agent.
+"""A real MPAS experiment, from a mesh to MPASSIT's files, run by an experiment agent.
 
 Runs only with ``--config=<platform config>`` and ``CHILTEPIN_TEST_GEOG``, as
 ``test_mpas_model_make_static.py`` does. The experiment agent runs every step
-through launched mesh, input data, WPS and model agents. The input data
+through launched mesh, input data, WPS, model and MPASSIT agents. The input data
 agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
 Services, about 90 MB, the WPS agent builds WPS and runs ``ungrib``, and the
 model agent builds MPAS, makes the static fields and the conditions, and runs
 the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
 conditions, 3 for the boundary conditions and 4 for the forecast, which the
-mesh is partitioned for when it is made.
+mesh is partitioned for when it is made. The MPASSIT agent builds MPASSIT,
+which needs ESMF, and interpolates each of the forecast's history times, on 2
+ranks.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -60,6 +62,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "ics_ranks": 2,
         "lbcs_ranks": 3,
         "forecast_ranks": 4,
+        "mpassit_ranks": 2,
     }
     async with launch_mpas_experiment("experiment") as agents:
         first = await agents["experiment"].run_experiment(spec)
@@ -110,6 +113,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "ics",
         "lbcs",
         "forecast",
+        "mpassit",
     ]
     assert first["manifest"] == str(cycle / "experiment.json")
     manifest = json.loads((cycle / "experiment.json").read_text())
@@ -124,7 +128,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     assert "INFO ungrib waiting for input_data" in log
     assert "INFO forecast done, reused" in log
     # Run again, every step reused what it had done
-    for name in ("static", "ungrib", "ics", "lbcs", "forecast"):
+    for name in ("static", "ungrib", "ics", "lbcs", "forecast", "mpassit"):
         assert steps[name]["result"]["reused"] is False, name
         assert again["steps"][name]["result"]["reused"] is True, name
     assert again["steps"]["input_data"]["result"]["downloaded"] == 0
@@ -177,5 +181,25 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
             assert 50000 < data["surface_pressure"][:].min()
             # MPASSIT reads the soil layers and terrain from history files
             assert {"zs", "dzs", "ter"} <= set(data.variables)
+    # MPASSIT's files, one for each history time, on the grid derived from the
+    # mesh, which the mesh's interior covers, so no value is missing
+    mpassit = steps["mpassit"]["result"]
+    assert mpassit["run_dir"] == str(cycle / "mpassit")
+    assert [output["path"] for output in mpassit["outputs"]] == [
+        str(cycle / "mpassit" / f"mpassit.2024-06-01_{hour}.00.00.nc")
+        for hour in (12, 15, 18)
+    ]
+    assert all(output["missing"] == {} for output in mpassit["outputs"])
+    assert mpassit["target_grid"]["type"] == "lambert"
+    assert "ni" in mpassit["dropped"]["histlist_3d"]
+    with Dataset(mpassit["outputs"][-1]["path"]) as data:
+        grid = mpassit["target_grid"]
+        assert data.dimensions["west_east_stag"].size == grid["nx"]
+        assert data.dimensions["south_north_stag"].size == grid["ny"]
+        # In WRF's form, for UPP: staggered winds and the base pressure
+        assert data["U"].dimensions[-1] == "west_east_stag"
+        assert data["V"].dimensions[-2] == "south_north_stag"
+        assert {"PB", "PHB", "T2", "HGT"} <= set(data.variables)
+        assert 200 < data["T2"][:].min() and data["T2"][:].max() < 340
     log = Path(ugwp["run_dir"], "log.atmosphere.0000.out").read_text()
     assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

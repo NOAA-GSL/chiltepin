@@ -35,6 +35,7 @@ class Agents:
                 "forecast": self.forecast,
             }
         )
+        self.mpassit_agent = self._agent({"run_mpassit": self.run_mpassit})
 
     def _agent(self, actions):
         agent = type("Handle", (), {})()
@@ -84,9 +85,16 @@ class Agents:
     def forecast(self, request):
         return {"run_dir": request["run_dir"], "history": ["history.nc"]}
 
+    def run_mpassit(self, request):
+        return {"run_dir": request["run_dir"], "outputs": []}
+
     def behavior(self):
         return _ExperimentBehavior(
-            self.mesh_agent, self.input_data_agent, self.wps_agent, self.model_agent
+            self.mesh_agent,
+            self.input_data_agent,
+            self.wps_agent,
+            self.model_agent,
+            self.mpassit_agent,
         )
 
     def request(self, name):
@@ -130,11 +138,11 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     cycle = root / "2024060112"
     order = [name for name, _ in agents.calls]
     assert set(order[:2]) == {"generate_mesh", "fetch_input_data"}
-    assert order[-3:] == ["make_ics", "make_lbcs", "forecast"]
+    assert order[-4:] == ["make_ics", "make_lbcs", "forecast", "run_mpassit"]
     mesh, mesh_data_dir = agents.request("generate_mesh")
     # Partitioned for the initial and boundary conditions, which share a
-    # count, and for the forecast
-    assert mesh == {**REGION, "ranks": [2, 8]}
+    # count, for the forecast, and for MPASSIT, on one rank
+    assert mesh == {**REGION, "ranks": [1, 2, 8]}
     assert mesh_data_dir == str(root / "meshes")
     (data,) = agents.request("fetch_input_data")
     assert data == {
@@ -184,6 +192,13 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "length_hours": 12,
         "ranks": 8,
     }
+    (mpassit,) = agents.request("run_mpassit")
+    assert mpassit == {
+        "forecast": str(cycle / "forecast"),
+        "mpassit_dir": str(root / "tools" / "mpassit"),
+        "run_dir": str(cycle / "mpassit"),
+        "ranks": 1,
+    }
     # The manifest records the spec and every step, with what it needs
     manifest = cycle / "experiment.json"
     assert result["manifest"] == str(manifest)
@@ -201,6 +216,7 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
         "ics": ["static", "ungrib"],
         "lbcs": ["ics", "ungrib"],
         "forecast": ["ics", "lbcs"],
+        "mpassit": ["forecast"],
     }
     assert all(step["state"] == "done" for step in content["steps"].values())
     assert content["steps"]["forecast"]["result"]["history"] == ["history.nc"]
@@ -210,7 +226,7 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     assert lines[-1].endswith("INFO experiment of 2024060112 done")
     assert any(line.endswith("INFO forecast waiting for ics, lbcs") for line in lines)
     assert any(" INFO forecast started: " in line for line in lines)
-    assert lines[-2].endswith("INFO forecast done")
+    assert lines[-2].endswith("INFO mpassit done")
 
 
 async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
@@ -240,12 +256,14 @@ async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
 @pytest.mark.parametrize(
     ("changes", "ranks"),
     [
+        # MPASSIT's one rank, by default, needs no partition
         ({"lbcs_ranks": 1}, [1, 2, 8]),
-        ({"lbcs_ranks": 8}, [2, 8]),
-        ({"lbcs_ranks": 4}, [2, 4, 8]),
-        ({"lbcs_ranks": 4, "mesh": {**REGION, "ranks": [16, 8]}}, [2, 4, 8, 16]),
-        ({"mesh": {**REGION, "ranks": {3}}}, [2, 3, 8]),
-        ({"mesh": {**REGION, "ranks": ()}}, [2, 8]),
+        ({"lbcs_ranks": 8, "mpassit_ranks": 8}, [2, 8]),
+        ({"lbcs_ranks": 4}, [1, 2, 4, 8]),
+        ({"mpassit_ranks": 6}, [2, 6, 8]),
+        ({"lbcs_ranks": 4, "mesh": {**REGION, "ranks": [16, 8]}}, [1, 2, 4, 8, 16]),
+        ({"mesh": {**REGION, "ranks": {3}}}, [1, 2, 3, 8]),
+        ({"mesh": {**REGION, "ranks": ()}}, [1, 2, 8]),
     ],
 )
 async def test_the_mesh_is_partitioned_for_every_step_and_its_own_ranks(
@@ -323,6 +341,7 @@ async def test_a_failed_step_skips_what_needs_it(tmp_path):
         "ics": "failed",
         "lbcs": "skipped",
         "forecast": "skipped",
+        "mpassit": "skipped",
     }
     log = (cycle / "experiment.log").read_text()
     assert "ERROR ics failed: ValueError: no GFS data" in log
@@ -371,8 +390,8 @@ async def test_runs_of_one_cycle_wait_for_each_other(tmp_path):
         behavior.run_experiment(spec_for(agents)),
     )
     assert first["state"] == second["state"] == "done"
-    # The second run's steps started after the first run's forecast ended
-    end = agents.events.index("forecast end")
+    # The second run's steps started after the first run's last step ended
+    end = agents.events.index("run_mpassit end")
     assert "generate_mesh start" in agents.events[end:]
     assert agents.events[:end].count("generate_mesh start") == 1
     lines = (agents.root / "2024060112" / "experiment.log").read_text().splitlines()
@@ -400,10 +419,10 @@ async def test_a_regional_block_of_none_is_a_global_mesh(tmp_path):
 def test_the_behavior_is_picklable_with_its_locks():
     import pickle
 
-    behavior = _ExperimentBehavior("mesh", "data", "wps", "model")
+    behavior = _ExperimentBehavior("mesh", "data", "wps", "model", "mpassit")
     behavior._locks["x"] = asyncio.Lock()
     restored = pickle.loads(pickle.dumps(behavior))
-    assert restored.mesh_agent == "mesh" and restored.model_agent == "model"
+    assert restored.mesh_agent == "mesh" and restored.mpassit_agent == "mpassit"
     assert restored._locks == {}
 
 
@@ -443,6 +462,7 @@ def test_the_behavior_is_picklable_with_its_locks():
         ({"ics_ranks": 0}, "ics_ranks must be a positive integer"),
         ({"lbcs_ranks": True}, "lbcs_ranks must be a positive integer"),
         ({"forecast_ranks": "8"}, "forecast_ranks must be a positive integer"),
+        ({"mpassit_ranks": 0}, "mpassit_ranks must be a positive integer"),
         ({"ranks": 4}, "Unknown spec keys: ranks"),
         ({"extra": 1}, "Unknown spec keys: extra"),
     ],
