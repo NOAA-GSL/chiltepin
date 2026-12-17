@@ -158,8 +158,12 @@ jobs:
           # The static fields test downloads 2.3 GB of GEOG data, 30 GB
           # unpacked, so it runs on the latest Python only
           CHILTEPIN_TEST_GEOG: ${{ matrix.python-version == env.LATEST_PYTHON_VERSION && '/home/admin/work/geog' || '' }}
+          # TEMPORARY: the hosts of the chiltepin-test-mercury and chiltepin-test-ursa
+          # endpoints are down for emergency maintenance, so the two tests that
+          # transfer files between them are deselected. Remove the --deselect
+          # options when the hosts are back.
         run: |
-          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING -e CHILTEPIN_TEST_GEOG chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml"
+          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" -e CHILTEPIN_TEST_LLM_ENV -e CHILTEPIN_TEST_LLM_MODEL -e CHILTEPIN_TEST_LLM_REASONING -e CHILTEPIN_TEST_GEOG chiltepin-frontend bash -l -c "cd work; source .venv-py${{ matrix.python-version }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --cov=src/chiltepin --cov-report=term-missing --cov-report=markdown:coverage.md --cov-report=xml --cov-report=html --cov-fail-under=0 --config=tests/configs/docker.yaml --deselect tests/test_data.py::test_data_task_basic --deselect tests/test_data.py::test_data_sync_basic"
       -
         name: Show the local model's requests and log
         if: always() && matrix.python-version == env.LATEST_PYTHON_VERSION
@@ -296,8 +300,12 @@ jobs:
         env:
           GLOBUS_COMPUTE_CLIENT_ID: ${{ secrets.GC_CLIENT_ID }}
           GLOBUS_COMPUTE_CLIENT_SECRET: ${{ secrets.GC_CLIENT_SECRET }}
+          # TEMPORARY: the hosts of the chiltepin-test-mercury and chiltepin-test-ursa
+          # endpoints are down for emergency maintenance, so the two tests that
+          # transfer files between them are deselected. Remove the --deselect
+          # options when the hosts are back.
         run: |
-          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" chiltepin-frontend bash -l -c "cd work; source .venv-py${{ env.LATEST_PYTHON_VERSION }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --config=tests/configs/docker.yaml"
+          docker exec -e GLOBUS_COMPUTE_CLIENT_ID="$GLOBUS_COMPUTE_CLIENT_ID" -e GLOBUS_COMPUTE_CLIENT_SECRET="$GLOBUS_COMPUTE_CLIENT_SECRET" chiltepin-frontend bash -l -c "cd work; source .venv-py${{ env.LATEST_PYTHON_VERSION }}/bin/activate; chiltepin login --non-interactive && pytest -s -v --durations=0 --durations-min=1.0 --config=tests/configs/docker.yaml --deselect tests/test_data.py::test_data_task_basic --deselect tests/test_data.py::test_data_sync_basic"
       -
         name: Shut down Slurm cluster containers
         if: always()
