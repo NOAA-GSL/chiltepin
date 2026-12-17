@@ -20,7 +20,7 @@ from parsl.errors import NoDataFlowKernelError
 
 from chiltepin.agents import agent_action, chiltepin_agent
 from chiltepin.agents._parsl import wait_for_task
-from chiltepin.agents.mpas import _forecast, _initial, _static
+from chiltepin.agents.mpas import _forecast, _initial, _static, _variables
 from chiltepin.tasks import bash_task, python_task
 
 logger = logging.getLogger(__name__)
@@ -260,6 +260,9 @@ class _ModelBehavior:
         """Return a finished install's prefix and programs, or None if it lacks any."""
         if not (prefix / ".installed").is_file():
             return None
+        # An install made before the Registry was kept is built again
+        if not (prefix / _variables.REGISTRY).is_file():
+            return None
         found = {"prefix": str(prefix)}
         for name, program in (
             ("init_atmosphere", "mpas_init_atmosphere"),
@@ -381,6 +384,16 @@ class _ModelBehavior:
                     exit 1
                 fi
             done
+            # The Registry of the atmosphere core, with the physics ones it
+            # includes, which lists every variable this MPAS has. The forecast
+            # reads it to know which variables it can ask the streams to write.
+            registry=$(find _build -path '*/core_atmosphere/*' -name Registry_processed.xml | head -n 1)
+            if [ -z "$registry" ]; then
+                echo "The build made no Registry_processed.xml for atmosphere" >&2
+                exit 1
+            fi
+            mkdir -p "$(dirname "$prefix/{_variables.REGISTRY}")"
+            cp "$registry" "$prefix/{_variables.REGISTRY}"
             # The ID, version and path of the compiler CMake found for a language.
             # A command substitution does not stop the script when it fails, so
             # the callers assign its output, which does.
@@ -1499,10 +1512,7 @@ class _ModelBehavior:
                     "time_step": step,
                     # What the streams write beyond MPAS's defaults, so a run made
                     # with other variables is not reused
-                    "stream_vars": {
-                        "history": list(_forecast.HISTORY_EXTRA),
-                        "diagnostics": list(_forecast.DIAGNOSTICS_EXTRA),
-                    },
+                    "stream_vars": _forecast.requested_variables(),
                     "history": [str(file) for file in history],
                     "diagnostics": [str(file) for file in diagnostics],
                 }
@@ -1528,6 +1538,13 @@ class _ModelBehavior:
                 await self.install_geog(str(geog_dir), ["ugwp_limb_tau"])
             share = Path(programs["prefix"]) / "share" / "MPAS" / "core_atmosphere"
             links = _forecast.tables(str(share))
+            # The variables MPAS has, from the Registry of the MPAS installed
+            extra = _forecast.stream_variables(
+                str(share),
+                _variables.read_registry(
+                    Path(programs["prefix"]) / _variables.REGISTRY
+                ),
+            )
             config = {
                 "mpas": {
                     "domain": "regional" if mesh["regional"] else "global",
@@ -1549,6 +1566,7 @@ class _ModelBehavior:
                         str(geog_dir / "ugwp_limb_tau.nc")
                         if geog_dir is not None
                         else None,
+                        extra,
                     ),
                 }
             }

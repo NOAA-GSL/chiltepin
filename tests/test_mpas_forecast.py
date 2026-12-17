@@ -6,7 +6,8 @@ import datetime as dt
 import pytest
 from netCDF4 import Dataset
 
-from chiltepin.agents.mpas import _forecast
+from chiltepin.agents.mpas import _forecast, _variables
+from tests.test_mpas_variables import write_registry, write_stream_lists
 
 
 def write_init(path, spacing=10000.0, boundary=(0, 1, 7), spacing_variable=True):
@@ -121,17 +122,55 @@ def test_the_streams():
     assert streams["output"]["output_interval"] == "3:00:00"
     assert streams["output"]["filename_template"] == "history.$Y-$M-$D_$h.$m.$s.nc"
     assert streams["output"]["files"] == ["stream_list.atmosphere.output"]
-    # With the variables MPASSIT and UPP read besides MPAS's lists
-    assert streams["output"]["vars"] == list(_forecast.HISTORY_EXTRA)
-    assert streams["output"]["vars"][:3] == ["zs", "dzs", "ter"]
-    assert {"znt", "ust", "isltyp", "qke"} <= set(streams["output"]["vars"])
-    assert streams["diagnostics"]["vars"] == list(_forecast.DIAGNOSTICS_EXTRA)
-    assert {"rainncv", "refl10cm", "swdnb"} <= set(streams["diagnostics"]["vars"])
-    # Not the ones MPAS's streams write already
-    assert not {"hfx", "lh", "hpbl"} & set(streams["output"]["vars"])
+    # With only MPAS's lists, unless told of more
+    assert "vars" not in streams["output"] and "vars" not in streams["diagnostics"]
+    more = _forecast.streams(
+        "/r/init.nc",
+        3,
+        1,
+        None,
+        None,
+        None,
+        {"history": ["zs", "znt"], "diagnostics": ["rainncv"]},
+    )
+    assert more["output"]["vars"] == ["zs", "znt"]
+    assert more["diagnostics"]["vars"] == ["rainncv"]
+    # None is the same as a stream that has none to add
+    empty = _forecast.streams(
+        "/r/init.nc", 3, 1, None, None, None, {"history": [], "diagnostics": []}
+    )
+    assert "vars" not in empty["output"] and "vars" not in empty["diagnostics"]
     assert streams["diagnostics"]["output_interval"] == "1:00:00"
     assert streams["diagnostics"]["filename_template"] == "diag.$Y-$M-$D_$h.$m.$s.nc"
     everything = _forecast.streams("/r/init.nc", 6, 1, 6, "/m/u.nc", "/g/tau.nc")
     assert everything["lbc_in"]["input_interval"] == "6:00:00"
     assert everything["ugwp_oro_data_in"]["filename_template"] == "/m/u.nc"
     assert everything["ugwp_ngw_in"]["filename_template"] == "/g/tau.nc"
+
+
+def test_the_variables_to_write_come_from_the_install(tmp_path, monkeypatch):
+    registry = _variables.read_registry(write_registry(tmp_path))
+    share = write_stream_lists(tmp_path / "share")
+    monkeypatch.setattr(
+        _variables,
+        "PROFILE",
+        (
+            ("history", "hfx", "HFX"),
+            ("history", "znt", "ZNT"),
+            ("history", "qke", "QKE"),
+            ("history", "nc", "QNCLOUD"),
+            ("history", "forkonly", "FORK"),
+            ("diagnostics", "rainncv", "RAINNCV"),
+            ("diagnostics", "glw", "GLW"),
+        ),
+    )
+    # What the install's Registry has and its default streams do not write
+    assert _forecast.stream_variables(str(share), registry) == {
+        "history": ["zs", "dzs", "ter", "znt", "qke"],
+        "diagnostics": ["glw"],
+    }
+    # And what the profile asks for, before the install is read, for a run's record
+    assert _forecast.requested_variables() == {
+        "history": ["zs", "dzs", "ter", "hfx", "znt", "qke", "nc", "forkonly"],
+        "diagnostics": ["rainncv", "glw"],
+    }

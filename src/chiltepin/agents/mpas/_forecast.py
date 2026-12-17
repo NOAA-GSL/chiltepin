@@ -14,13 +14,6 @@ SECONDS_PER_KM = 6
 # such as 9,986 m for 10 km, so the limit allows this much more
 _TOLERANCE = 1.01
 
-# The variables history files have besides those of MPAS's default list:
-# MPASSIT, which interpolates them to a regular grid, reads the soil layers'
-# depths and the terrain from them, and UPP, which reads MPASSIT's files, reads
-# the fields of the variable table
-HISTORY_EXTRA = ("zs", "dzs", "ter", *_variables.written("history"))
-# The same for diagnostics files, which have only those of the table
-DIAGNOSTICS_EXTRA = _variables.written("diagnostics")
 
 # The files of the install's share/MPAS/core_atmosphere that uwtools writes
 # itself, which are not linked into a run
@@ -134,6 +127,50 @@ def ugwp(namelist: dict[str, Any]) -> dict[str, bool]:
     }
 
 
+def stream_variables(share: str, registry: _variables.Registry) -> dict[str, list[str]]:
+    """Return the variables to tell each output stream to write besides its list.
+
+    MPASSIT reads the soil layers' depths and the terrain from history files,
+    and UPP reads from MPASSIT's files the fields of the profile in
+    ``_variables``. Of them, the install's Registry says which MPAS has, and its
+    stream lists which the default streams write already.
+
+    Parameters
+    ----------
+    share : str
+        The install's ``share/MPAS/core_atmosphere``, which has its stream lists
+    registry : _variables.Registry
+        The install's Registry
+
+    Returns
+    -------
+    dict
+        The variables of the ``history`` and ``diagnostics`` streams
+    """
+    return {
+        file: _variables.to_write(
+            file,
+            registry,
+            _variables.written(os.path.join(share, name), registry),
+        )
+        for file, name in _variables.STREAM_LISTS.items()
+    }
+
+
+def requested_variables() -> dict[str, list[str]]:
+    """Return the variables the profile asks each output stream to write.
+
+    These are before the install's Registry and stream lists are read, so they
+    are what a run's record keeps, and a run made with others is not reused.
+
+    Returns
+    -------
+    dict
+        The variables of the ``history`` and ``diagnostics`` streams
+    """
+    return {file: _variables.requested(file) for file in _variables.STREAM_LISTS}
+
+
 def streams(
     init: str,
     history_hours: int,
@@ -141,12 +178,35 @@ def streams(
     lbc_hours: int | None,
     orography: str | None,
     non_stationary: str | None,
+    extra: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Return the streams of a forecast.
 
     The initial conditions are read from where ``make_ics`` made them, and the
     history and diagnostics files are written in the run directory.
+
+    Parameters
+    ----------
+    init : str
+        The initial conditions, ``init.nc``
+    history_hours, diagnostics_hours : int
+        The hours between history files and between diagnostics files
+    lbc_hours : int or None
+        The hours between lateral boundary conditions, or None on a global mesh
+    orography : str or None
+        The UGWP orographic drag's file, if the physics reads one
+    non_stationary : str or None
+        The UGWP non-stationary drag's file, if the physics reads one
+    extra : dict, optional
+        The variables to write besides the default lists, as
+        ``stream_variables()`` returns them, by default none
+
+    Returns
+    -------
+    dict
+        The streams, as uwtools' MPAS driver takes them
     """
+    extra = extra or {}
 
     def output(prefix: str, hours: int, files: str) -> dict[str, Any]:
         return {
@@ -160,7 +220,8 @@ def streams(
         }
 
     history = output("history", history_hours, "stream_list.atmosphere.output")
-    history["vars"] = list(HISTORY_EXTRA)
+    if extra.get("history"):
+        history["vars"] = list(extra["history"])
 
     def read_once(path: str) -> dict[str, Any]:
         return {
@@ -173,7 +234,8 @@ def streams(
     diagnostics = output(
         "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
     )
-    diagnostics["vars"] = list(DIAGNOSTICS_EXTRA)
+    if extra.get("diagnostics"):
+        diagnostics["vars"] = list(extra["diagnostics"])
     result = {
         "input": read_once(init),
         "output": history,

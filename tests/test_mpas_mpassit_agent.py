@@ -47,8 +47,8 @@ def done_future(result=None, error=None):
 
 @pytest.fixture(autouse=True)
 def no_extra_variables(monkeypatch):
-    """Leave the table of variables UPP reads out of the lists, but for its own test."""
-    monkeypatch.setattr(_mpassit._variables, "VARIABLES", ())
+    """Leave the profile out of the lists, but for its own test."""
+    monkeypatch.setattr(_mpassit._variables, "PROFILE", ())
 
 
 @pytest.fixture
@@ -423,11 +423,11 @@ async def test_the_variables_upp_reads_are_added_to_the_lists_the_task_gets(
 ):
     monkeypatch.setattr(
         _mpassit._variables,
-        "VARIABLES",
+        "PROFILE",
         (
-            ("histlist_2d", "hfx", "HFX", True),
-            ("histlist_2d", "znt", "ZNT", False),
-            ("diaglist", "swdnb", "SWDOWN", False),
+            ("history", "hfx", "HFX"),
+            ("history", "znt", "ZNT"),
+            ("diagnostics", "swdnb", "SWDOWN"),
         ),
     )
     forecast_run(tmp_path, extra=("hfx", "swdnb"))
@@ -438,7 +438,7 @@ async def test_the_variables_upp_reads_are_added_to_the_lists_the_task_gets(
     # Those the files have, which a forecast's streams write, and not ZNT, which they lack
     assert lists["histlist_2d"] == "surface_pressure PSFC\nhfx\t\tHFX\n"
     assert lists["diaglist"] == "t2m T2\nswdnb\t\tSWDOWN\n"
-    assert result["dropped"] == {"histlist_2d": ["znt"], "histlist_3d": ["ni"]}
+    assert result["dropped"] == {"histlist_3d": ["ni"], "extra": ["znt"]}
 
 
 async def test_a_run_of_the_same_forecast_and_grid_is_reused(

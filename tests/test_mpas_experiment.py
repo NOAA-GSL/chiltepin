@@ -192,8 +192,17 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     assert all(output["missing"] == {} for output in mpassit["outputs"])
     assert mpassit["target_grid"]["type"] == "lambert"
     # What the files lack: the Thompson and MYNN variables of physics that is not
-    # in use, and the accumulations only GSL's MPAS writes
-    assert {"ni", "nr", "qke"} <= set(mpassit["dropped"]["histlist_3d"])
+    # in use, of MPASSIT's lists and of the profile, and the accumulations only
+    # GSL's MPAS writes
+    assert {"ni", "nr"} <= set(mpassit["dropped"]["histlist_3d"])
+    assert set(mpassit["dropped"]["extra"]) == {
+        "nc",
+        "nwfa",
+        "nifa",
+        "cldfrac_bl",
+        "qke",
+        "el_pbl",
+    }
     assert set(mpassit["dropped"]["diaglist"]) == {
         "prec_acc_c",
         "prec_acc_nc",

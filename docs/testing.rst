@@ -316,7 +316,8 @@ The MPASSIT agent's tests run without ``--config``, with MPASSIT stood in.
   missing values, and uwtools' MPASSIT configuration
 * ``test_mpas_mpassit_agent.py`` - The agent's actions
 * ``test_mpas_variables.py`` - The table of variables a forecast writes for
-  MPASSIT and UPP, and what it adds to a forecast's streams
+  MPASSIT and UPP, reading an MPAS Registry, and what it adds to a forecast's
+  streams
 
 WPS Agent Tests
 ---------------
