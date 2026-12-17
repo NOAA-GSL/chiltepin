@@ -367,16 +367,21 @@ physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
 ``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
 variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
-layers' depths and the terrain, which MPASSIT reads. Both kinds of file also
-have the variables UPP reads from MPASSIT's files that MPAS's default lists do
-not write, such as the surface roughness and friction velocity, the soil and
-vegetation types, the precipitation of each time step, the 3D radar
-reflectivity and the downward shortwave radiation. The table of them is in
-``chiltepin.agents.mpas._variables``. The install keeps the Registry its build
-made, and a forecast asks only for the variables of the table that Registry has
-and the install's own stream lists do not write already, so the same table
-serves any MPAS version, and a version that lacks a variable does not stop the
-model. MPAS skips the ones whose physics is not in use. To find more variables
+layers' depths and the terrain, which MPASSIT reads, and the variables UPP
+reads from MPASSIT's files that MPAS's default lists do not write, such as the
+surface roughness and friction velocity, the soil and vegetation types, the
+precipitation of each time step, the 3D radar reflectivity and the downward
+shortwave radiation. Which MPAS variable is the field UPP reads by a WRF name
+is the one thing chosen by hand, in the profile in
+``chiltepin.agents.mpas._variables``, a mapping of WRF names to MPAS
+variables. The rest comes from the install: it keeps the Registry its build
+made, and a forecast asks only for the profile's variables that Registry has
+on the cells and the install's own stream lists do not write already, so the
+same profile serves any MPAS version, and a version that lacks a variable does
+not stop the model. MPAS skips the ones whose physics is not in use. Physics
+diagnostics that MPAS computes only at the diagnostics stream's times, such as
+the reflectivity, are current at each history time too, since MPASSIT needs a
+diagnostics file at each. To find more variables
 UPP reads that a Registry has, run ``python -m chiltepin.agents.mpas._variables
 <Registry_processed.xml> <INITPOST_MPAS.F> <MPASSIT parm directory>``, which
 lists them for review. The files are CDF-5,

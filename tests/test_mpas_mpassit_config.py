@@ -109,7 +109,7 @@ def test_a_list_has_each_variable_and_its_line():
 @pytest.fixture
 def no_extra_variables(monkeypatch):
     """Leave the profile's variables out of the lists."""
-    monkeypatch.setattr(_mpassit._variables, "PROFILE", ())
+    monkeypatch.setattr(_mpassit._variables, "PROFILE", {})
 
 
 def dims(*names, nvert=False, soil=False):
@@ -122,19 +122,19 @@ def dims(*names, nvert=False, soil=False):
     )
 
 
+# The variables of the history files of write_parm()'s lists
+HISTORY = {
+    "surface_pressure": dims(),
+    "snow": dims(),
+    "theta": dims(nvert=True),
+    "qv": dims(nvert=True),
+    "tslb": dims(soil=True),
+}
+
+
 def test_the_lists_keep_only_the_variables_the_files_have(tmp_path, no_extra_variables):
     parm = write_parm(tmp_path / "parm")
-    lists, dropped = _mpassit.filter_lists(
-        parm,
-        {
-            "surface_pressure": dims(),
-            "snow": dims(),
-            "theta": dims(nvert=True),
-            "qv": dims(nvert=True),
-            "tslb": dims(soil=True),
-        },
-        {"t2m": dims()},
-    )
+    lists, dropped = _mpassit.filter_lists(parm, HISTORY, {"t2m": dims()})
     assert lists == {
         "histlist_2d": "surface_pressure\t\tPSFC\nsnow\t\tSNOW\n",
         "histlist_3d": "theta\t\tT\nqv QVAPOR\n",
@@ -144,64 +144,84 @@ def test_the_lists_keep_only_the_variables_the_files_have(tmp_path, no_extra_var
     assert dropped == {"histlist_3d": ["ni"], "diaglist": ["refl10cm"]}
 
 
+def test_a_list_s_variable_in_the_other_file_goes_in_its_list(
+    tmp_path, no_extra_variables
+):
+    parm = write_parm(tmp_path / "parm")
+    (parm / "diaglist").write_text("t2m T2\nrefl10cm REFL_10CM\nsnow SNOW\nqv QV\n")
+    lists, dropped = _mpassit.filter_lists(
+        parm,
+        {**HISTORY, "refl10cm": dims(nvert=True)},
+        {"t2m": dims(), "theta": dims(nvert=True), "ni": dims(nvert=True)},
+    )
+    # The 3D reflectivity a forecast writes in its history files is read from
+    # them, and a variable in two lists is read once
+    assert lists["histlist_3d"] == "theta\t\tT\nqv QVAPOR\nrefl10cm REFL_10CM\n"
+    assert lists["diaglist"] == "t2m T2\n"
+    # A variable with levels in the diagnostics files only is not read from them
+    assert dropped == {"histlist_3d": ["ni"]}
+
+
 def test_the_profile_s_variables_are_added_to_the_list_their_dimensions_call_for(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(
         _mpassit._variables,
         "PROFILE",
-        (
-            ("history", "hfx", "HFX"),
-            ("history", "znt", "ZNT"),
-            # In the list already by its MPAS name, and by its WRF name
-            ("history", "snow", "SNOWDEPTH"),
-            ("history", "other", "PSFC"),
-            ("history", "qke", "QKE"),
-            ("history", "smois", "SMOIS"),
-            ("diagnostics", "swdnb", "SWDOWN"),
-        ),
+        {
+            "HFX": "hfx",
+            "ZNT": "znt",
+            # In the lists already by its MPAS name, and by its WRF name
+            "SNOWDEPTH": "snow",
+            "PSFC": "other",
+            "QKE": "qke",
+            "SMOIS": "smois",
+            # In both files, read from the history files
+            "SWDOWN": "swdnb",
+            "OLR": "olrtoa",
+            # With levels, in the diagnostics files only
+            "REFL": "refl",
+        },
     )
     parm = write_parm(tmp_path / "parm")
     lists, dropped = _mpassit.filter_lists(
         parm,
         {
-            "surface_pressure": dims(),
-            "snow": dims(),
+            **HISTORY,
             "other": dims(),
             "hfx": dims(),
-            "theta": dims(nvert=True),
-            "qv": dims(nvert=True),
             "qke": dims(nvert=True),
-            "tslb": dims(soil=True),
             "smois": dims(soil=True),
+            "swdnb": dims(),
         },
-        {"t2m": dims(), "swdnb": dims()},
+        {
+            "t2m": dims(),
+            "swdnb": dims(),
+            "olrtoa": dims(),
+            "refl": dims(nvert=True),
+        },
     )
-    assert (
-        lists["histlist_2d"] == "surface_pressure\t\tPSFC\nsnow\t\tSNOW\nhfx\t\tHFX\n"
+    assert lists["histlist_2d"] == (
+        "surface_pressure\t\tPSFC\nsnow\t\tSNOW\nhfx\t\tHFX\nswdnb\t\tSWDOWN\n"
     )
     assert lists["histlist_3d"] == "theta\t\tT\nqv QVAPOR\nqke\t\tQKE\n"
     assert lists["histlist_soil"] == "tslb TSLB\nsmois\t\tSMOIS\n"
-    assert lists["diaglist"] == "t2m\t\tT2\nswdnb\t\tSWDOWN\n"
-    # The list's own that the files lack, and the profile's, apart
+    assert lists["diaglist"] == "t2m\t\tT2\nolrtoa\t\tOLR\n"
+    # The lists' own that the files lack, and the profile's, apart
     assert dropped == {
         "histlist_3d": ["ni"],
         "diaglist": ["refl10cm"],
-        "extra": ["znt"],
+        "extra": ["znt", "refl"],
     }
 
 
 def test_a_wrf_name_of_a_variable_the_files_lack_is_left_to_the_profile(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(
-        _mpassit._variables, "PROFILE", (("diagnostics", "refl", "REFL_10CM"),)
-    )
+    monkeypatch.setattr(_mpassit._variables, "PROFILE", {"REFL_10CM": "refl"})
     parm = write_parm(tmp_path / "parm")
     lists, dropped = _mpassit.filter_lists(
-        parm,
-        {"surface_pressure": dims(), "theta": dims(nvert=True), "tslb": dims()},
-        {"t2m": dims(), "refl": dims()},
+        parm, HISTORY, {"t2m": dims(), "refl": dims()}
     )
     # The list's refl10cm, which the files lack, gives REFL_10CM to refl
     assert lists["diaglist"] == "t2m\t\tT2\nrefl\t\tREFL_10CM\n"
@@ -211,7 +231,9 @@ def test_a_wrf_name_of_a_variable_the_files_lack_is_left_to_the_profile(
 @pytest.mark.parametrize(
     ("file", "dimensions", "name"),
     [
-        ("diagnostics", dims(nvert=True), "diaglist"),
+        ("diagnostics", dims(), "diaglist"),
+        ("diagnostics", dims(nvert=True), None),
+        ("diagnostics", dims(soil=True), None),
         ("history", dims(soil=True), "histlist_soil"),
         ("history", dims(nvert=True), "histlist_3d"),
         ("history", ("Time", "nCells", "nVertLevelsP1"), "histlist_3d"),
@@ -229,17 +251,14 @@ def test_a_missing_list_is_refused(tmp_path):
         _mpassit.filter_lists(parm, {}, {})
 
 
-def test_a_list_that_keeps_nothing_is_refused(tmp_path):
+def test_a_list_that_keeps_nothing_is_refused(tmp_path, no_extra_variables):
     parm = write_parm(tmp_path / "parm")
     with pytest.raises(
         ValueError,
-        match="diagnostics files have none of the variables of MPASSIT's diaglist",
+        match="The run's files have no variable for MPASSIT's diaglist, which "
+        "MPASSIT reads from the diagnostics file",
     ):
-        _mpassit.filter_lists(
-            parm,
-            {"surface_pressure": dims(), "theta": dims(), "tslb": dims()},
-            {"other": dims()},
-        )
+        _mpassit.filter_lists(parm, HISTORY, {"other": dims()})
 
 
 def test_the_variables_of_a_file(tmp_path):

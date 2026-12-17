@@ -227,7 +227,7 @@ def missing_values(path: str) -> dict[str, int]:
     return missing
 
 
-def list_of(file: str, dimensions: tuple[str, ...]) -> str:
+def list_of(file: str, dimensions: tuple[str, ...]) -> str | None:
     """Return the MPASSIT list a variable of a file belongs in.
 
     Parameters
@@ -239,16 +239,18 @@ def list_of(file: str, dimensions: tuple[str, ...]) -> str:
 
     Returns
     -------
-    str
-        ``diaglist`` for a diagnostics file. For a history file, ``histlist_soil``
-        for a variable with soil layers, ``histlist_3d`` for one with vertical
-        levels, and ``histlist_2d`` for the others
+    str or None
+        For a history file, ``histlist_soil`` for a variable with soil layers,
+        ``histlist_3d`` for one with vertical levels, and ``histlist_2d`` for the
+        others. For a diagnostics file, ``diaglist``, or None for a variable with
+        levels, which MPASSIT reads from it only as one level
     """
+    levels = {"nSoilLevels", "nVertLevels", "nVertLevelsP1"} & set(dimensions)
     if file == "diagnostics":
-        return "diaglist"
-    if "nSoilLevels" in dimensions:
+        return None if levels else "diaglist"
+    if "nSoilLevels" in levels:
         return "histlist_soil"
-    if {"nVertLevels", "nVertLevelsP1"} & set(dimensions):
+    if levels:
         return "histlist_3d"
     return "histlist_2d"
 
@@ -258,13 +260,15 @@ def filter_lists(
     history: dict[str, tuple[str, ...]],
     diagnostics: dict[str, tuple[str, ...]],
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Return MPASSIT's variable lists, without the variables a run does not have.
+    """Return MPASSIT's variable lists, with the variables of the run's files.
 
     MPASSIT stops on a variable its file does not have, and its lists are
-    RRFS's, with variables that other physics and outputs do not write. The
-    variables of the profile in ``_variables`` that UPP reads are added to them,
-    each to the list its dimensions in the file call for, unless a list has them
-    already, by their MPAS or their WRF name.
+    RRFS's, with variables that other physics and outputs do not write, or
+    write in the other file. So each variable of a list goes in the list of the
+    file that has it, by its dimensions there, the history file first, or is
+    left out. The variables of the profile in ``_variables`` that UPP reads are
+    added the same way, unless a list has them already, by their MPAS name or,
+    of the ones the files have, their WRF name.
 
     Parameters
     ----------
@@ -279,14 +283,14 @@ def filter_lists(
     Returns
     -------
     tuple of dict
-        The lists, by name, as text, and the variables left out of each, by
-        name, for lists that leave any out. The profile's variables the files
-        lack are under ``extra``
+        The lists, by name, as text, and the variables of each list the files
+        lack, by name, for lists that have any. The profile's variables the
+        files lack are under ``extra``
 
     Raises
     ------
     ValueError
-        If ``parm`` lacks a list, or a list keeps no variable.
+        If ``parm`` lacks a list, or a list ends with no variable.
     """
     available = {"history": history, "diagnostics": diagnostics}
     parm_entries = {}
@@ -295,47 +299,47 @@ def filter_lists(
             parm_entries[name] = read_list((parm / name).read_text())
         except OSError:
             raise ValueError(f"MPASSIT's {name} is not in {parm}") from None
-    # What the lists have already, by MPAS name in each file, and by WRF name
-    # of those the files have, so one the files lack leaves its WRF name free
-    have_mpas = {
-        (source, variable)
-        for name, source in LISTS.items()
-        for variable, _ in parm_entries[name]
-    }
-    have_wrf = {
-        line.split()[1]
-        for name, source in LISTS.items()
-        for variable, line in parm_entries[name]
-        if len(line.split()) > 1 and variable in available[source]
-    }
-    added: dict[str, list[tuple[str, str]]] = {name: [] for name in LISTS}
+
+    def place(variable: str) -> str | None:
+        for source, found in available.items():
+            if variable in found:
+                target = list_of(source, found[variable])
+                if target is not None:
+                    return target
+        return None
+
+    kept: dict[str, list[str]] = {name: [] for name in LISTS}
+    dropped: dict[str, list[str]] = {}
+    placed: set[str] = set()
+    have_wrf: set[str] = set()
+    for name, source in LISTS.items():
+        for variable, line in parm_entries[name]:
+            target = name if variable in available[source] else place(variable)
+            if target is None:
+                dropped.setdefault(name, []).append(variable)
+            elif variable not in placed:
+                kept[target].append(line)
+                placed.add(variable)
+                have_wrf.update(line.split()[1:2])
     lacking = []
-    for source, mpas, wrf in _variables.PROFILE:
-        if (source, mpas) in have_mpas or wrf in have_wrf:
+    for wrf, mpas in _variables.PROFILE.items():
+        if wrf in have_wrf or mpas in placed:
             continue
-        if mpas not in available[source]:
+        target = place(mpas)
+        if target is None:
             lacking.append(mpas)
             continue
-        added[list_of(source, available[source][mpas])].append(
-            (mpas, f"{mpas}\t\t{wrf}")
-        )
+        kept[target].append(f"{mpas}\t\t{wrf}")
+        placed.add(mpas)
         have_wrf.add(wrf)
     lists: dict[str, str] = {}
-    dropped: dict[str, list[str]] = {}
     for name, source in LISTS.items():
-        entries = parm_entries[name] + added[name]
-        kept = [line for variable, line in entries if variable in available[source]]
-        left = [
-            variable for variable, _ in entries if variable not in available[source]
-        ]
-        if not kept:
+        if not kept[name]:
             raise ValueError(
-                f"The run's {source} files have none of the variables of MPASSIT's "
-                f"{name}"
+                f"The run's files have no variable for MPASSIT's {name}, which "
+                f"MPASSIT reads from the {source} file"
             )
-        lists[name] = "\n".join(kept) + "\n"
-        if left:
-            dropped[name] = left
+        lists[name] = "\n".join(kept[name]) + "\n"
     if lacking:
         dropped["extra"] = lacking
     return lists, dropped

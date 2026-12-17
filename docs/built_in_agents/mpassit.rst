@@ -175,16 +175,21 @@ MPASSIT reads the fields its lists name: ``histlist_2d``, ``histlist_3d`` and
 ``histlist_soil`` from the history file, and ``diaglist`` from the
 diagnostics file. Its lists are RRFS's, which name variables that other
 physics and outputs do not write, such as the Thompson microphysics' ``ni``
-and ``nr``, and MPASSIT stops on a variable its file does not have. UPP, which
-reads MPASSIT's files, reads more fields than MPASSIT's lists name, and fills
-those it does not find with a missing value. So the agent adds to the lists
-the variables of the table in ``chiltepin.agents.mpas._variables``, each to the
-list its dimensions in the file call for, unless a list has them already, by
-their MPAS or their WRF name: the surface roughness
+and ``nr``, or that a forecast writes in the other file, and MPASSIT stops on a
+variable its file does not have. So each variable of a list goes in the list
+of the file that has it, the history file first, by its dimensions there, or
+is left out. A variable with levels is read only from a history file, since
+MPASSIT reads those of the diagnostics file as one level. UPP, which reads
+MPASSIT's files, reads more fields than MPASSIT's lists name, and fills those
+it does not find with a missing value. So the agent adds to the lists, in the
+same way, the variables of the profile in ``chiltepin.agents.mpas._variables``,
+which maps the WRF names UPP reads to MPAS variables, unless a list has them
+already, by their MPAS name or, of the variables the files have, their WRF
+name: the surface roughness
 and friction velocity, the soil and vegetation types, the precipitation of each
 time step, the 3D radar reflectivity, the downward shortwave radiation, and
 the boundary layer fields of the MYNN scheme, among others. The :doc:`mpas_model`
-writes them in its history and diagnostics files when its MPAS has them. Each
+writes them in its history files when its MPAS has them. Each
 run gets the lists without the variables the forecast's files do not have, such
 as those of a physics scheme that is not in use, and the record lists them in
 ``dropped``, under ``extra`` for those of the table. The first time's files
@@ -257,7 +262,8 @@ The record
    The target grid.
 
 ``dropped``
-   The variables left out of each list, for the lists that leave any out.
+   The variables of each list the forecast's files lack, for the lists that
+   have any, and under ``extra``, those of the profile.
 
 ``outputs``
    MPASSIT's files, each with its ``path``, its ``time``, as

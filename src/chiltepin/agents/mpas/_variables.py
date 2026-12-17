@@ -9,19 +9,21 @@ diagnostics, and fills the ones it does not find with a missing value.
 What is known only by people is which MPAS variable is the one UPP means by a
 WRF name: ``ACSNOW`` could be MPAS's ``acsnow``, the land surface's snow
 accumulation, or ``snownc``, the microphysics' snowfall, and neither the MPAS
-Registry nor UPP's source says which. A *profile* holds those decisions, as rows
-of the file MPAS writes the variable in, the MPAS variable, and the WRF name UPP
-reads it by. Everything else is found from the MPAS that is installed: its
-Registry says which variables it has, and its stream lists say which its default
-streams write already, so a profile can name variables a version lacks, such as
-those only a fork has, and they are left out. MPASSIT finds each variable's kind,
-2D, 3D or soil, from the dimensions it has in the file.
+Registry nor UPP's source says which. A *profile* holds only those decisions, as
+a mapping of the WRF name UPP reads to the MPAS variable, and which one a use of
+MPAS needs, such as RRFS's, may differ. Everything else is found from what is
+installed: the MPAS Registry says which variables a version has and whether
+MPASSIT can interpolate them, so a profile can name variables a version lacks,
+such as those only a fork has, and they are left out, and its stream lists say
+which its default streams write already. The forecast writes the others in its
+history files, and MPASSIT's lists get each variable, its own or the profile's,
+in the list of the file that has it, by its dimensions there.
 
 Only the standard library is imported.
 """
 
+import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -44,54 +46,54 @@ STREAM_LISTS = {
     "diagnostics": "stream_list.atmosphere.diagnostics",
 }
 
-# The variables history files have that MPASSIT reads itself, whatever the profile:
-# the soil layers' depths, and the terrain
-BASE = {"history": ("zs", "dzs", "ter"), "diagnostics": ()}
+# The variables MPASSIT reads itself from history files, whatever the profile: the
+# soil layers' depths, and the terrain
+BASE = ("zs", "dzs", "ter")
 
-# A profile is rows of (file, MPAS variable, WRF name). The release one has what
-# UPP reads that the MPAS 8.4.2 release can write, taken as RRFS2's lists take them,
-# and that exists in its Registry.
-RELEASE = (
+# A profile maps the WRF name UPP reads to the MPAS variable that is that field.
+# The release one is for MPAS as it is released, and names what UPP reads that a
+# release has, mapped as RRFS2's MPASSIT lists map them.
+RELEASE = {
     # Precipitation, reflectivity and radiation diagnostics
-    ("diagnostics", "rainncv", "RAINNCV"),
-    ("diagnostics", "snowncv", "SNOWNCV"),
-    ("diagnostics", "graupelncv", "GRAUPELNCV"),
-    ("diagnostics", "refl10cm", "REFL_10CM"),
-    ("diagnostics", "swdnb", "SWDOWN"),
-    ("diagnostics", "swddni", "SWDDNI"),
-    ("diagnostics", "swddif", "SWDDIF"),
-    ("diagnostics", "swupt", "SWUPT"),
-    ("diagnostics", "olrtoa", "OLR"),
+    "RAINNCV": "rainncv",
+    "SNOWNCV": "snowncv",
+    "GRAUPELNCV": "graupelncv",
+    "REFL_10CM": "refl10cm",
+    "SWDOWN": "swdnb",
+    "SWDDNI": "swddni",
+    "SWDDIF": "swddif",
+    "SWUPT": "swupt",
+    "OLR": "olrtoa",
     # Surface and boundary layer fields
-    ("history", "hfx", "HFX"),
-    ("history", "lh", "LH"),
-    ("history", "hpbl", "PBLH"),
-    ("history", "vegfra", "VEGFRA"),
-    ("history", "rmol", "RMOL"),
-    ("history", "znt", "ZNT"),
-    ("history", "ust", "UST"),
-    ("history", "mavail", "MAVAIL"),
+    "HFX": "hfx",
+    "LH": "lh",
+    "PBLH": "hpbl",
+    "VEGFRA": "vegfra",
+    "RMOL": "rmol",
+    "ZNT": "znt",
+    "UST": "ust",
+    "MAVAIL": "mavail",
     # Land surface fields, two of which are categories, which MPASSIT takes from
     # the nearest cell
-    ("history", "ivgtyp", "IVGTYP"),
-    ("history", "isltyp", "ISLTYP"),
-    ("history", "shdmin", "SHDMIN"),
-    ("history", "shdmax", "SHDMAX"),
-    ("history", "canwat", "CANWAT"),
-    ("history", "snowc", "SNOWC"),
-    ("history", "sfcrunoff", "SFROFF"),
+    "IVGTYP": "ivgtyp",
+    "ISLTYP": "isltyp",
+    "SHDMIN": "shdmin",
+    "SHDMAX": "shdmax",
+    "CANWAT": "canwat",
+    "SNOWC": "snowc",
+    "SFROFF": "sfcrunoff",
     # Accumulated precipitation by kind, of the microphysics in use
-    ("history", "snownc", "ACSNOW"),
-    ("history", "graupelnc", "ACGRAUP"),
+    "ACSNOW": "snownc",
+    "ACGRAUP": "graupelnc",
     # Number concentrations, which the Thompson microphysics writes in its scalars,
     # and boundary layer fields, which the MYNN scheme has
-    ("history", "nc", "QNCLOUD"),
-    ("history", "nwfa", "QNWFA"),
-    ("history", "nifa", "QNIFA"),
-    ("history", "cldfrac_bl", "CLDFRA_BL"),
-    ("history", "qke", "QKE"),
-    ("history", "el_pbl", "EL_PBL"),
-)
+    "QNCLOUD": "nc",
+    "QNWFA": "nwfa",
+    "QNIFA": "nifa",
+    "CLDFRA_BL": "cldfrac_bl",
+    "QKE": "qke",
+    "EL_PBL": "el_pbl",
+}
 
 # The profile in use
 PROFILE = RELEASE
@@ -213,58 +215,53 @@ def written(stream_list: str | Path, registry: Registry) -> set[str]:
     return names
 
 
-def requested(
-    file: str, rows: Iterable[tuple[str, str, str]] | None = None
-) -> list[str]:
-    """Return the MPAS variables a profile asks a file to have.
+def requested(profile: dict[str, str] | None = None) -> list[str]:
+    """Return the MPAS variables a forecast asks its history files to have.
 
     Parameters
     ----------
-    file : str
-        ``"history"`` or ``"diagnostics"``
-    rows : iterable of tuple, optional
+    profile : dict, optional
         The profile, by default the one in use
 
     Returns
     -------
     list of str
-        The file's ``BASE`` variables, then the profile's, each once
+        The ``BASE`` variables, then the profile's, each once
     """
-    rows = PROFILE if rows is None else rows
-    names = [*BASE[file], *(mpas for each, mpas, _ in rows if each == file)]
-    return list(dict.fromkeys(names))
+    profile = PROFILE if profile is None else profile
+    return list(dict.fromkeys([*BASE, *profile.values()]))
 
 
 def to_write(
-    file: str,
-    registry: Registry,
-    already: set[str],
-    rows: Iterable[tuple[str, str, str]] | None = None,
+    registry: Registry, already: set[str], profile: dict[str, str] | None = None
 ) -> list[str]:
-    """Return the MPAS variables to tell a stream to write.
+    """Return the MPAS variables to tell the history stream to write.
+
+    Every one goes in the history files, which MPASSIT reads by any dimensions.
+    A physics diagnostic MPAS computes only at the diagnostics stream's times,
+    such as ``refl10cm``, is computed at each history time too, since MPASSIT
+    needs a diagnostics file at each.
 
     Parameters
     ----------
-    file : str
-        ``"history"`` or ``"diagnostics"``
     registry : Registry
         The install's Registry. A variable it lacks is left out, as is one MPASSIT
         cannot interpolate, since a profile may name what only another version
         has.
     already : set of str
-        What the default stream writes, from ``written()``
-    rows : iterable of tuple, optional
+        What the default streams write, from ``written()``, in either file
+    profile : dict, optional
         The profile, by default the one in use
 
     Returns
     -------
     list of str
-        The variables of ``requested()`` that the install has and its stream
-        does not write already
+        The variables of ``requested()`` that the install has and its streams
+        do not write already
     """
     return [
         name
-        for name in requested(file, rows)
+        for name in requested(profile)
         if name in registry.variables
         and is_cell_variable(registry.variables[name])
         and name not in already
@@ -285,8 +282,6 @@ def upp_reads(source: str) -> set[str]:
         The names it passes to ``getVariable``, as ``VarName='<name>'`` or as a
         literal argument
     """
-    import re
-
     return set(re.findall(r"VarName\s*=\s*'([A-Za-z0-9_]+)'", source)) | set(
         re.findall(
             r"getVariable\(fileName,DateStr,DataHandle,'([A-Za-z0-9_]+)'", source
@@ -298,7 +293,7 @@ def candidates(
     registry: Registry,
     reads: set[str],
     known: set[str],
-    rows: Iterable[tuple[str, str, str]] | None = None,
+    profile: dict[str, str] | None = None,
 ) -> list[str]:
     """Return the variables worth reviewing for a profile, as lines of text.
 
@@ -314,7 +309,7 @@ def candidates(
         The WRF names UPP reads, from ``upp_reads()``
     known : set of str
         The WRF names that MPASSIT's own lists write already
-    rows : iterable of tuple, optional
+    profile : dict, optional
         The profile, by default the one in use
 
     Returns
@@ -322,8 +317,9 @@ def candidates(
     list of str
         For each, the WRF name, the MPAS variable's dimensions, units and description
     """
-    rows = PROFILE if rows is None else rows
-    have = {wrf for _, _, wrf in rows} | known
+    profile = PROFILE if profile is None else profile
+    # And MPASSIT writes the BASE variables, which it reads itself
+    have = set(profile) | known | {name.upper() for name in BASE}
     lines = []
     for wrf in sorted(reads - have):
         variable = registry.variables.get(wrf.lower())

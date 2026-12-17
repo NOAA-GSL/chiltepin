@@ -127,8 +127,8 @@ def ugwp(namelist: dict[str, Any]) -> dict[str, bool]:
     }
 
 
-def stream_variables(share: str, registry: _variables.Registry) -> dict[str, list[str]]:
-    """Return the variables to tell each output stream to write besides its list.
+def stream_variables(share: str, registry: _variables.Registry) -> list[str]:
+    """Return the variables to tell the history stream to write besides its list.
 
     MPASSIT reads the soil layers' depths and the terrain from history files,
     and UPP reads from MPASSIT's files the fields of the profile in
@@ -144,31 +144,27 @@ def stream_variables(share: str, registry: _variables.Registry) -> dict[str, lis
 
     Returns
     -------
-    dict
-        The variables of the ``history`` and ``diagnostics`` streams
+    list of str
+        The variables
     """
-    return {
-        file: _variables.to_write(
-            file,
-            registry,
-            _variables.written(os.path.join(share, name), registry),
-        )
-        for file, name in _variables.STREAM_LISTS.items()
-    }
+    already: set[str] = set()
+    for name in _variables.STREAM_LISTS.values():
+        already |= _variables.written(os.path.join(share, name), registry)
+    return _variables.to_write(registry, already)
 
 
-def requested_variables() -> dict[str, list[str]]:
-    """Return the variables the profile asks each output stream to write.
+def requested_variables() -> list[str]:
+    """Return the variables the profile asks the history stream to write.
 
     These are before the install's Registry and stream lists are read, so they
     are what a run's record keeps, and a run made with others is not reused.
 
     Returns
     -------
-    dict
-        The variables of the ``history`` and ``diagnostics`` streams
+    list of str
+        The variables
     """
-    return {file: _variables.requested(file) for file in _variables.STREAM_LISTS}
+    return _variables.requested()
 
 
 def streams(
@@ -178,7 +174,7 @@ def streams(
     lbc_hours: int | None,
     orography: str | None,
     non_stationary: str | None,
-    extra: dict[str, list[str]] | None = None,
+    extra: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return the streams of a forecast.
 
@@ -197,16 +193,15 @@ def streams(
         The UGWP orographic drag's file, if the physics reads one
     non_stationary : str or None
         The UGWP non-stationary drag's file, if the physics reads one
-    extra : dict, optional
-        The variables to write besides the default lists, as
-        ``stream_variables()`` returns them, by default none
+    extra : list of str, optional
+        The variables for the history stream to write besides its default list,
+        as ``stream_variables()`` returns them, by default none
 
     Returns
     -------
     dict
         The streams, as uwtools' MPAS driver takes them
     """
-    extra = extra or {}
 
     def output(prefix: str, hours: int, files: str) -> dict[str, Any]:
         return {
@@ -220,8 +215,8 @@ def streams(
         }
 
     history = output("history", history_hours, "stream_list.atmosphere.output")
-    if extra.get("history"):
-        history["vars"] = list(extra["history"])
+    if extra:
+        history["vars"] = list(extra)
 
     def read_once(path: str) -> dict[str, Any]:
         return {
@@ -234,8 +229,6 @@ def streams(
     diagnostics = output(
         "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
     )
-    if extra.get("diagnostics"):
-        diagnostics["vars"] = list(extra["diagnostics"])
     result = {
         "input": read_once(init),
         "output": history,

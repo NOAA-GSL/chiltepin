@@ -70,40 +70,32 @@ def write_stream_lists(share):
 # The profile
 
 
-def test_every_row_is_for_a_file_mpassit_reads():
-    assert {file for file, *_ in _variables.PROFILE} == {"history", "diagnostics"}
+def test_the_files_are_those_mpassit_reads():
     assert set(_variables.FILES.values()) == {"history", "diagnostics"}
     assert set(_variables.STREAM_LISTS) == {"history", "diagnostics"}
 
 
 def test_no_variable_is_in_the_profile_twice():
-    # By MPAS name in a file, since one is read once, and by the name UPP reads it by
-    mpas = Counter((file, variable) for file, variable, _ in _variables.PROFILE)
-    wrf = Counter(wrf for _, _, wrf in _variables.PROFILE)
-    assert [key for key, count in mpas.items() if count > 1] == []
-    assert [key for key, count in wrf.items() if count > 1] == []
+    # By WRF name, as a mapping, and by MPAS name, since one is read once
+    mpas = Counter(_variables.PROFILE.values())
+    assert [name for name, count in mpas.items() if count > 1] == []
     # WRF names are upper case, and MPAS names lower case, as each uses them
-    assert all(name == name.upper() for name in wrf)
-    assert all(variable == variable.lower() for _, variable, _ in _variables.PROFILE)
+    assert all(name == name.upper() for name in _variables.PROFILE)
+    assert all(name == name.lower() for name in _variables.PROFILE.values())
 
 
 def test_the_profile_is_the_release_one():
     assert _variables.PROFILE is _variables.RELEASE
 
 
-def test_the_variables_of_a_file_a_profile_asks_for():
-    assert _variables.requested("history")[:3] == ["zs", "dzs", "ter"]
-    assert {"hfx", "znt", "isltyp", "qke", "nc"} <= set(_variables.requested("history"))
-    assert _variables.requested("diagnostics")[:2] == ["rainncv", "snowncv"]
-    assert "olrtoa" in _variables.requested("diagnostics")
-    rows = (
-        ("history", "znt", "ZNT"),
-        ("history", "zs", "ZS"),
-        ("diagnostics", "znt", "ZNT2"),
+def test_the_variables_a_profile_asks_for():
+    assert _variables.requested()[:3] == ["zs", "dzs", "ter"]
+    assert {"hfx", "znt", "isltyp", "qke", "nc", "rainncv", "olrtoa"} <= set(
+        _variables.requested()
     )
     # The base variables first, and each once
-    assert _variables.requested("history", rows) == ["zs", "dzs", "ter", "znt"]
-    assert _variables.requested("diagnostics", rows) == ["znt"]
+    profile = {"ZNT": "znt", "ZS": "zs", "ZNT2": "znt"}
+    assert _variables.requested(profile) == ["zs", "dzs", "ter", "znt"]
 
 
 # The Registry
@@ -165,36 +157,34 @@ def test_a_default_stream_writes_what_its_list_names_and_what_its_arrays_hold(tm
 
 def test_a_stream_is_told_to_write_what_the_install_has_and_does_not_write(tmp_path):
     registry = _variables.read_registry(write_registry(tmp_path))
-    rows = (
-        ("history", "hfx", "HFX"),  # written by the default stream
-        ("history", "znt", "ZNT"),
-        ("history", "isltyp", "ISLTYP"),
-        ("history", "qke", "QKE"),
-        ("history", "nc", "QNCLOUD"),  # in the scalars the stream writes
-        ("history", "not_in_this_mpas", "FORKONLY"),
-        ("history", "ust", "UST"),  # scratch
-        ("history", "u_edge", "UEDGE"),  # on edges
-        ("history", "vort", "VORT"),  # on vertices
-        ("diagnostics", "rainncv", "RAINNCV"),  # written by the diagnostics stream
-        ("diagnostics", "glw", "GLW"),
-    )
+    profile = {
+        "HFX": "hfx",  # written by the default history stream
+        "ZNT": "znt",
+        "ISLTYP": "isltyp",
+        "QKE": "qke",
+        "QNCLOUD": "nc",  # in the scalars the stream writes
+        "FORKONLY": "not_in_this_mpas",
+        "UST": "ust",  # scratch
+        "UEDGE": "u_edge",  # on edges
+        "VORT": "vort",  # on vertices
+        "RAINNCV": "rainncv",  # written by the default diagnostics stream
+        "GLW": "glw",
+    }
     share = write_stream_lists(tmp_path / "share")
-    written = _variables.written(share / "stream_list.atmosphere.output", registry)
-    assert _variables.to_write("history", registry, written, rows) == [
+    written = _variables.written(
+        share / "stream_list.atmosphere.output", registry
+    ) | _variables.written(share / "stream_list.atmosphere.diagnostics", registry)
+    assert _variables.to_write(registry, written, profile) == [
         "zs",
         "dzs",
         "ter",
         "znt",
         "isltyp",
         "qke",
-    ]
-    nothing = set()
-    assert _variables.to_write("diagnostics", registry, nothing, rows) == [
-        "rainncv",
         "glw",
     ]
     # With the default profile
-    assert "znt" in _variables.to_write("history", registry, written)
+    assert "znt" in _variables.to_write(registry, written)
 
 
 # Reviewing a profile
@@ -213,10 +203,10 @@ def test_the_wrf_names_upp_reads_are_found_in_its_source():
 
 def test_the_candidates_are_what_upp_reads_that_the_registry_has_by_name(tmp_path):
     registry = _variables.read_registry(write_registry(tmp_path))
-    reads = {"GLW", "SR", "HFX", "ZNT", "UST", "U_EDGE", "NOT_THERE", "Q2"}
-    rows = (("history", "hfx", "HFX"),)
-    lines = _variables.candidates(registry, reads, {"ZNT"}, rows)
-    # Not in the profile or MPASSIT's lists, and on the cells, and not scratch
+    reads = {"GLW", "SR", "HFX", "ZNT", "UST", "U_EDGE", "NOT_THERE", "Q2", "TER"}
+    lines = _variables.candidates(registry, reads, {"ZNT"}, {"HFX": "hfx"})
+    # Not in the profile or MPASSIT's lists, or what MPASSIT reads itself, and on
+    # the cells, and not scratch
     assert [line.split()[0] for line in lines] == ["GLW", "SR"]
     assert "[W m^{-2}] downward longwave" in lines[0]
     assert "nCells Time" in lines[0]

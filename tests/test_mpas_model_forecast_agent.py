@@ -227,9 +227,7 @@ async def test_a_run_made_with_other_stream_variables_is_not_reused(
     seen = stand_in(monkeypatch, behavior, mpas)
     await behavior.forecast(forecast_request())
     assert (await behavior.forecast(forecast_request()))["reused"] is True
-    monkeypatch.setattr(
-        _variables, "PROFILE", (*_variables.PROFILE, ("diagnostics", "glw", "GLW"))
-    )
+    monkeypatch.setattr(_variables, "PROFILE", {**_variables.PROFILE, "GLW": "glw"})
     assert (await behavior.forecast(forecast_request()))["reused"] is False
     assert len(seen["task"]) == 2
 

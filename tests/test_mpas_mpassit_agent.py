@@ -48,7 +48,7 @@ def done_future(result=None, error=None):
 @pytest.fixture(autouse=True)
 def no_extra_variables(monkeypatch):
     """Leave the profile out of the lists, but for its own test."""
-    monkeypatch.setattr(_mpassit._variables, "PROFILE", ())
+    monkeypatch.setattr(_mpassit._variables, "PROFILE", {})
 
 
 @pytest.fixture
@@ -424,20 +424,19 @@ async def test_the_variables_upp_reads_are_added_to_the_lists_the_task_gets(
     monkeypatch.setattr(
         _mpassit._variables,
         "PROFILE",
-        (
-            ("history", "hfx", "HFX"),
-            ("history", "znt", "ZNT"),
-            ("diagnostics", "swdnb", "SWDOWN"),
-        ),
+        {"HFX": "hfx", "ZNT": "znt", "SWDOWN": "swdnb"},
     )
     forecast_run(tmp_path, extra=("hfx", "swdnb"))
     installed(tmp_path / "tools" / "mpassit")
     calls = stand_in_runs(monkeypatch, behavior)
     result = await behavior.run_mpassit(request_of(tmp_path))
     lists = calls[0][3]
-    # Those the files have, which a forecast's streams write, and not ZNT, which they lack
-    assert lists["histlist_2d"] == "surface_pressure PSFC\nhfx\t\tHFX\n"
-    assert lists["diaglist"] == "t2m T2\nswdnb\t\tSWDOWN\n"
+    # Those the files have, which a forecast's history stream writes, from the
+    # history files first, and not ZNT, which they lack
+    assert (
+        lists["histlist_2d"] == "surface_pressure PSFC\nhfx\t\tHFX\nswdnb\t\tSWDOWN\n"
+    )
+    assert lists["diaglist"] == "t2m T2\n"
     assert result["dropped"] == {"histlist_3d": ["ni"], "extra": ["znt"]}
 
 
