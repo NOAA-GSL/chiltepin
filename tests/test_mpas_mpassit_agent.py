@@ -16,7 +16,7 @@ import pytest
 from netCDF4 import Dataset
 from parsl.app.errors import BashExitFailure
 
-from chiltepin.agents.mpas import MPASSITAgent
+from chiltepin.agents.mpas import MPASSITAgent, _mpassit
 from chiltepin.agents.mpas import mpassit as module
 from chiltepin.agents.mpas.mpassit import COMMIT, REPOSITORY, _MPASSITBehavior
 from tests.test_mpas_mpassit_config import regional_mesh
@@ -43,6 +43,12 @@ def done_future(result=None, error=None):
     else:
         future.set_exception(error)
     return future
+
+
+@pytest.fixture(autouse=True)
+def no_extra_variables(monkeypatch):
+    """Leave the table of variables UPP reads out of the lists, but for its own test."""
+    monkeypatch.setattr(_mpassit._variables, "VARIABLES", ())
 
 
 @pytest.fixture
@@ -267,7 +273,7 @@ def write_output(path, variables):
     return str(path)
 
 
-def forecast_run(tmp_path, stamps=STAMPS, region=False):
+def forecast_run(tmp_path, stamps=STAMPS, region=False, extra=()):
     """Make a forecast's run, as forecast() leaves it, and return its run_dir."""
     run = tmp_path / "cycle" / "forecast"
     run.mkdir(parents=True)
@@ -285,12 +291,21 @@ def forecast_run(tmp_path, stamps=STAMPS, region=False):
     history = [
         write_output(
             run / f"history.{stamp}.nc",
-            {"surface_pressure": [0, 1], "theta": [0, 1], "tslb": [0, 1]},
+            {
+                "surface_pressure": [0, 1],
+                "theta": [0, 1],
+                "tslb": [0, 1],
+                **{name: [0, 1] for name in extra},
+            },
         )
         for stamp in stamps
     ]
     diagnostics = [
-        write_output(run / f"diag.{stamp}.nc", {"t2m": [0, 1]}) for stamp in stamps
+        write_output(
+            run / f"diag.{stamp}.nc",
+            {"t2m": [0, 1], **{name: [0, 1] for name in extra}},
+        )
+        for stamp in stamps
     ]
     (ics / "ics.json").write_text(
         json.dumps({"init": str(init), "static": str(mesh / "box.static.nc")})
@@ -401,6 +416,29 @@ async def test_each_time_runs_on_mpi_from_the_forecast(monkeypatch, behavior, tm
     assert result["run_dir"] == str(run)
     assert result["record"] == str(run / "mpassit.json")
     assert result["reused"] is False
+
+
+async def test_the_variables_upp_reads_are_added_to_the_lists_the_task_gets(
+    monkeypatch, behavior, tmp_path
+):
+    monkeypatch.setattr(
+        _mpassit._variables,
+        "VARIABLES",
+        (
+            ("histlist_2d", "hfx", "HFX", True),
+            ("histlist_2d", "znt", "ZNT", False),
+            ("diaglist", "swdnb", "SWDOWN", False),
+        ),
+    )
+    forecast_run(tmp_path, extra=("hfx", "swdnb"))
+    installed(tmp_path / "tools" / "mpassit")
+    calls = stand_in_runs(monkeypatch, behavior)
+    result = await behavior.run_mpassit(request_of(tmp_path))
+    lists = calls[0][3]
+    # Those the files have, which a forecast's streams write, and not ZNT, which they lack
+    assert lists["histlist_2d"] == "surface_pressure PSFC\nhfx\t\tHFX\n"
+    assert lists["diaglist"] == "t2m T2\nswdnb\t\tSWDOWN\n"
+    assert result["dropped"] == {"histlist_2d": ["znt"], "histlist_3d": ["ni"]}
 
 
 async def test_a_run_of_the_same_forecast_and_grid_is_reused(

@@ -187,6 +187,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     which is checked before anything is built. The
     record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
     is reused
+- **Variables for UPP**: A forecast's history and diagnostics files, and MPASSIT's variable
+  lists, have the variables UPP reads from MPASSIT's files that MPAS's and MPASSIT's own lists
+  lack: the surface roughness and friction velocity, the soil and vegetation types, the
+  precipitation of each time step, the 3D radar reflectivity, the downward shortwave
+  radiation, and the boundary layer fields of the MYNN scheme, among others. They are variables
+  of the MPAS 8.4.2 Registry, listed in one table, and ones whose physics is not in use are
+  left out. `forecast.json` records the variables the streams write, so a forecast made without
+  them is not reused
 - **ESMF in Test Configurations**: The test platform configurations load spack-stack's `esmf`
   module, which MPASSIT is built and run with, and put `PYTHONPATH` back afterwards, since the
   module's own Python packages keep the workflow's Python from importing numpy

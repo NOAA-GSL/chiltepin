@@ -106,7 +106,13 @@ def test_a_list_has_each_variable_and_its_line():
     assert _mpassit.read_list("a  A\n\n  \nb\tB\n") == [("a", "a  A"), ("b", "b\tB")]
 
 
-def test_the_lists_keep_only_the_variables_the_files_have(tmp_path):
+@pytest.fixture
+def no_extra_variables(monkeypatch):
+    """Leave the table of variables UPP reads out of the lists."""
+    monkeypatch.setattr(_mpassit._variables, "VARIABLES", ())
+
+
+def test_the_lists_keep_only_the_variables_the_files_have(tmp_path, no_extra_variables):
     parm = write_parm(tmp_path / "parm")
     lists, dropped = _mpassit.filter_lists(
         parm, {"surface_pressure", "snow", "theta", "qv", "tslb"}, {"t2m"}
@@ -118,6 +124,39 @@ def test_the_lists_keep_only_the_variables_the_files_have(tmp_path):
         "diaglist": "t2m\t\tT2\n",
     }
     assert dropped == {"histlist_3d": ["ni"], "diaglist": ["refl10cm"]}
+
+
+def test_the_variables_upp_reads_are_added_to_the_lists(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        _mpassit._variables,
+        "VARIABLES",
+        (
+            ("histlist_2d", "hfx", "HFX", True),
+            ("histlist_2d", "znt", "ZNT", False),
+            # In the list already by its MPAS name, and by its WRF name
+            ("histlist_2d", "snow", "SNOWDEPTH", True),
+            ("histlist_2d", "other", "PSFC", True),
+            ("histlist_3d", "qke", "QKE", False),
+            ("diaglist", "swdnb", "SWDOWN", False),
+        ),
+    )
+    parm = write_parm(tmp_path / "parm")
+    lists, dropped = _mpassit.filter_lists(
+        parm,
+        {"surface_pressure", "snow", "other", "hfx", "theta", "qv", "tslb"},
+        {"t2m", "swdnb"},
+    )
+    # The ones the files have are added after the list's own, once
+    assert (
+        lists["histlist_2d"] == "surface_pressure\t\tPSFC\nsnow\t\tSNOW\nhfx\t\tHFX\n"
+    )
+    assert lists["diaglist"] == "t2m\t\tT2\nswdnb\t\tSWDOWN\n"
+    # The ones they lack are dropped, with the list's own
+    assert dropped == {
+        "histlist_2d": ["znt"],
+        "histlist_3d": ["ni", "qke"],
+        "diaglist": ["refl10cm"],
+    }
 
 
 def test_a_missing_list_is_refused(tmp_path):

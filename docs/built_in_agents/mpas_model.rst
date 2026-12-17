@@ -364,15 +364,24 @@ physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
 ``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
 variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
-layers' depths and the terrain, which MPASSIT reads. The files are CDF-5,
+layers' depths and the terrain, which MPASSIT reads. Both kinds of file also
+have the variables UPP reads from MPASSIT's files that MPAS's default lists do
+not write, such as the surface roughness and friction velocity, the soil and
+vegetation types, the precipitation of each time step, the 3D radar
+reflectivity and the downward shortwave radiation. The table of them is in
+``chiltepin.agents.mpas._variables``, and all are variables of the MPAS 8.4.2
+Registry, so a release that lacks one stops the model with ``Requested field
+<name> not available``. MPAS skips the ones whose physics is not in use. The
+files are CDF-5,
 written from the start of the forecast every interval, up to the last whole
 interval. For a file at the end,
 choose a length that is a multiple of the interval: a 4 hour forecast with
 6 hourly history writes only the first. The model runs in a new directory beside
 ``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
 ``forecast.json``, which records the MPAS version, the options, the time step,
-the intervals, the MD5 of ``ics.json`` and ``lbcs.json``, and the files, and a
-request is reused if all of them are the same and the files are there. A
+the intervals, the variables the streams write besides MPAS's defaults, the MD5
+of ``ics.json`` and ``lbcs.json``, and the files, and a request is reused if all
+of them are the same and the files are there. A
 failure raises ``RuntimeError`` with the model's errors, or the end of its log. A 6 hour
 forecast on a 10 km mesh of 6,000 cells takes about 15 minutes on 4 ranks.
 

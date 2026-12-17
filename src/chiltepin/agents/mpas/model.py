@@ -1497,6 +1497,12 @@ class _ModelBehavior:
                     "history_interval_hours": history_hours,
                     "diagnostics_interval_hours": diagnostics_hours,
                     "time_step": step,
+                    # What the streams write beyond MPAS's defaults, so a run made
+                    # with other variables is not reused
+                    "stream_vars": {
+                        "history": list(_forecast.HISTORY_EXTRA),
+                        "diagnostics": list(_forecast.DIAGNOSTICS_EXTRA),
+                    },
                     "history": [str(file) for file in history],
                     "diagnostics": [str(file) for file in diagnostics],
                 }

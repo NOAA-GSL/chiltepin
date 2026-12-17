@@ -18,14 +18,11 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from chiltepin.agents.mpas import _variables
+
 # The variable lists MPASSIT reads from its run directory, and the file each
 # list's variables are read from
-LISTS = {
-    "histlist_2d": "history",
-    "histlist_3d": "history",
-    "histlist_soil": "history",
-    "diaglist": "diagnostics",
-}
+LISTS = _variables.FILES
 # The value MPASSIT writes where the target grid is outside the mesh
 MISSING_VALUE = -9999.0
 # The target grid's projections, and the options of its namelist group
@@ -236,7 +233,9 @@ def filter_lists(
     """Return MPASSIT's variable lists, without the variables a run does not have.
 
     MPASSIT stops on a variable its file does not have, and its lists are
-    RRFS's, with variables that other physics and outputs do not write.
+    RRFS's, with variables that other physics and outputs do not write. The
+    variables of the table in ``_variables`` that UPP reads are added to them,
+    unless a list has them already, by their MPAS or their WRF name.
 
     Parameters
     ----------
@@ -266,6 +265,11 @@ def filter_lists(
             entries = read_list((parm / name).read_text())
         except OSError:
             raise ValueError(f"MPASSIT's {name} is not in {parm}") from None
+        have = {variable for variable, _ in entries}
+        have |= {line.split()[1] for _, line in entries if len(line.split()) > 1}
+        for mpas, wrf in _variables.entries(name):
+            if mpas not in have and wrf not in have:
+                entries.append((mpas, f"{mpas}\t\t{wrf}"))
         kept = [line for variable, line in entries if variable in available[source]]
         left = [
             variable for variable, _ in entries if variable not in available[source]

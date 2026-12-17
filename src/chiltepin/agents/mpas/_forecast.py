@@ -5,6 +5,8 @@ import datetime as dt
 import os
 from typing import Any
 
+from chiltepin.agents.mpas import _variables
+
 # The longest time step, in seconds, for each kilometer of the mesh's finest
 # spacing, which the MPAS user guide gives as a stable choice
 SECONDS_PER_KM = 6
@@ -14,8 +16,11 @@ _TOLERANCE = 1.01
 
 # The variables history files have besides those of MPAS's default list:
 # MPASSIT, which interpolates them to a regular grid, reads the soil layers'
-# depths and the terrain from them
-HISTORY_EXTRA = ("zs", "dzs", "ter")
+# depths and the terrain from them, and UPP, which reads MPASSIT's files, reads
+# the fields of the variable table
+HISTORY_EXTRA = ("zs", "dzs", "ter", *_variables.written("history"))
+# The same for diagnostics files, which have only those of the table
+DIAGNOSTICS_EXTRA = _variables.written("diagnostics")
 
 # The files of the install's share/MPAS/core_atmosphere that uwtools writes
 # itself, which are not linked into a run
@@ -165,12 +170,14 @@ def streams(
             "type": "input",
         }
 
+    diagnostics = output(
+        "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
+    )
+    diagnostics["vars"] = list(DIAGNOSTICS_EXTRA)
     result = {
         "input": read_once(init),
         "output": history,
-        "diagnostics": output(
-            "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
-        ),
+        "diagnostics": diagnostics,
     }
     if lbc_hours is not None:
         result["lbc_in"] = {

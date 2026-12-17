@@ -121,9 +121,14 @@ def test_the_streams():
     assert streams["output"]["output_interval"] == "3:00:00"
     assert streams["output"]["filename_template"] == "history.$Y-$M-$D_$h.$m.$s.nc"
     assert streams["output"]["files"] == ["stream_list.atmosphere.output"]
-    # With the variables MPASSIT reads besides MPAS's list
-    assert streams["output"]["vars"] == ["zs", "dzs", "ter"]
-    assert "vars" not in streams["diagnostics"]
+    # With the variables MPASSIT and UPP read besides MPAS's lists
+    assert streams["output"]["vars"] == list(_forecast.HISTORY_EXTRA)
+    assert streams["output"]["vars"][:3] == ["zs", "dzs", "ter"]
+    assert {"znt", "ust", "isltyp", "qke"} <= set(streams["output"]["vars"])
+    assert streams["diagnostics"]["vars"] == list(_forecast.DIAGNOSTICS_EXTRA)
+    assert {"rainncv", "refl10cm", "swdnb"} <= set(streams["diagnostics"]["vars"])
+    # Not the ones MPAS's streams write already
+    assert not {"hfx", "lh", "hpbl"} & set(streams["output"]["vars"])
     assert streams["diagnostics"]["output_interval"] == "1:00:00"
     assert streams["diagnostics"]["filename_template"] == "diag.$Y-$M-$D_$h.$m.$s.nc"
     everything = _forecast.streams("/r/init.nc", 6, 1, 6, "/m/u.nc", "/g/tau.nc")

@@ -298,7 +298,8 @@ builds stood in, except the last:
   makes the static fields, and the conditions and the forecast on 4 ranks, and
   the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
   ``mpi`` resources, and interpolates the forecast's history times on 2 ranks,
-  with no values missing on the grid it derives from the mesh. The
+  with no values missing on the grid it derives from the mesh, and checks the
+  fields UPP reads that the forecast's streams write besides MPAS's defaults. The
   test checks the log and manifest, runs the experiment again, to check every
   step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
@@ -314,6 +315,8 @@ The MPASSIT agent's tests run without ``--config``, with MPASSIT stood in.
 * ``test_mpas_mpassit_config.py`` - Times, variable lists, target grids,
   missing values, and uwtools' MPASSIT configuration
 * ``test_mpas_mpassit_agent.py`` - The agent's actions
+* ``test_mpas_variables.py`` - The table of variables a forecast writes for
+  MPASSIT and UPP, and what it adds to a forecast's streams
 
 WPS Agent Tests
 ---------------

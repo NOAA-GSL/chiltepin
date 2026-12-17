@@ -175,10 +175,20 @@ MPASSIT reads the fields its lists name: ``histlist_2d``, ``histlist_3d`` and
 ``histlist_soil`` from the history file, and ``diaglist`` from the
 diagnostics file. Its lists are RRFS's, which name variables that other
 physics and outputs do not write, such as the Thompson microphysics' ``ni``
-and ``nr``, and MPASSIT stops on a variable its file does not have. So each
-run gets the lists without the variables the forecast's files do not have,
-and the record lists them in ``dropped``. The first time's files are read for
-the variables, which are those of every time of one run of the forecast.
+and ``nr``, and MPASSIT stops on a variable its file does not have. UPP, which
+reads MPASSIT's files, reads more fields than MPASSIT's lists name, and fills
+those it does not find with a missing value. So the agent adds to the lists
+the variables of the table in ``chiltepin.agents.mpas._variables``, unless the
+list has them already, by their MPAS or their WRF name: the surface roughness
+and friction velocity, the soil and vegetation types, the precipitation of each
+time step, the 3D radar reflectivity, the downward shortwave radiation, and
+the boundary layer fields of the MYNN scheme, among others. They are variables
+of the MPAS 8.4.2 Registry, and the :doc:`mpas_model` writes them in its
+history and diagnostics files. Each run gets the lists without the variables
+the forecast's files do not have, such as those of a physics scheme that is
+not in use, and the record lists them in ``dropped``. The first time's files
+are read for the variables, which are those of every time of one run of the
+forecast.
 
 Target grid
 ~~~~~~~~~~~

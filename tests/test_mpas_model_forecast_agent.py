@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from chiltepin.agents.mpas import _forecast
 from chiltepin.agents.mpas.model import _ModelBehavior
 from tests.test_mpas_forecast import write_init
 
@@ -203,6 +204,23 @@ async def test_a_regional_forecast_runs_on_mpi(
     assert record["lbcs"] == str(lbcs)
     assert len(record["ics_md5"]) == len(record["lbcs_md5"]) == 32
     assert record["namelist"] == namelist
+    assert record["stream_vars"] == {
+        "history": list(_forecast.HISTORY_EXTRA),
+        "diagnostics": list(_forecast.DIAGNOSTICS_EXTRA),
+    }
+
+
+async def test_a_run_made_with_other_stream_variables_is_not_reused(
+    monkeypatch, behavior, mpas, forecast_request
+):
+    seen = stand_in(monkeypatch, behavior, mpas)
+    await behavior.forecast(forecast_request())
+    assert (await behavior.forecast(forecast_request()))["reused"] is True
+    monkeypatch.setattr(
+        _forecast, "DIAGNOSTICS_EXTRA", (*_forecast.DIAGNOSTICS_EXTRA, "x")
+    )
+    assert (await behavior.forecast(forecast_request()))["reused"] is False
+    assert len(seen["task"]) == 2
 
 
 async def test_the_request_sets_the_intervals_step_and_ranks(
