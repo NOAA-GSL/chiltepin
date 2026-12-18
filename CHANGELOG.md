@@ -187,6 +187,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     which is checked before anything is built. The
     record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
     is reused
+- **Variables for UPP**: A forecast's history files, and MPASSIT's variable lists, have the variables UPP reads from MPASSIT's files that MPAS's and MPASSIT's own lists
+  lack: the surface roughness and friction velocity, the soil and vegetation types, the
+  precipitation of each time step, the 3D radar reflectivity, the downward shortwave
+  radiation, and the boundary layer fields of the MYNN scheme, among others. Only which MPAS
+  variable is each field UPP reads is chosen by hand, in a profile that maps WRF names to MPAS
+  variables and does not depend on the MPAS version: `install_mpas` keeps the Registry its
+  build made, and a forecast asks only for the profile's variables that Registry has and MPAS's
+  stream lists do not write already. Each variable of MPASSIT's lists and of the profile goes
+  in the list of the file that has it, by its dimensions there, or is left out. `forecast.json` records the variables asked for, so a forecast made without them is not
+  reused, and a review command lists more variables UPP reads that a Registry has. An MPAS
+  install made before `install_mpas` kept the Registry is built again
 - **ESMF in Test Configurations**: The test platform configurations load spack-stack's `esmf`
   module, which MPASSIT is built and run with, and put `PYTHONPATH` back afterwards, since the
   module's own Python packages keep the workflow's Python from importing numpy

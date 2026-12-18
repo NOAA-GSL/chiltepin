@@ -135,7 +135,10 @@ release may need the agent changed.
 The programs are installed as ``bin/mpas_init_atmosphere`` and
 ``bin/mpas_atmosphere``, with the shared libraries they need in ``lib``, which
 they find through their rpath, and the default namelists, streams and physics
-tables in ``share/MPAS``. The MPI and PnetCDF libraries are not copied, so the
+tables in ``share/MPAS``, with the atmosphere core's processed Registry, as
+``share/MPAS/atmosphere.Registry.xml``, which tells a forecast what variables
+this MPAS has. An install made before the agent kept the Registry is built
+again. The MPI and PnetCDF libraries are not copied, so the
 resource that runs the programs must have the modules that were loaded for the
 build.
 
@@ -364,15 +367,33 @@ physics tables of the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
 ``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
 variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
-layers' depths and the terrain, which MPASSIT reads. The files are CDF-5,
+layers' depths and the terrain, which MPASSIT reads, and the variables UPP
+reads from MPASSIT's files that MPAS's default lists do not write, such as the
+surface roughness and friction velocity, the soil and vegetation types, the
+precipitation of each time step, the 3D radar reflectivity and the downward
+shortwave radiation. Which MPAS variable is the field UPP reads by a WRF name
+is the one thing chosen by hand, in the profile in
+``chiltepin.agents.mpas._variables``, a mapping of WRF names to MPAS
+variables. The rest comes from the install: it keeps the Registry its build
+made, and a forecast asks only for the profile's variables that Registry has
+on the cells and the install's own stream lists do not write already, so the
+same profile serves any MPAS version, and a version that lacks a variable does
+not stop the model. MPAS skips the ones whose physics is not in use. Physics
+diagnostics that MPAS computes only at the diagnostics stream's times, such as
+the reflectivity, are current at each history time too, since MPASSIT needs a
+diagnostics file at each. To find more variables
+UPP reads that a Registry has, run ``python -m chiltepin.agents.mpas._variables
+<Registry_processed.xml> <INITPOST_MPAS.F> <MPASSIT parm directory>``, which
+lists them for review. The files are CDF-5,
 written from the start of the forecast every interval, up to the last whole
 interval. For a file at the end,
 choose a length that is a multiple of the interval: a 4 hour forecast with
 6 hourly history writes only the first. The model runs in a new directory beside
 ``run_dir``, which takes its place once it has succeeded. ``run_dir`` gets
 ``forecast.json``, which records the MPAS version, the options, the time step,
-the intervals, the MD5 of ``ics.json`` and ``lbcs.json``, and the files, and a
-request is reused if all of them are the same and the files are there. A
+the intervals, the variables asked of the streams besides MPAS's defaults, the MD5
+of ``ics.json`` and ``lbcs.json``, and the files, and a request is reused if all
+of them are the same and the files are there. A
 failure raises ``RuntimeError`` with the model's errors, or the end of its log. A 6 hour
 forecast on a 10 km mesh of 6,000 cells takes about 15 minutes on 4 ranks.
 

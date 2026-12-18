@@ -191,7 +191,24 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     ]
     assert all(output["missing"] == {} for output in mpassit["outputs"])
     assert mpassit["target_grid"]["type"] == "lambert"
-    assert "ni" in mpassit["dropped"]["histlist_3d"]
+    # What the files lack: the Thompson and MYNN variables of physics that is not
+    # in use, of MPASSIT's lists and of the profile, and the accumulations only
+    # GSL's MPAS writes
+    assert {"ni", "nr"} <= set(mpassit["dropped"]["histlist_3d"])
+    assert set(mpassit["dropped"]["extra"]) == {
+        "nc",
+        "nwfa",
+        "nifa",
+        "cldfrac_bl",
+        "qke",
+        "el_pbl",
+    }
+    assert set(mpassit["dropped"]["diaglist"]) == {
+        "prec_acc_c",
+        "prec_acc_nc",
+        "snow_acc_nc",
+    }
+    assert "histlist_2d" not in mpassit["dropped"]
     with Dataset(mpassit["outputs"][-1]["path"]) as data:
         grid = mpassit["target_grid"]
         assert data.dimensions["west_east_stag"].size == grid["nx"]
@@ -201,5 +218,13 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         assert data["V"].dimensions[-2] == "south_north_stag"
         assert {"PB", "PHB", "T2", "HGT"} <= set(data.variables)
         assert 200 < data["T2"][:].min() and data["T2"][:].max() < 340
+        # The fields UPP reads that MPAS's default streams do not write
+        assert {"HFX", "LH", "PBLH", "UST", "ZNT", "ISLTYP", "SWDOWN"} <= set(
+            data.variables
+        )
+        assert {"RAINNCV", "REFL_10CM", "CANWAT", "SFROFF"} <= set(data.variables)
+        assert 0 < data["PBLH"][:].max() < 6000 and data["HFX"][:].min() > -500
+        assert 1 <= data["ISLTYP"][:].min() and data["ISLTYP"][:].max() <= 16
+        assert 0 <= data["SWDOWN"][:].min() and data["SWDOWN"][:].max() < 1500
     log = Path(ugwp["run_dir"], "log.atmosphere.0000.out").read_text()
     assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

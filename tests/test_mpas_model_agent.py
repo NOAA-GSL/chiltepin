@@ -17,7 +17,7 @@ from unittest.mock import Mock
 import pytest
 from parsl.app.errors import BashExitFailure
 
-from chiltepin.agents.mpas import ModelAgent
+from chiltepin.agents.mpas import ModelAgent, _variables
 from chiltepin.agents.mpas import model as module
 from chiltepin.agents.mpas.model import _ModelBehavior
 
@@ -53,6 +53,8 @@ def installed(mpas_dir, version="8.4.2", programs=("init_atmosphere", "atmospher
         program.write_text("#!/bin/sh\n")
         program.chmod(0o755)
     (prefix / ".installed").write_text("MPAS 8.4.2\n")
+    (prefix / _variables.REGISTRY).parent.mkdir(parents=True, exist_ok=True)
+    (prefix / _variables.REGISTRY).write_text("<registry/>")
     return prefix
 
 
@@ -150,6 +152,12 @@ EOF2
         ;;
     --build)
         [ -z "${FAKE_BUILD_FAILS:-}" ] || exit 2
+        # What the build leaves in its tree, that the install does not copy
+        if [ -z "${FAKE_NO_REGISTRY:-}" ]; then
+            mkdir -p _build/src/core_atmosphere _build/src/core_init_atmosphere
+            echo "<registry core='atmosphere'/>" > _build/src/core_atmosphere/Registry_processed.xml
+            echo "<registry core='init_atmosphere'/>" > _build/src/core_init_atmosphere/Registry_processed.xml
+        fi
         ;;
     --install)
         prefix=$(cat _build/prefix)
@@ -398,6 +406,30 @@ def test_the_build_script_builds_both_cores_and_marks_the_install(sandbox, tmp_p
     assert not (prefix / ".installed.tmp").exists()
     assert sorted(path.name for path in root.iterdir()) == ["8.9.9"]
     assert _ModelBehavior._executables(prefix) is not None
+    # The atmosphere core's Registry, which has the variables this MPAS has, is kept
+    assert (prefix / _variables.REGISTRY).read_text() == (
+        "<registry core='atmosphere'/>\n"
+    )
+
+
+def test_a_build_that_leaves_no_registry_is_not_marked(sandbox, tmp_path):
+    root = make_sources(sandbox)
+    env = {**sandbox["env"], "FAKE_NO_REGISTRY": "1"}
+    script = _ModelBehavior._build_mpas.func(
+        _ModelBehavior(mpas_version="8.9.9"), str(root)
+    )
+    done = run_script(script, env, tmp_path)
+    assert done.returncode == 1
+    assert "The build made no Registry_processed.xml for atmosphere" in done.stderr
+    assert not (root / "8.9.9" / ".installed").exists()
+    assert (root / "src-8.9.9").is_dir()
+
+
+def test_an_install_that_kept_no_registry_is_built_again(tmp_path):
+    prefix = installed(tmp_path / "mpas")
+    assert _ModelBehavior._executables(prefix) is not None
+    (prefix / _variables.REGISTRY).unlink()
+    assert _ModelBehavior._executables(prefix) is None
 
 
 def test_the_build_script_starts_from_an_empty_prefix(sandbox, tmp_path):

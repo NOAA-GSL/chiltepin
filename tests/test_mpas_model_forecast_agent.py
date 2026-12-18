@@ -9,8 +9,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from chiltepin.agents.mpas import _forecast, _variables
 from chiltepin.agents.mpas.model import _ModelBehavior
 from tests.test_mpas_forecast import write_init
+from tests.test_mpas_variables import REGISTRY_XML, write_stream_lists
 
 
 def done_future(result=None, error=None):
@@ -40,6 +42,10 @@ def mpas(tmp_path):
     share.mkdir(parents=True)
     for name in ("namelist.atmosphere", "streams.atmosphere", "VEGPARM.TBL"):
         (share / name).write_text("")
+    # What the install keeps of its Registry, and its default streams' lists
+    (prefix / _variables.REGISTRY).parent.mkdir(parents=True, exist_ok=True)
+    (prefix / _variables.REGISTRY).write_text(REGISTRY_XML)
+    write_stream_lists(share)
     return {
         "prefix": str(prefix),
         "init_atmosphere": str(prefix / "bin" / "mpas_init_atmosphere"),
@@ -137,6 +143,11 @@ def stand_in(monkeypatch, behavior, mpas, answer=None, error=None):
     return seen
 
 
+def without_stream_lists(links):
+    """Drop the stream lists, which the install's share directory also supplies."""
+    return {k: v for k, v in links.items() if not k.startswith("stream_list.")}
+
+
 async def test_a_regional_forecast_runs_on_mpi(
     monkeypatch, behavior, mpas, conditions, forecast_request, tmp_path
 ):
@@ -186,7 +197,7 @@ async def test_a_regional_forecast_runs_on_mpi(
         "path": str(lbcs),
     }
     # The tables, and every boundary file
-    assert model["files_to_link"] == {
+    assert without_stream_lists(model["files_to_link"]) == {
         "VEGPARM.TBL": str(share / "VEGPARM.TBL"),
         "lbc.2024-06-01_12.00.00.nc": str(lbcs / "lbc.2024-06-01_12.00.00.nc"),
         "lbc.2024-06-01_18.00.00.nc": str(lbcs / "lbc.2024-06-01_18.00.00.nc"),
@@ -203,6 +214,22 @@ async def test_a_regional_forecast_runs_on_mpi(
     assert record["lbcs"] == str(lbcs)
     assert len(record["ics_md5"]) == len(record["lbcs_md5"]) == 32
     assert record["namelist"] == namelist
+    # What the profile asks for, and of it what this install has that its default
+    # streams do not write: not hfx, which they do, or nc, which their scalars hold
+    assert record["stream_vars"] == _forecast.requested_variables()
+    assert streams["output"]["vars"] == ["zs", "dzs", "ter", "znt", "isltyp", "qke"]
+    assert "vars" not in streams["diagnostics"]
+
+
+async def test_a_run_made_with_other_stream_variables_is_not_reused(
+    monkeypatch, behavior, mpas, forecast_request
+):
+    seen = stand_in(monkeypatch, behavior, mpas)
+    await behavior.forecast(forecast_request())
+    assert (await behavior.forecast(forecast_request()))["reused"] is True
+    monkeypatch.setattr(_variables, "PROFILE", {**_variables.PROFILE, "GLW": "glw"})
+    assert (await behavior.forecast(forecast_request()))["reused"] is False
+    assert len(seen["task"]) == 2
 
 
 async def test_the_request_sets_the_intervals_step_and_ranks(
@@ -245,7 +272,7 @@ async def test_a_global_forecast_reads_no_boundary_conditions(
     assert config["mpas"]["domain"] == "global"
     assert "lateral_boundary_conditions" not in config["mpas"]
     assert "lbc_in" not in config["mpas"]["streams"]
-    assert config["mpas"]["files_to_link"] == {
+    assert without_stream_lists(config["mpas"]["files_to_link"]) == {
         "VEGPARM.TBL": str(
             Path(mpas["prefix"]) / "share" / "MPAS" / "core_atmosphere" / "VEGPARM.TBL"
         )

@@ -5,6 +5,8 @@ import datetime as dt
 import os
 from typing import Any
 
+from chiltepin.agents.mpas import _variables
+
 # The longest time step, in seconds, for each kilometer of the mesh's finest
 # spacing, which the MPAS user guide gives as a stable choice
 SECONDS_PER_KM = 6
@@ -12,10 +14,6 @@ SECONDS_PER_KM = 6
 # such as 9,986 m for 10 km, so the limit allows this much more
 _TOLERANCE = 1.01
 
-# The variables history files have besides those of MPAS's default list:
-# MPASSIT, which interpolates them to a regular grid, reads the soil layers'
-# depths and the terrain from them
-HISTORY_EXTRA = ("zs", "dzs", "ter")
 
 # The files of the install's share/MPAS/core_atmosphere that uwtools writes
 # itself, which are not linked into a run
@@ -129,6 +127,46 @@ def ugwp(namelist: dict[str, Any]) -> dict[str, bool]:
     }
 
 
+def stream_variables(share: str, registry: _variables.Registry) -> list[str]:
+    """Return the variables to tell the history stream to write besides its list.
+
+    MPASSIT reads the soil layers' depths and the terrain from history files,
+    and UPP reads from MPASSIT's files the fields of the profile in
+    ``_variables``. Of them, the install's Registry says which MPAS has, and its
+    stream lists which the default streams write already.
+
+    Parameters
+    ----------
+    share : str
+        The install's ``share/MPAS/core_atmosphere``, which has its stream lists
+    registry : _variables.Registry
+        The install's Registry
+
+    Returns
+    -------
+    list of str
+        The variables
+    """
+    already: set[str] = set()
+    for name in _variables.STREAM_LISTS.values():
+        already |= _variables.written(os.path.join(share, name), registry)
+    return _variables.to_write(registry, already)
+
+
+def requested_variables() -> list[str]:
+    """Return the variables the profile asks the history stream to write.
+
+    These are before the install's Registry and stream lists are read, so they
+    are what a run's record keeps, and a run made with others is not reused.
+
+    Returns
+    -------
+    list of str
+        The variables
+    """
+    return _variables.requested()
+
+
 def streams(
     init: str,
     history_hours: int,
@@ -136,11 +174,33 @@ def streams(
     lbc_hours: int | None,
     orography: str | None,
     non_stationary: str | None,
+    extra: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return the streams of a forecast.
 
     The initial conditions are read from where ``make_ics`` made them, and the
     history and diagnostics files are written in the run directory.
+
+    Parameters
+    ----------
+    init : str
+        The initial conditions, ``init.nc``
+    history_hours, diagnostics_hours : int
+        The hours between history files and between diagnostics files
+    lbc_hours : int or None
+        The hours between lateral boundary conditions, or None on a global mesh
+    orography : str or None
+        The UGWP orographic drag's file, if the physics reads one
+    non_stationary : str or None
+        The UGWP non-stationary drag's file, if the physics reads one
+    extra : list of str, optional
+        The variables for the history stream to write besides its default list,
+        as ``stream_variables()`` returns them, by default none
+
+    Returns
+    -------
+    dict
+        The streams, as uwtools' MPAS driver takes them
     """
 
     def output(prefix: str, hours: int, files: str) -> dict[str, Any]:
@@ -155,7 +215,8 @@ def streams(
         }
 
     history = output("history", history_hours, "stream_list.atmosphere.output")
-    history["vars"] = list(HISTORY_EXTRA)
+    if extra:
+        history["vars"] = list(extra)
 
     def read_once(path: str) -> dict[str, Any]:
         return {
@@ -165,12 +226,13 @@ def streams(
             "type": "input",
         }
 
+    diagnostics = output(
+        "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
+    )
     result = {
         "input": read_once(init),
         "output": history,
-        "diagnostics": output(
-            "diag", diagnostics_hours, "stream_list.atmosphere.diagnostics"
-        ),
+        "diagnostics": diagnostics,
     }
     if lbc_hours is not None:
         result["lbc_in"] = {

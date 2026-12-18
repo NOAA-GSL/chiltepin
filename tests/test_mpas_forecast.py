@@ -6,7 +6,8 @@ import datetime as dt
 import pytest
 from netCDF4 import Dataset
 
-from chiltepin.agents.mpas import _forecast
+from chiltepin.agents.mpas import _forecast, _variables
+from tests.test_mpas_variables import write_registry, write_stream_lists
 
 
 def write_init(path, spacing=10000.0, boundary=(0, 1, 7), spacing_variable=True):
@@ -121,12 +122,59 @@ def test_the_streams():
     assert streams["output"]["output_interval"] == "3:00:00"
     assert streams["output"]["filename_template"] == "history.$Y-$M-$D_$h.$m.$s.nc"
     assert streams["output"]["files"] == ["stream_list.atmosphere.output"]
-    # With the variables MPASSIT reads besides MPAS's list
-    assert streams["output"]["vars"] == ["zs", "dzs", "ter"]
-    assert "vars" not in streams["diagnostics"]
+    # With only MPAS's lists, unless told of more for the history stream
+    assert "vars" not in streams["output"] and "vars" not in streams["diagnostics"]
+    more = _forecast.streams("/r/init.nc", 3, 1, None, None, None, ["zs", "znt"])
+    assert more["output"]["vars"] == ["zs", "znt"]
+    assert "vars" not in more["diagnostics"]
+    # None is the same as none to add
+    empty = _forecast.streams("/r/init.nc", 3, 1, None, None, None, [])
+    assert "vars" not in empty["output"]
     assert streams["diagnostics"]["output_interval"] == "1:00:00"
     assert streams["diagnostics"]["filename_template"] == "diag.$Y-$M-$D_$h.$m.$s.nc"
     everything = _forecast.streams("/r/init.nc", 6, 1, 6, "/m/u.nc", "/g/tau.nc")
     assert everything["lbc_in"]["input_interval"] == "6:00:00"
     assert everything["ugwp_oro_data_in"]["filename_template"] == "/m/u.nc"
     assert everything["ugwp_ngw_in"]["filename_template"] == "/g/tau.nc"
+
+
+def test_the_variables_to_write_come_from_the_install(tmp_path, monkeypatch):
+    registry = _variables.read_registry(write_registry(tmp_path))
+    share = write_stream_lists(tmp_path / "share")
+    monkeypatch.setattr(
+        _variables,
+        "PROFILE",
+        {
+            "HFX": "hfx",
+            "ZNT": "znt",
+            "QKE": "qke",
+            "QNCLOUD": "nc",
+            "FORK": "forkonly",
+            "RAINNCV": "rainncv",
+            "GLW": "glw",
+        },
+    )
+    # What the install's Registry has and neither default stream writes: not hfx,
+    # or nc, in the scalars, which the history stream writes, or rainncv, which
+    # the diagnostics stream writes
+    assert _forecast.stream_variables(str(share), registry) == [
+        "zs",
+        "dzs",
+        "ter",
+        "znt",
+        "qke",
+        "glw",
+    ]
+    # And what the profile asks for, before the install is read, for a run's record
+    assert _forecast.requested_variables() == [
+        "zs",
+        "dzs",
+        "ter",
+        "hfx",
+        "znt",
+        "qke",
+        "nc",
+        "forkonly",
+        "rainncv",
+        "glw",
+    ]
