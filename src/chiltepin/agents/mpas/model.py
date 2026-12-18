@@ -45,6 +45,7 @@ FORECAST_KEYS = frozenset(
         "history_interval_hours",
         "diagnostics_interval_hours",
         "time_step",
+        "physics_suite",
         "ranks",
         "namelist",
     )
@@ -430,6 +431,93 @@ class _ModelBehavior:
             echo "Completed build at $(date)"
             """
         )
+
+    @bash_task
+    def _thompson_tables(self, prefix: str) -> str:
+        """Make the Thompson microphysics' tables of an install, on ``compute``.
+
+        MPAS-Data does not have them, so the install's own
+        ``mpas_atmosphere_build_tables`` makes them, which MPAS says can take
+        up to 20 minutes. They are made in a directory beside the install and
+        then moved into its ``share/MPAS/core_atmosphere``, so a run never links
+        a table that is partly written.
+
+        Parameters
+        ----------
+        prefix : str
+            The install's directory, ``mpas_dir/<version>``
+
+        Returns
+        -------
+        str
+            The script
+        """
+        share = f"{prefix}/share/MPAS/core_atmosphere"
+        tables = " ".join(_forecast.THOMPSON_TABLES)
+        return textwrap.dedent(
+            f"""\
+            set -eu -o pipefail
+            echo "Started the Thompson tables at $(date)"
+            echo "Executing on $(hostname)"
+            prefix={shlex.quote(prefix)}
+            share={shlex.quote(share)}
+            work=$(mktemp -d "$prefix.thompson.XXXXXX")
+            trap 'rm -rf "$work"' EXIT
+            cd "$work"
+            "$prefix/bin/mpas_atmosphere_build_tables"
+            for table in {tables}; do
+                if [ ! -s "$table" ]; then
+                    echo "mpas_atmosphere_build_tables made no $table" >&2
+                    exit 1
+                fi
+            done
+            mv {tables} "$share/"
+            echo "Completed the Thompson tables at $(date)"
+            """
+        )
+
+    async def _ensure_thompson_tables(self, prefix: Path) -> None:
+        """Make an install's Thompson tables, unless it has them.
+
+        Parameters
+        ----------
+        prefix : Path
+            The install's directory, ``mpas_dir/<version>``
+
+        Raises
+        ------
+        RuntimeError
+            If the ``compute`` resource is not defined, or the tables cannot be
+            made. The message names the log.
+        """
+        share = prefix / "share" / "MPAS" / "core_atmosphere"
+        lock = self._install_locks.setdefault(f"thompson:{prefix}", asyncio.Lock())
+        async with lock:
+            if _forecast.has_thompson_tables(str(share)):
+                return
+            self._require_resources("Making the Thompson tables", "compute")
+            logs = prefix.parent / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            task = self._thompson_tables(
+                str(prefix),
+                executor=["compute"],
+                stdout=str(logs / "thompson_tables.stdout"),
+                stderr=str(logs / "thompson_tables.stderr"),
+            )
+            try:
+                await wait_for_task(task)
+            except BashExitFailure as e:
+                raise RuntimeError(
+                    f"Making the Thompson tables failed (exit {e.exitcode}), see "
+                    f"{logs}/thompson_tables.stderr"
+                ) from e
+            except Exception as e:
+                raise RuntimeError(f"Making the Thompson tables failed: {e}") from e
+            if not _forecast.has_thompson_tables(str(share)):
+                raise RuntimeError(
+                    f"Making the Thompson tables finished but {share} lacks them, "
+                    f"see {logs}/thompson_tables.stderr"
+                )
 
     @agent_action
     async def install_mpas(self, mpas_dir: str) -> dict[str, str]:
@@ -1334,8 +1422,8 @@ class _ModelBehavior:
         The model, atmosphere, starts from the initial conditions ``make_ics``
         made and, on a regional mesh, reads the lateral boundary conditions
         ``make_lbcs`` made. It runs through uwtools' MPAS driver, on the ``mpi``
-        resource, with MPAS's default namelist and the ``mesoscale_reference``
-        physics suite, and writes history and diagnostics files in ``run_dir``.
+        resource, with MPAS's default namelist and the request's physics suite,
+        and writes history and diagnostics files in ``run_dir``.
         MPAS is installed first if it is not installed.
 
         The time step is the longest that divides an hour and is at most 6
@@ -1365,6 +1453,10 @@ class _ModelBehavior:
             * ``diagnostics_interval_hours``: the hours between diagnostics
               files, by default 1
             * ``time_step``: optionally, the time step, in seconds
+            * ``physics_suite``: the physics suite, ``"mesoscale_reference"``,
+              MPAS's default, for meshes coarser than convection permits, or
+              ``"convection_permitting"``, for finer meshes and meshes refined
+              to them, whose Thompson microphysics UPP assumes for MPAS
             * ``ranks``: the MPI ranks to run with, by default 1. More than one
               needs the mesh's partition for that many ranks, from
               ``partition_mesh``.
@@ -1403,6 +1495,9 @@ class _ModelBehavior:
         diagnostics_hours = self._hours(request, "diagnostics_interval_hours", 1)
         overrides = _static.namelist_overrides(request)
         _static.reject_fixed(overrides, _forecast.FIXED)
+        suite = _forecast.check_suite(
+            request.get("physics_suite", _forecast.PHYSICS_SUITES[0])
+        )
         ics = self._read_ics(ics_dir)
         init, static = Path(ics["init"]), Path(ics["static"])
         graph = self._graph(static)
@@ -1455,6 +1550,7 @@ class _ModelBehavior:
                 "nhyd_model": {"config_dt": float(step)},
                 "limited_area": {"config_apply_lbcs": mesh["regional"]},
                 "decomposition": {"config_block_decomp_file_prefix": f"{graph}.part."},
+                "physics": {"config_physics_suite": suite},
             },
             overrides,
         )
@@ -1536,6 +1632,8 @@ class _ModelBehavior:
             programs = await self.install_mpas(str(mpas_dir))
             if geog_dir is not None:
                 await self.install_geog(str(geog_dir), ["ugwp_limb_tau"])
+            if _forecast.uses_thompson(namelist):
+                await self._ensure_thompson_tables(Path(programs["prefix"]))
             share = Path(programs["prefix"]) / "share" / "MPAS" / "core_atmosphere"
             links = _forecast.tables(str(share))
             # The variables MPAS has, from the Registry of the MPAS installed

@@ -178,3 +178,54 @@ def test_the_variables_to_write_come_from_the_install(tmp_path, monkeypatch):
         "rainncv",
         "glw",
     ]
+
+
+# Physics
+
+
+@pytest.mark.parametrize("suite", ["mesoscale_reference", "convection_permitting"])
+def test_a_physics_suite_is_one_mpas_has(suite):
+    assert _forecast.check_suite(suite) == suite
+
+
+@pytest.mark.parametrize("suite", ["none", "hrrrv5", "", None, 1])
+def test_other_physics_suites_are_refused(suite):
+    with pytest.raises(ValueError, match="physics_suite must be one of"):
+        _forecast.check_suite(suite)
+
+
+@pytest.mark.parametrize(
+    ("physics", "thompson"),
+    [
+        ({"config_physics_suite": "mesoscale_reference"}, False),
+        ({"config_physics_suite": "convection_permitting"}, True),
+        # A scheme the namelist sets wins over its suite's
+        (
+            {
+                "config_physics_suite": "mesoscale_reference",
+                "config_microp_scheme": "mp_thompson_aerosols",
+            },
+            True,
+        ),
+        (
+            {
+                "config_physics_suite": "convection_permitting",
+                "config_microp_scheme": "mp_wsm6",
+            },
+            False,
+        ),
+        ({"config_microp_scheme": "suite"}, False),
+        ({}, False),
+    ],
+)
+def test_a_forecast_uses_thompson_by_its_suite_or_its_scheme(physics, thompson):
+    assert _forecast.uses_thompson({"physics": physics}) is thompson
+
+
+def test_an_install_has_the_thompson_tables_if_each_has_data(tmp_path):
+    assert not _forecast.has_thompson_tables(str(tmp_path))
+    for name in _forecast.THOMPSON_TABLES:
+        (tmp_path / name).write_bytes(b"table")
+    assert _forecast.has_thompson_tables(str(tmp_path))
+    (tmp_path / _forecast.THOMPSON_TABLES[0]).write_bytes(b"")
+    assert not _forecast.has_thompson_tables(str(tmp_path))

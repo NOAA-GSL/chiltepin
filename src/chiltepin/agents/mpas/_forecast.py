@@ -26,7 +26,14 @@ FIXED = (
     ("nhyd_model", "config_run_duration"),
     ("limited_area", "config_apply_lbcs"),
     ("decomposition", "config_block_decomp_file_prefix"),
+    ("physics", "config_physics_suite"),
 )
+
+# The physics suites a forecast can run, MPAS's default first. mesoscale_reference
+# is for meshes coarser than convection permits, and convection_permitting, with
+# the Thompson microphysics UPP assumes for MPAS, is for finer ones and meshes
+# refined to them.
+PHYSICS_SUITES = ("mesoscale_reference", "convection_permitting")
 
 
 def mesh_of(init: str) -> dict[str, Any]:
@@ -91,6 +98,31 @@ def check_step(step: Any, spacing_m: float) -> int:
     return step
 
 
+def check_suite(suite: Any) -> str:
+    """Return a requested physics suite, checked.
+
+    Parameters
+    ----------
+    suite : Any
+        The suite, one of ``PHYSICS_SUITES``
+
+    Returns
+    -------
+    str
+        The suite
+
+    Raises
+    ------
+    ValueError
+        If it is not one of ``PHYSICS_SUITES``.
+    """
+    if suite not in PHYSICS_SUITES:
+        raise ValueError(
+            f"physics_suite must be one of {', '.join(PHYSICS_SUITES)}, got {suite!r}"
+        )
+    return suite
+
+
 def output_times(start: dt.datetime, hours: int, interval: int) -> list[dt.datetime]:
     """Return the times a stream writes at every ``interval`` hours, from the start."""
     return [start + dt.timedelta(hours=h) for h in range(0, hours + 1, interval)]
@@ -111,6 +143,64 @@ def tables(share: str) -> dict[str, str]:
         for name in sorted(os.listdir(share))
         if name not in _WRITTEN
     }
+
+
+# The tables of the Thompson microphysics, which the model reads when it starts
+# and MPAS-Data does not have, so its build_tables program makes them
+THOMPSON_TABLES = (
+    "MP_THOMPSON_QRacrQG_DATA.DBL",
+    "MP_THOMPSON_QRacrQS_DATA.DBL",
+    "MP_THOMPSON_freezeH2O_DATA.DBL",
+    "MP_THOMPSON_QIautQS_DATA.DBL",
+)
+
+# The microphysics of each suite, which config_microp_scheme's default, "suite",
+# stands for, and the schemes that read THOMPSON_TABLES
+_SUITE_MICROPHYSICS = {
+    "mesoscale_reference": "mp_wsm6",
+    "convection_permitting": "mp_thompson",
+}
+_THOMPSON = ("mp_thompson", "mp_thompson_aerosols")
+
+
+def uses_thompson(namelist: dict[str, Any]) -> bool:
+    """Return whether a forecast's microphysics is Thompson's, which reads its tables.
+
+    Parameters
+    ----------
+    namelist : dict
+        The forecast's namelist options, with its ``config_physics_suite``
+
+    Returns
+    -------
+    bool
+        Whether ``config_microp_scheme``, or the suite's if it is ``"suite"``,
+        is a Thompson scheme
+    """
+    physics = namelist.get("physics", {})
+    scheme = physics.get("config_microp_scheme", "suite")
+    if scheme == "suite":
+        scheme = _SUITE_MICROPHYSICS.get(physics.get("config_physics_suite"), "")
+    return scheme in _THOMPSON
+
+
+def has_thompson_tables(share: str) -> bool:
+    """Return whether an install's share directory has the Thompson tables.
+
+    Parameters
+    ----------
+    share : str
+        The install's ``share/MPAS/core_atmosphere``
+
+    Returns
+    -------
+    bool
+        Whether each of ``THOMPSON_TABLES`` is there and not empty
+    """
+    return all(
+        os.path.isfile(path) and os.path.getsize(path) > 0
+        for path in (os.path.join(share, name) for name in THOMPSON_TABLES)
+    )
 
 
 def ugwp(namelist: dict[str, Any]) -> dict[str, bool]:
