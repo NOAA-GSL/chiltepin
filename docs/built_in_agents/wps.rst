@@ -35,7 +35,11 @@ Launch Arguments
    has been tested.
 
 ``build_jobs``
-   How many compiles the build runs at once, from 1 to 64, by default 4.
+   How many compiles the build runs at once, from 1 to 64, by default 1. With
+   more, WPS 4.7.0's CMake build can fail now and then with ``Cannot rename
+   module file``, when two compiles of ``ungrib`` write the same Fortran
+   module file at once. The build is small, so one compile at a time costs
+   little.
 
 Agent Configuration
 -------------------

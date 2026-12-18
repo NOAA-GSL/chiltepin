@@ -208,7 +208,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     directory the caller gives, such as an experiment's own. CMake finds the compilers, from
     `FC` and `CC` or `PATH`, and the agent gives WPS the flags it needs for the Fortran
     compiler found (GNU, Intel oneAPI and Classic, NVHPC and PGI, and Cray), in place of
-    `configure_new`'s stanzas. `.installed` records the compilers
+    `configure_new`'s stanzas, one compile at a time by default, `build_jobs`, since more can
+    race on a Fortran module file. `.installed` records the compilers
   - `run_ungrib` reads a run's `input_data.json` and runs `ungrib` once, on its ICs and LBCs
     together, through uwtools' ungrib driver, with WPS's Vtable for the source and grid or a
     request's own, which is copied into the run. It runs in a new directory that replaces

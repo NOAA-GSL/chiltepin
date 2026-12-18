@@ -46,7 +46,7 @@ class _WPSBehavior:
     run, and checks it made each intermediate file.
     """
 
-    def __init__(self, wps_version: str = WPS_VERSION, build_jobs: int = 4):
+    def __init__(self, wps_version: str = WPS_VERSION, build_jobs: int = 1):
         """Initialize the WPS behavior.
 
         Parameters
@@ -55,7 +55,9 @@ class _WPSBehavior:
             The WPS release to build, by default the latest when this was
             written, ``"4.7.0"``
         build_jobs : int, optional
-            How many compiles the build runs at once, by default 4
+            How many compiles the build runs at once, by default 1. WPS's
+            CMake build can fail with more, when two compiles write the same
+            Fortran module file at once
 
         Raises
         ------
@@ -627,5 +629,5 @@ class WPSAgent(_WPSBehavior):
     wps_version : str, optional
         The WPS release to build, by default ``"4.7.0"``
     build_jobs : int, optional
-        How many compiles the build runs at once, by default 4
+        How many compiles the build runs at once, by default 1
     """
