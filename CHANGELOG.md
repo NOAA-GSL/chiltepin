@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     making only the partitions and plot it lacks, and with `overwrite=True` makes it again
     in place of whatever has its name, leaving the old mesh if the new one fails
   - Partitions the mesh graph with Metis for each MPI rank count a request's `ranks` lists, such
-    as those of the steps that will run on it (`install_metis`, `partition_mesh`)
+    as those of the steps that will run on it (`install_metis`, `partition_mesh`). The clone of
+    GKlib, which Metis needs, is tried 3 times, since a connection to GitHub can time out
   - Makes rectangular regional meshes at any resolution with MPAS-Tools' `project_hexes`,
     optionally rotated with `grid_rotate`
   - Cuts circle, ellipse, polygon and latitude-channel regional meshes from a global mesh

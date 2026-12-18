@@ -1779,8 +1779,21 @@ class _MeshBehavior:
             rm -rf "$build"
             mkdir -p "$build"
             cd "$build"
-            # Clone GKlib tools needed by metis, giving up if the transfer stalls
-            git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone https://github.com/KarypisLab/GKlib.git
+            # Clone GKlib tools needed by metis, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf GKlib
+                if git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone https://github.com/KarypisLab/GKlib.git; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning GKlib failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning GKlib failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             # Fetch and untar metis tarball
             wget -T 30 -t 3 https://github.com/KarypisLab/METIS/archive/refs/tags/v{self.metis_version}.tar.gz
             tar -xzf v{self.metis_version}.tar.gz

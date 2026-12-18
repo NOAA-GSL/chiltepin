@@ -1228,6 +1228,42 @@ def test_metis_scripts(tmp_path):
     assert all(line.startswith("echo ") for line in lines[marker + 1 :] if line)
 
 
+@pytest.mark.parametrize(("failures", "code"), [(0, 0), (2, 0), (3, 1)])
+def test_the_gklib_clone_is_tried_three_times(tmp_path, failures, code):
+    behavior = _MeshBehavior(str(tmp_path / "work"))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    # git fails as many times as it is told, and records each try
+    stand_ins = {
+        "git": f"""echo try >> {tmp_path}/tries
+            [ "$(wc -l < {tmp_path}/tries)" -gt {failures} ] || exit 128
+            mkdir GKlib""",
+        "wget": "touch v5.2.1.tar.gz",
+        "tar": "true",
+        "sleep": f'echo "$1" >> {tmp_path}/sleeps',
+    }
+    for name, body in stand_ins.items():
+        (tools / name).write_text(f"#!/bin/bash\n{body}\n")
+        (tools / name).chmod(0o755)
+    script = _MeshBehavior._download_metis.func(behavior)
+    done = subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": f"{tools}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == code, done.stderr
+    tries = (tmp_path / "tries").read_text().count("try")
+    assert tries == min(failures + 1, 3)
+    # It waits longer before each try again, and not after the last
+    sleeps = (tmp_path / "sleeps").read_text().split() if failures else []
+    assert sleeps == ["30", "60"][: min(failures, 2)]
+    if code:
+        assert "Cloning GKlib failed 3 times" in done.stderr
+    else:
+        assert (Path(behavior.work_dir) / "metis/build/5.2.1/GKlib").is_dir()
+
+
 def test_plotting_scripts(tmp_path):
     behavior = _MeshBehavior(str(tmp_path / "work dir"))
     download = _MeshBehavior._download_plotting.func(behavior)
