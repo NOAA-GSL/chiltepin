@@ -809,7 +809,7 @@ def test_read_prompt_names_the_refinements_of_its_answer(
     monkeypatch, behavior, stand_ins
 ):
     class Refined(Answer):
-        refinements = ("one",)
+        refinements = (_mesh_prompt.RefinementAnswer(region_names=["One"]),)
 
     monkeypatch.setattr(_mesh_prompt, "ask", lambda *args, **kwargs: Refined("a"))
     monkeypatch.setattr(_mesh_prompt, "refinement_labels", lambda answer: LABELS)

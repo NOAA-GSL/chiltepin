@@ -1395,6 +1395,60 @@ def test_a_band_refinement(looked_up, behavior):
     checked(behavior, config)
 
 
+@pytest.mark.parametrize(
+    ("resolution", "world"), [("240km", "240km"), (None, "240km"), ("240km", None)]
+)
+def test_a_band_in_a_refinement_over_the_world_is_the_mesh_s(
+    looked_up, behavior, resolution, world
+):
+    # As gpt-oss:20b answered it in CI: the band inside a refinement over the
+    # world, which is the global mesh itself
+    text = "A global 240 km mesh with 30 km over the tropics"
+    answer = MeshPromptResponse(
+        name="mesh",
+        region_names=[],
+        resolution=resolution,
+        refinements=[
+            {"resolution": world, "region_names": ["World"]},
+            tropics(inside=0),
+        ],
+    )
+    config, fallback = prompt.mesh_request(
+        prompt.as_meant(answer, text), "/data", 50, prompt=text
+    )
+    assert fallback is None and config["resolution"] == "240km"
+    ((shape, block),) = [shape_of(block) for block in config["refinements"]]
+    assert shape == "channel" and block == {"upper_lat": 23.44, "lower_lat": -23.44}
+    checked(behavior, config)
+    assert looked_up == []
+
+
+def test_refinements_over_the_world_are_left_out_of_a_global_mesh():
+    answer = MeshPromptResponse(
+        name="mesh",
+        region_names=[],
+        refinements=[
+            {"resolution": "60km", "region_names": ["the World"]},
+            {"resolution": "15km", "region_names": ["Big"], "inside": 0},
+            {"region_names": ["Earth"], "inside": 0},
+            {"resolution": "3km", "region_names": ["Small"], "inside": 2},
+            # What a place leaves out of the world is not the whole globe
+            {"resolution": "30km", "region_names": ["World"], "exclude_names": ["Big"]},
+        ],
+    )
+    meant = prompt.as_meant(answer, None)
+    # The mesh is at the outermost one's resolution, and those inside them are
+    # inside what held them
+    assert meant.resolution == "60km"
+    assert [
+        (entry.region_names, entry.exclude_names, entry.inside)
+        for entry in meant.refinements
+    ] == [(["Big"], [], None), (["Small"], [], None), (["World"], ["Big"], None)]
+    # A limited area's are not the mesh, and are as they are
+    regional = answer.model_copy(update={"region_names": ["Big"]})
+    assert prompt.as_meant(regional, None) == regional
+
+
 def test_a_band_without_latitudes_is_fitted_around_its_refinements(looked_up, behavior):
     config, ((shape, block),) = band_request(
         "A global mesh with 30 km over the tropics in a coarser band",

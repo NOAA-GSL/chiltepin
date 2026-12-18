@@ -970,7 +970,9 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
     the background is inferred. A band the answer makes the mesh, for "a
     global 240 km mesh with 30 km over the tropics", is a band refinement of a
     global mesh, at the answer's background resolution, or the finer of the
-    two if it gives them the wrong way around. Other answers are as they are.
+    two if it gives them the wrong way around. A global mesh's refinement over
+    only the whole globe is the mesh itself, as ``_without_whole_globe()``
+    leaves it out. Other answers are as they are.
     """
     if prompt is not None and answer.shape == "channel":
         places = [
@@ -1010,6 +1012,8 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
                 ),
                 None,
             )
+    if answer.is_global:
+        answer = _without_whole_globe(answer)
     if answer.is_global and answer.resolution and answer.background_resolution is None:
         tops = [
             _km(e.resolution)
@@ -1068,6 +1072,60 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
             "refinements": [outer, *held],
         }
     )
+
+
+def _without_whole_globe(answer: MeshPromptResponse) -> MeshPromptResponse:
+    """Return a global mesh's answer without refinements over the whole globe.
+
+    Small models answer "a global 240 km mesh with 30 km over the tropics" with
+    a refinement over the world holding the band. A refinement whose only
+    places are the whole globe is the mesh itself, so it is left out, the
+    refinements inside it are inside what held it, and its resolution is the
+    mesh's, if the answer gives the mesh none.
+
+    Parameters
+    ----------
+    answer : MeshPromptResponse
+        The answer for a global mesh
+
+    Returns
+    -------
+    MeshPromptResponse
+        The answer, without those refinements
+    """
+    entries = answer.refinements
+
+    def whole_globe(entry: RefinementAnswer) -> bool:
+        return (
+            entry.shape != "channel"
+            and bool(entry.region_names)
+            and not entry.exclude_names
+            and all(_words(name) in WHOLE_GLOBE for name in entry.region_names)
+        )
+
+    dropped = [i for i, entry in enumerate(entries) if whole_globe(entry)]
+    if not dropped:
+        return answer
+
+    def holder(index: int | None) -> int | None:
+        # The nearest refinement holding it that is kept, as numbered once the
+        # others are left out
+        while index is not None and index in dropped:
+            index = entries[index].inside
+        return None if index is None else index - sum(i < index for i in dropped)
+
+    resolution = answer.resolution
+    if resolution is None:
+        resolution = next(
+            (entries[i].resolution for i in dropped if entries[i].inside is None),
+            None,
+        )
+    kept = [
+        entry.model_copy(update={"inside": holder(entry.inside)})
+        for i, entry in enumerate(entries)
+        if i not in dropped
+    ]
+    return answer.model_copy(update={"resolution": resolution, "refinements": kept})
 
 
 def methods_named(prompt: str, places: Sequence[str] = ()) -> set:

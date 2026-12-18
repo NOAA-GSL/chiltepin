@@ -1286,6 +1286,11 @@ are read as meant:
   if the answer names the mesh's places. Those places are its outermost
   refinement, at the answer's resolution, holding the others, unless that
   resolution is no coarser than theirs, when they are left out.
+- A global mesh's refinement whose only places are the whole globe is the
+  mesh itself, as for "a global 240 km mesh with 30 km over the tropics"
+  answered with the band inside a refinement over the world. It is left out,
+  the refinements inside it are inside what held it, and its resolution is
+  the mesh's if the answer gives none.
 - A global mesh's resolution no coarser than its top-level refinements' is
   left out, so the background is inferred.
 
