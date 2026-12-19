@@ -297,7 +297,7 @@ async def test_a_made_mesh_with_static_fields_gives_make_static_its_grid(tmp_pat
     assert static["mesh"].endswith("box.grid.nc")
 
 
-async def test_the_forecast_gets_the_spec_s_intervals_and_step(tmp_path):
+async def test_the_forecast_gets_the_spec_s_intervals_step_and_suite(tmp_path):
     agents = Agents(tmp_path)
     await agents.behavior().run_experiment(
         spec_for(
@@ -306,6 +306,7 @@ async def test_the_forecast_gets_the_spec_s_intervals_and_step(tmp_path):
             history_interval_hours=1,
             diagnostics_interval_hours=3,
             time_step=150,
+            physics_suite="convection_permitting",
         )
     )
     (data,) = agents.request("fetch_input_data")
@@ -314,6 +315,7 @@ async def test_the_forecast_gets_the_spec_s_intervals_and_step(tmp_path):
     assert forecast["history_interval_hours"] == 1
     assert forecast["diagnostics_interval_hours"] == 3
     assert forecast["time_step"] == 150
+    assert forecast["physics_suite"] == "convection_permitting"
 
 
 async def test_a_failed_step_skips_what_needs_it(tmp_path):
@@ -463,6 +465,7 @@ def test_the_behavior_is_picklable_with_its_locks():
         ({"lbcs_ranks": True}, "lbcs_ranks must be a positive integer"),
         ({"forecast_ranks": "8"}, "forecast_ranks must be a positive integer"),
         ({"mpassit_ranks": 0}, "mpassit_ranks must be a positive integer"),
+        ({"physics_suite": "hrrrv5"}, "physics_suite must be one of"),
         ({"ranks": 4}, "Unknown spec keys: ranks"),
         ({"extra": 1}, "Unknown spec keys: extra"),
     ],

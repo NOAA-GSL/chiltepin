@@ -73,7 +73,7 @@ The spec has these keys:
    by default 6, which the length must be a whole number of on a regional
    mesh.
 
-``history_interval_hours``, ``diagnostics_interval_hours``, ``time_step``
+``history_interval_hours``, ``diagnostics_interval_hours``, ``time_step``, ``physics_suite``
    Optionally, as for the model agent's ``forecast``.
 
 ``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``, ``mpassit_ranks``

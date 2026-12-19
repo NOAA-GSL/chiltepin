@@ -15,6 +15,7 @@ from academy.handle import Handle
 from chiltepin.agents import agent_action, chiltepin_agent
 from chiltepin.agents._dataflow import Flow
 from chiltepin.agents._manifest import Manifest
+from chiltepin.agents.mpas import _forecast
 
 if TYPE_CHECKING:
     # Only for the handles' types, so importing this module does not import
@@ -38,6 +39,7 @@ SPEC_KEYS = frozenset(
         "history_interval_hours",
         "diagnostics_interval_hours",
         "time_step",
+        "physics_suite",
         "ics_ranks",
         "lbcs_ranks",
         "forecast_ranks",
@@ -367,7 +369,8 @@ class _ExperimentBehavior:
               conditions, by default 6, which ``length_hours`` must be a whole
               number of on a regional mesh
             * ``history_interval_hours``, ``diagnostics_interval_hours``,
-              ``time_step``: as for the model agent's ``forecast``
+              ``time_step``, ``physics_suite``: as for the model agent's
+              ``forecast``
             * ``ics_ranks``: the MPI ranks of the initial conditions, by
               default 1
             * ``lbcs_ranks``: the MPI ranks of the lateral boundary conditions,
@@ -422,6 +425,10 @@ class _ExperimentBehavior:
         ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
         ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
         ranks["mpassit"] = self._ranks(spec, "mpassit_ranks", 1)
+        # Checked here too, so a wrong suite does not wait for the steps before
+        # the forecast
+        if "physics_suite" in spec:
+            _forecast.check_suite(spec["physics_suite"])
         # As the mesh agent reads it: a regional block that is None is none
         regional = mesh.get("regional") is not None
         if regional and length % lbc_hours:
@@ -612,6 +619,7 @@ class _ExperimentBehavior:
                 "history_interval_hours",
                 "diagnostics_interval_hours",
                 "time_step",
+                "physics_suite",
             ):
                 if key in spec:
                     forecast[key] = spec[key]

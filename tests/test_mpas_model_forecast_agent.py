@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from parsl.app.errors import BashExitFailure
 
 from chiltepin.agents.mpas import _forecast, _variables
 from chiltepin.agents.mpas.model import _ModelBehavior
@@ -453,3 +454,116 @@ async def test_a_forecast_needs_the_resources_and_reports_failures(
         RuntimeError, match="Running a forecast failed: atmosphere failed"
     ):
         await behavior.forecast(forecast_request())
+
+
+# The physics suite
+
+
+def stand_in_tables(monkeypatch, behavior, mpas, make=True, error=None):
+    """Replace the Thompson tables' task, which makes them unless told not to."""
+    share = Path(mpas["prefix"]) / "share" / "MPAS" / "core_atmosphere"
+
+    def task(prefix, **kwargs):
+        assert prefix == mpas["prefix"] and kwargs["executor"] == ["compute"]
+        if make and error is None:
+            for name in _forecast.THOMPSON_TABLES:
+                (share / name).write_bytes(b"table")
+        return done_future(error=error)
+
+    tables = Mock(side_effect=task)
+    monkeypatch.setattr(behavior, "_thompson_tables", tables)
+    return tables
+
+
+async def test_a_forecast_runs_mpas_s_default_suite_without_thompson_tables(
+    monkeypatch, behavior, mpas, forecast_request
+):
+    seen = stand_in(monkeypatch, behavior, mpas)
+    tables = stand_in_tables(monkeypatch, behavior, mpas)
+    await behavior.forecast(forecast_request())
+    ((config, _, record, _),) = seen["task"]
+    update = config["mpas"]["namelist"]["update_values"]
+    assert update["physics"] == {"config_physics_suite": "mesoscale_reference"}
+    assert record["namelist"]["physics"] == update["physics"]
+    tables.assert_not_called()
+
+
+async def test_a_convection_permitting_forecast_makes_the_thompson_tables_once(
+    monkeypatch, behavior, mpas, forecast_request, tmp_path
+):
+    seen = stand_in(monkeypatch, behavior, mpas)
+    tables = stand_in_tables(monkeypatch, behavior, mpas)
+    request = forecast_request(physics_suite="convection_permitting")
+    await behavior.forecast(request)
+    ((config, _, record, _),) = seen["task"]
+    update = config["mpas"]["namelist"]["update_values"]
+    assert update["physics"] == {"config_physics_suite": "convection_permitting"}
+    # Made beside the install, and linked into the run with the other tables
+    ((_, kwargs),) = [(c.args, c.kwargs) for c in tables.call_args_list]
+    assert kwargs["stderr"] == str(
+        tmp_path / "mpas" / "logs" / "thompson_tables.stderr"
+    )
+    links = config["mpas"]["files_to_link"]
+    assert set(_forecast.THOMPSON_TABLES) <= set(links)
+    # Another run of this install has them already
+    await behavior.forecast({**request, "run_dir": str(tmp_path / "run" / "again")})
+    assert tables.call_count == 1 and len(seen["task"]) == 2
+    # A run made with another suite is not reused
+    await behavior.forecast(forecast_request())
+    assert len(seen["task"]) == 3
+
+
+async def test_a_thompson_scheme_of_the_namelist_makes_the_tables_too(
+    monkeypatch, behavior, mpas, forecast_request
+):
+    stand_in(monkeypatch, behavior, mpas)
+    tables = stand_in_tables(monkeypatch, behavior, mpas)
+    await behavior.forecast(
+        forecast_request(namelist={"physics": {"config_microp_scheme": "mp_thompson"}})
+    )
+    assert tables.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"physics_suite": "hrrrv5"}, "physics_suite must be one of"),
+        (
+            {
+                "namelist": {
+                    "physics": {"config_physics_suite": "convection_permitting"}
+                }
+            },
+            "physics.config_physics_suite is set by the agent",
+        ),
+    ],
+)
+async def test_a_suite_is_one_mpas_has_and_set_by_the_request(
+    monkeypatch, behavior, mpas, forecast_request, changes, message
+):
+    stand_in(monkeypatch, behavior, mpas)
+    with pytest.raises(ValueError, match=message):
+        await behavior.forecast(forecast_request(**changes))
+
+
+@pytest.mark.parametrize(
+    ("make", "error", "message"),
+    [
+        (
+            True,
+            BashExitFailure("tables", 3),
+            r"Making the Thompson tables failed \(exit 3\), see "
+            r".*thompson_tables.stderr",
+        ),
+        (True, OSError("worker lost"), "Making the Thompson tables failed: worker"),
+        (False, None, "Making the Thompson tables finished but .* lacks them"),
+    ],
+)
+async def test_thompson_tables_that_cannot_be_made_fail_the_forecast(
+    monkeypatch, behavior, mpas, forecast_request, make, error, message
+):
+    seen = stand_in(monkeypatch, behavior, mpas)
+    stand_in_tables(monkeypatch, behavior, mpas, make=make, error=error)
+    with pytest.raises(RuntimeError, match=message):
+        await behavior.forecast(forecast_request(physics_suite="convection_permitting"))
+    assert seen["task"] == []
