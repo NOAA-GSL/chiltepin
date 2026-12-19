@@ -17,7 +17,7 @@ from unittest.mock import Mock
 import pytest
 from parsl.app.errors import BashExitFailure
 
-from chiltepin.agents.mpas import ModelAgent, _variables
+from chiltepin.agents.mpas import ModelAgent, _forecast, _variables
 from chiltepin.agents.mpas import model as module
 from chiltepin.agents.mpas.model import _ModelBehavior
 
@@ -430,6 +430,38 @@ def test_an_install_that_kept_no_registry_is_built_again(tmp_path):
     assert _ModelBehavior._executables(prefix) is not None
     (prefix / _variables.REGISTRY).unlink()
     assert _ModelBehavior._executables(prefix) is None
+
+
+FAKE_BUILD_TABLES = """#!/bin/bash
+# Stands in for mpas_atmosphere_build_tables: writes the tables it is told to
+for table in $TABLES; do echo table > "$table"; done
+"""
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_the_thompson_tables_script_makes_them_beside_the_install(tmp_path, missing):
+    prefix = tmp_path / "mpas" / "8.4.2"
+    share = prefix / "share" / "MPAS" / "core_atmosphere"
+    share.mkdir(parents=True)
+    (prefix / "bin").mkdir()
+    program = prefix / "bin" / "mpas_atmosphere_build_tables"
+    program.write_text(FAKE_BUILD_TABLES)
+    program.chmod(0o755)
+    tables = list(_forecast.THOMPSON_TABLES)
+    made = tables[1:] if missing else tables
+    script = _ModelBehavior._thompson_tables.func(_ModelBehavior(), str(prefix))
+    done = run_script(
+        script, {"PATH": "/usr/bin:/bin", "TABLES": " ".join(made)}, tmp_path
+    )
+    if missing:
+        assert done.returncode == 1
+        assert f"made no {tables[0]}" in done.stderr
+        assert not any((share / name).exists() for name in tables)
+    else:
+        assert done.returncode == 0, done.stderr
+        assert all((share / name).read_text() == "table\n" for name in tables)
+    # The directory it made them in is gone either way
+    assert sorted(path.name for path in (tmp_path / "mpas").iterdir()) == ["8.4.2"]
 
 
 def test_the_build_script_starts_from_an_empty_prefix(sandbox, tmp_path):

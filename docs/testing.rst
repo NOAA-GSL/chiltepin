@@ -295,16 +295,19 @@ builds stood in, except the last:
   ``test_mpas_model_make_static.py`` does. The input data agent's ``service``
   resource downloads two 1 degree GFS files from Amazon Web Services, about
   90 MB, the WPS agent builds WPS and runs ``ungrib``, and the model agent
-  makes the static fields, and the conditions and the forecast on 4 ranks, and
-  the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
-  ``mpi`` resources, and interpolates the forecast's history times on 2 ranks,
+  makes the static fields, and the conditions and the forecast on 4 ranks,
+  with the ``convection_permitting`` suite and the Thompson tables it makes for
+  it, and the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
+  ``mpi`` resources, and interpolates the forecast's history times on 1 rank, since it hangs on 2
+  on that suite's files,
   with no values missing on the grid it derives from the mesh, and checks the
   fields UPP reads that the forecast's streams write besides MPAS's defaults. The
   test checks the log and manifest, runs the experiment again, to check every
   step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
-  a forecast with the UGWP drag. It takes about 20 minutes.
+  a forecast with the UGWP drag and the ``mesoscale_reference`` suite. It takes
+  about 40 minutes, 11 of them making the Thompson tables.
 
 MPASSIT Agent Tests
 -------------------

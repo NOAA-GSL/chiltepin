@@ -10,8 +10,8 @@ model agent builds MPAS, makes the static fields and the conditions, and runs
 the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
 conditions, 3 for the boundary conditions and 4 for the forecast, which the
 mesh is partitioned for when it is made. The MPASSIT agent builds MPASSIT,
-which needs ESMF, and interpolates each of the forecast's history times, on 2
-ranks.
+which needs ESMF, and interpolates each of the forecast's history times, on 1
+rank, since it hangs on 2 on the ``convection_permitting`` suite's files.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -59,10 +59,16 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "geog_dir": GEOG,
         "length_hours": 6,
         "history_interval_hours": 3,
+        # The Thompson microphysics UPP assumes for MPAS, and the MYNN boundary
+        # layer, outside the resolutions MPAS recommends them for, to check
+        # that the tools work together
+        "physics_suite": "convection_permitting",
         "ics_ranks": 2,
         "lbcs_ranks": 3,
         "forecast_ranks": 4,
-        "mpassit_ranks": 2,
+        # MPASSIT hangs on 2 ranks on this suite's history files, which is
+        # .kiro/issues/7-mpassit-hangs-in-parallel.md
+        "mpassit_ranks": 1,
     }
     async with launch_mpas_experiment("experiment") as agents:
         first = await agents["experiment"].run_experiment(spec)
@@ -99,6 +105,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
                 **steps["forecast"]["arguments"][0],
                 "run_dir": str(cycle / "forecast-ugwp"),
                 "geog_dir": GEOG,
+                "physics_suite": "mesoscale_reference",
                 "namelist": UGWP,
             }
         )
@@ -161,6 +168,12 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     record = json.loads((run / "forecast.json").read_text())
     # The largest divisor of an hour at most 6 s per km of about 50 km
     assert record["time_step"] in (240, 300)
+    # The suite's Thompson microphysics, with the tables made for it
+    assert record["namelist"]["physics"]["config_physics_suite"] == (
+        "convection_permitting"
+    )
+    for table in ("MP_THOMPSON_QRacrQG_DATA.DBL", "MP_THOMPSON_QIautQS_DATA.DBL"):
+        assert (run / table).stat().st_size > 0
     with Dataset(ics["init"]) as init:
         cells = init.dimensions["nCells"].size
         assert init.dimensions["nVertLevels"].size == 55
@@ -191,18 +204,11 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     ]
     assert all(output["missing"] == {} for output in mpassit["outputs"])
     assert mpassit["target_grid"]["type"] == "lambert"
-    # What the files lack: the Thompson and MYNN variables of physics that is not
-    # in use, of MPASSIT's lists and of the profile, and the accumulations only
-    # GSL's MPAS writes
-    assert {"ni", "nr"} <= set(mpassit["dropped"]["histlist_3d"])
-    assert set(mpassit["dropped"]["extra"]) == {
-        "nc",
-        "nwfa",
-        "nifa",
-        "cldfrac_bl",
-        "qke",
-        "el_pbl",
-    }
+    # What the files lack: the aerosol-aware Thompson scheme's number
+    # concentrations, and the accumulations only GSL's MPAS writes. The Thompson
+    # and MYNN variables the suite writes are read.
+    assert "histlist_3d" not in mpassit["dropped"]
+    assert set(mpassit["dropped"]["extra"]) == {"nc", "nwfa", "nifa"}
     assert set(mpassit["dropped"]["diaglist"]) == {
         "prec_acc_c",
         "prec_acc_nc",

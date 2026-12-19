@@ -147,8 +147,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     directory that replaces `run_dir` once the step succeeds, and an identical request is
     reused. Only GFS data is supported, since MPAS could not read the RAP and HRRR files
   - `forecast` runs the model from the initial conditions and, on a regional mesh, the boundary
-    conditions, on the `mpi` resource, through uwtools' MPAS driver, with the `mesoscale_reference`
-    physics suite, and writes history and diagnostics files at the request's intervals. History
+    conditions, on the `mpi` resource, through uwtools' MPAS driver, with the request's
+    `physics_suite`, `mesoscale_reference` by default or `convection_permitting`, and writes
+    history and diagnostics files at the request's intervals. A forecast with the Thompson
+    microphysics makes the install's Thompson tables first, with MPAS's own program, if it lacks
+    them. History
     files also have the soil layers' depths and the terrain, which MPASSIT reads. The
     time step is checked to divide an hour and to be at most 6 s per km of the mesh's spacing,
     and by default is the longest that does. The UGWP drag options read the mesh's

@@ -362,8 +362,8 @@ Forecasts
 ``forecast`` runs the model, ``atmosphere``, from the initial conditions of a
 run of ``make_ics`` and, on a regional mesh, the boundary conditions of a run
 of ``make_lbcs``, through uwtools' MPAS driver. It starts from MPAS's default
-namelist, with the ``mesoscale_reference`` physics suite, and links the
-physics tables of the MPAS install. It writes history files,
+namelist, with the request's physics suite, and links the physics tables of
+the MPAS install. It writes history files,
 ``history.YYYY-MM-DD_HH.00.00.nc``, and diagnostics files,
 ``diag.YYYY-MM-DD_HH.00.00.nc``, in ``run_dir``. History files have the
 variables of MPAS's default list and ``zs``, ``dzs`` and ``ter``, the soil
@@ -426,6 +426,16 @@ The request has these keys:
    By default it is the longest that does both, such as 60 s at 10 km and 720 s
    at 120 km.
 
+``physics_suite``
+   The physics suite, ``"mesoscale_reference"``, MPAS's default, or
+   ``"convection_permitting"``. MPAS suggests ``mesoscale_reference`` (WSM6
+   microphysics, new Tiedtke convection, YSU boundary layer) for meshes
+   coarser than convection permits, and ``convection_permitting`` (Thompson
+   microphysics, scale-aware Grell-Freitas convection, MYNN boundary layer)
+   for finer ones and for meshes refined to them. UPP assumes the Thompson
+   microphysics for MPAS, so the fields UPP derives from the microphysics of
+   a ``mesoscale_reference`` forecast are not valid. Another suite raises
+   ``ValueError``.
 ``geog_dir``
    The GEOG data directory, as for ``install_geog``, which the UGWP
    non-stationary drag needs.
@@ -434,8 +444,18 @@ The request has these keys:
    Optionally, namelist options of ``namelist.atmosphere``, as
    ``{group: {option: value}}``, which override MPAS's defaults and are not
    checked. ``config_dt``, ``config_start_time``, ``config_run_duration``,
-   ``config_apply_lbcs`` and ``config_block_decomp_file_prefix`` are set by the
-   agent and raise ``ValueError``.
+   ``config_apply_lbcs``, ``config_block_decomp_file_prefix`` and
+   ``config_physics_suite`` are set by the agent and raise ``ValueError``.
+   Its schemes override the suite's, such as ``config_microp_scheme``.
+
+The Thompson microphysics reads four tables when the model starts, which
+MPAS-Data does not have. So the first forecast of an install whose
+microphysics is Thompson's, by its suite or ``config_microp_scheme``, makes
+them on the ``compute`` resource with the install's
+``mpas_atmosphere_build_tables``, in ``mpas_dir/logs/thompson_tables.*``,
+which MPAS says can take up to 20 minutes. They are kept in the install's
+``share/MPAS/core_atmosphere`` and linked into each run with its other
+tables.
 
 The UGWP gravity wave drag of the physics, which ``namelist`` turns on, reads
 files the agent adds streams for:
@@ -452,9 +472,6 @@ The result has the ``history`` and ``diagnostics`` files, in time order, the
 
 Limits of the first version:
 
-* Only the ``mesoscale_reference`` physics suite runs. The
-  ``convection_permitting`` suite's Thompson microphysics needs tables that
-  MPAS's ``build_tables`` program makes, which the agent does not build.
 * The radiation interval is MPAS's default, 30 minutes, which MPAS suggests
   shortening on fine meshes, with ``namelist``.
 * Forecasts do not write restart files or start from them.
