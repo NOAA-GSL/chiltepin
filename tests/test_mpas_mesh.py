@@ -1280,24 +1280,46 @@ def test_metis_scripts(tmp_path):
     assert all(line.startswith("echo ") for line in lines[marker + 1 :] if line)
 
 
+# Each clone that is tried 3 times: the task, the repository's name in its
+# messages, and where the clone goes, from the work directory
+CLONES = {
+    "gklib": ("_download_metis", "GKlib", "metis/build/5.2.1/GKlib"),
+    "mpas_tools": (
+        "_download_mpas_tools",
+        "MPAS-Tools",
+        "mpas-tools/build/2.0.0/MPAS-Tools",
+    ),
+    "limited_area": (
+        "_install_limited_area",
+        "MPAS-Limited-Area",
+        "limited-area/2.2/src",
+    ),
+}
+
+
+@pytest.mark.parametrize("clone", CLONES)
 @pytest.mark.parametrize(("failures", "code"), [(0, 0), (2, 0), (3, 1)])
-def test_the_gklib_clone_is_tried_three_times(tmp_path, failures, code):
+def test_a_clone_is_tried_three_times(tmp_path, clone, failures, code):
+    task, name, target = CLONES[clone]
     behavior = _MeshBehavior(str(tmp_path / "work"))
     tools = tmp_path / "tools"
     tools.mkdir()
-    # git fails as many times as it is told, and records each try
+    # git fails as many times as it is told, and records each try. It clones
+    # to its last argument, or for a URL, to the repository's name.
     stand_ins = {
         "git": f"""echo try >> {tmp_path}/tries
             [ "$(wc -l < {tmp_path}/tries)" -gt {failures} ] || exit 128
-            mkdir GKlib""",
+            last="${{@: -1}}"
+            case "$last" in https://*) last=$(basename "$last" .git) ;; esac
+            mkdir "$last" """,
         "wget": "touch v5.2.1.tar.gz",
         "tar": "true",
         "sleep": f'echo "$1" >> {tmp_path}/sleeps',
     }
-    for name, body in stand_ins.items():
-        (tools / name).write_text(f"#!/bin/bash\n{body}\n")
-        (tools / name).chmod(0o755)
-    script = _MeshBehavior._download_metis.func(behavior)
+    for program, body in stand_ins.items():
+        (tools / program).write_text(f"#!/bin/bash\n{body}\n")
+        (tools / program).chmod(0o755)
+    script = getattr(_MeshBehavior, task).func(behavior)
     done = subprocess.run(
         ["bash", "-c", script],
         env={"PATH": f"{tools}:/usr/bin:/bin"},
@@ -1311,9 +1333,9 @@ def test_the_gklib_clone_is_tried_three_times(tmp_path, failures, code):
     sleeps = (tmp_path / "sleeps").read_text().split() if failures else []
     assert sleeps == ["30", "60"][: min(failures, 2)]
     if code:
-        assert "Cloning GKlib failed 3 times" in done.stderr
+        assert f"Cloning {name} failed 3 times" in done.stderr
     else:
-        assert (Path(behavior.work_dir) / "metis/build/5.2.1/GKlib").is_dir()
+        assert (Path(behavior.work_dir) / target).is_dir()
 
 
 def test_plotting_scripts(tmp_path):

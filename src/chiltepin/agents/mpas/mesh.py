@@ -1852,8 +1852,21 @@ class _MeshBehavior:
             rm -rf "$build"
             mkdir -p "$build"
             cd "$build"
-            # Clone only the requested tag, giving up if the transfer stalls
-            git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q(self.mpas_tools_version)} https://github.com/MPAS-Dev/MPAS-Tools.git
+            # Clone only the requested tag, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf MPAS-Tools
+                if git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q(self.mpas_tools_version)} https://github.com/MPAS-Dev/MPAS-Tools.git; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning MPAS-Tools failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning MPAS-Tools failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             echo "Completed download at $(date)"
             """
         )
@@ -2099,8 +2112,21 @@ class _MeshBehavior:
             rm -rf "$prefix"
             mkdir -p "$prefix"
             cd "$prefix"
-            # Clone only the requested tag, giving up if the transfer stalls
-            git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q("v" + self.limited_area_version)} https://github.com/MPAS-Dev/MPAS-Limited-Area.git src
+            # Clone only the requested tag, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf src
+                if git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q("v" + self.limited_area_version)} https://github.com/MPAS-Dev/MPAS-Limited-Area.git src; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning MPAS-Limited-Area failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning MPAS-Limited-Area failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             echo "Completed install at $(date)"
             """
         )
