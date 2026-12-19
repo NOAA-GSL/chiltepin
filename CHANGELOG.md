@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MPAS meshes with its tasks on a `service` resource, for downloads and prompts, and a
   `compute` resource, for builds
   - `generate_mesh` downloads a precomputed global mesh, at any of 16 resolutions from
-    480km to 3km, and names it as requested
+    480km to 3km, and names it as requested. A download that fails in a way that may not last
+    is tried 3 times
   - A mesh's file is a static file, `<name>.static.nc`, which has the static fields MPAS
     interpolates from geographic data, or a grid file, `<name>.grid.nc`, which has the mesh
     only, and the result has `static` or `grid` to match. Downloaded meshes, and cuts of them,

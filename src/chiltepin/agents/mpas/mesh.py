@@ -2623,10 +2623,18 @@ class _MeshBehavior:
 
     @python_task
     def _download_global_mesh(self, resolution: str, mesh_data_dir: str) -> None:
-        """Reuse nonempty regular mesh files, or download and validate both."""
+        """Reuse nonempty regular mesh files, or download and validate both.
+
+        A download that fails in a way that may not last, a connection that
+        fails or times out, or an HTTP 408, 429 or 5xx, is tried again, twice,
+        after 30 and then 60 seconds.
+        """
+        import http.client
         import shutil
         import tarfile
         import tempfile
+        import time
+        import urllib.error
         import urllib.request
         from pathlib import Path
 
@@ -2657,11 +2665,22 @@ class _MeshBehavior:
             extracted = staging / "extracted"
             extracted.mkdir()
 
-            with (
-                urllib.request.urlopen(url, timeout=60) as response,
-                tarball.open("wb") as target,
-            ):
-                shutil.copyfileobj(response, target)
+            for attempt in (1, 2, 3):
+                try:
+                    with (
+                        urllib.request.urlopen(url, timeout=60) as response,
+                        tarball.open("wb") as target,
+                    ):
+                        shutil.copyfileobj(response, target)
+                    break
+                except urllib.error.HTTPError as e:
+                    lasting = e.code < 500 and e.code not in (408, 429)
+                    if lasting or attempt == 3:
+                        raise
+                except (OSError, http.client.HTTPException):
+                    if attempt == 3:
+                        raise
+                time.sleep(30 * attempt)
             with tarfile.open(tarball, "r:gz") as archive:
                 archive.extractall(path=extracted, filter="data")
 

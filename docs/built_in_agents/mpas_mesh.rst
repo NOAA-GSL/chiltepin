@@ -224,7 +224,10 @@ Actions
 
 ``download_global_mesh(resolution, mesh_data_dir)``
    Downloads the requested global mesh. Returns a dictionary with ``"static"``
-   (the static NetCDF file) and ``"graph"`` (the graph file).
+   (the static NetCDF file) and ``"graph"`` (the graph file). A download that
+   fails in a way that may not last, a connection that fails or times out, or
+   an HTTP 408, 429 or 5xx answer, is tried again, twice, after 30 and then 60
+   seconds.
 
    * ``resolution``: The horizontal resolution of the global mesh to download
    * ``mesh_data_dir``: Where the agent will write the mesh files
