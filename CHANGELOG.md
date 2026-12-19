@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MPAS meshes with its tasks on a `service` resource, for downloads and prompts, and a
   `compute` resource, for builds
   - `generate_mesh` downloads a precomputed global mesh, at any of 16 resolutions from
-    480km to 3km, and names it as requested
+    480km to 3km, and names it as requested. A download that fails in a way that may not last
+    is tried 3 times
   - A mesh's file is a static file, `<name>.static.nc`, which has the static fields MPAS
     interpolates from geographic data, or a grid file, `<name>.grid.nc`, which has the mesh
     only, and the result has `static` or `grid` to match. Downloaded meshes, and cuts of them,
@@ -23,7 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     making only the partitions and plot it lacks, and with `overwrite=True` makes it again
     in place of whatever has its name, leaving the old mesh if the new one fails
   - Partitions the mesh graph with Metis for each MPI rank count a request's `ranks` lists, such
-    as those of the steps that will run on it (`install_metis`, `partition_mesh`)
+    as those of the steps that will run on it (`install_metis`, `partition_mesh`). The clones of
+    GKlib, which Metis needs, MPAS-Tools and MPAS-Limited-Area are tried 3 times, since a
+    connection to GitHub can time out
   - Makes rectangular regional meshes at any resolution with MPAS-Tools' `project_hexes`,
     optionally rotated with `grid_rotate`
   - Cuts circle, ellipse, polygon and latitude-channel regional meshes from a global mesh
@@ -211,7 +214,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     directory the caller gives, such as an experiment's own. CMake finds the compilers, from
     `FC` and `CC` or `PATH`, and the agent gives WPS the flags it needs for the Fortran
     compiler found (GNU, Intel oneAPI and Classic, NVHPC and PGI, and Cray), in place of
-    `configure_new`'s stanzas. `.installed` records the compilers
+    `configure_new`'s stanzas, one compile at a time by default, `build_jobs`, since more can
+    race on a Fortran module file. `.installed` records the compilers
   - `run_ungrib` reads a run's `input_data.json` and runs `ungrib` once, on its ICs and LBCs
     together, through uwtools' ungrib driver, with WPS's Vtable for the source and grid or a
     request's own, which is copied into the run. It runs in a new directory that replaces

@@ -224,7 +224,10 @@ Actions
 
 ``download_global_mesh(resolution, mesh_data_dir)``
    Downloads the requested global mesh. Returns a dictionary with ``"static"``
-   (the static NetCDF file) and ``"graph"`` (the graph file).
+   (the static NetCDF file) and ``"graph"`` (the graph file). A download that
+   fails in a way that may not last, a connection that fails or times out, or
+   an HTTP 408, 429 or 5xx answer, is tried again, twice, after 30 and then 60
+   seconds.
 
    * ``resolution``: The horizontal resolution of the global mesh to download
    * ``mesh_data_dir``: Where the agent will write the mesh files
@@ -696,7 +699,9 @@ Actions
 
 ``install_metis()``
    Downloads and builds Metis in ``work_dir``, unless a finished install is
-   already there. A finished build leaves a marker file,
+   already there. The clone of GKlib, which Metis needs, is tried 3 times,
+   waiting 30 and then 60 seconds, since a connection to GitHub can time out.
+   A finished build leaves a marker file,
    ``work_dir/metis/<metis_version>/.installed``, which is also how a restarted
    agent finds an earlier installation. An install counts only if the marker
    exists and ``bin/gpmetis`` is an executable file, and this is checked on every
@@ -716,8 +721,8 @@ Actions
 ``install_mpas_tools()``
    Downloads and builds the ``project_hexes`` and ``grid_rotate`` programs from
    MPAS-Tools in ``work_dir``, unless a finished install is already there. The
-   tag named by ``mpas_tools_version`` is cloned on the ``service`` resource and
-   built on the ``compute`` resource, which needs a Fortran compiler and netCDF
+   tag named by ``mpas_tools_version`` is cloned on the ``service`` resource,
+   tried 3 times as for GKlib, and built on the ``compute`` resource, which needs a Fortran compiler and netCDF
    as described above. The programs are installed in
    ``work_dir/mpas-tools/<mpas_tools_version>/bin``. Like ``install_metis()``,
    a finished build leaves a ``.installed`` marker, an install counts only if the
@@ -768,7 +773,8 @@ Actions
    Installs MPAS-Limited-Area, whose ``create_region`` program is a Python
    script, in ``work_dir``, unless a finished install is already there. On the
    ``service`` resource, the tag named by ``limited_area_version`` is cloned
-   into ``work_dir/limited-area/<limited_area_version>/src``. A check on the
+   into ``work_dir/limited-area/<limited_area_version>/src``, tried 3 times as
+   for GKlib. A check on the
    ``compute`` resource then imports numpy and netCDF4 with the Python of the
    agent's tasks and runs the program with it, and only then writes the
    ``.installed`` marker. If the ``mpas`` extra is missing, the check fails

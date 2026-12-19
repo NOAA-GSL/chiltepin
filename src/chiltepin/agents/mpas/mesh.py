@@ -1779,8 +1779,21 @@ class _MeshBehavior:
             rm -rf "$build"
             mkdir -p "$build"
             cd "$build"
-            # Clone GKlib tools needed by metis, giving up if the transfer stalls
-            git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone https://github.com/KarypisLab/GKlib.git
+            # Clone GKlib tools needed by metis, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf GKlib
+                if git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone https://github.com/KarypisLab/GKlib.git; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning GKlib failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning GKlib failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             # Fetch and untar metis tarball
             wget -T 30 -t 3 https://github.com/KarypisLab/METIS/archive/refs/tags/v{self.metis_version}.tar.gz
             tar -xzf v{self.metis_version}.tar.gz
@@ -1839,8 +1852,21 @@ class _MeshBehavior:
             rm -rf "$build"
             mkdir -p "$build"
             cd "$build"
-            # Clone only the requested tag, giving up if the transfer stalls
-            git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q(self.mpas_tools_version)} https://github.com/MPAS-Dev/MPAS-Tools.git
+            # Clone only the requested tag, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf MPAS-Tools
+                if git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q(self.mpas_tools_version)} https://github.com/MPAS-Dev/MPAS-Tools.git; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning MPAS-Tools failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning MPAS-Tools failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             echo "Completed download at $(date)"
             """
         )
@@ -2086,8 +2112,21 @@ class _MeshBehavior:
             rm -rf "$prefix"
             mkdir -p "$prefix"
             cd "$prefix"
-            # Clone only the requested tag, giving up if the transfer stalls
-            git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q("v" + self.limited_area_version)} https://github.com/MPAS-Dev/MPAS-Limited-Area.git src
+            # Clone only the requested tag, giving up if the transfer stalls.
+            # A connection that times out is tried again, twice, from an empty
+            # directory.
+            for attempt in 1 2 3; do
+                rm -rf src
+                if git -c advice.detachedHead=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone --depth 1 --branch {self._q("v" + self.limited_area_version)} https://github.com/MPAS-Dev/MPAS-Limited-Area.git src; then
+                    break
+                fi
+                if [ "$attempt" -eq 3 ]; then
+                    echo "Cloning MPAS-Limited-Area failed 3 times" >&2
+                    exit 1
+                fi
+                echo "Cloning MPAS-Limited-Area failed, trying again in $((attempt * 30)) s" >&2
+                sleep $((attempt * 30))
+            done
             echo "Completed install at $(date)"
             """
         )
@@ -2610,10 +2649,18 @@ class _MeshBehavior:
 
     @python_task
     def _download_global_mesh(self, resolution: str, mesh_data_dir: str) -> None:
-        """Reuse nonempty regular mesh files, or download and validate both."""
+        """Reuse nonempty regular mesh files, or download and validate both.
+
+        A download that fails in a way that may not last, a connection that
+        fails or times out, or an HTTP 408, 429 or 5xx, is tried again, twice,
+        after 30 and then 60 seconds.
+        """
+        import http.client
         import shutil
         import tarfile
         import tempfile
+        import time
+        import urllib.error
         import urllib.request
         from pathlib import Path
 
@@ -2644,11 +2691,22 @@ class _MeshBehavior:
             extracted = staging / "extracted"
             extracted.mkdir()
 
-            with (
-                urllib.request.urlopen(url, timeout=60) as response,
-                tarball.open("wb") as target,
-            ):
-                shutil.copyfileobj(response, target)
+            for attempt in (1, 2, 3):
+                try:
+                    with (
+                        urllib.request.urlopen(url, timeout=60) as response,
+                        tarball.open("wb") as target,
+                    ):
+                        shutil.copyfileobj(response, target)
+                    break
+                except urllib.error.HTTPError as e:
+                    lasting = e.code < 500 and e.code not in (408, 429)
+                    if lasting or attempt == 3:
+                        raise
+                except (OSError, http.client.HTTPException):
+                    if attempt == 3:
+                        raise
+                time.sleep(30 * attempt)
             with tarfile.open(tarball, "r:gz") as archive:
                 archive.extractall(path=extracted, filter="data")
 

@@ -3,6 +3,7 @@
 """Global mesh downloads and deployment through Chiltepin's agent runtime."""
 
 import asyncio
+import http.client
 import io
 import json
 import math
@@ -17,7 +18,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 import pytest_asyncio
@@ -255,13 +256,64 @@ def test_download_to_file_path_fails_explicitly(tmp_path, behavior):
     assert destination.read_text() == "keep this file"
 
 
-@pytest.mark.parametrize("error", [URLError("offline"), TimeoutError("timed out")])
-def test_network_failure_cleans_staging(monkeypatch, tmp_path, behavior, error):
-    monkeypatch.setattr(urllib.request, "urlopen", Mock(side_effect=error))
+@pytest.fixture
+def waits(monkeypatch):
+    """Record the waits between tries of a download, without waiting."""
+    import time
+
+    waited = []
+    monkeypatch.setattr(time, "sleep", waited.append)
+    return waited
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        URLError("offline"),
+        TimeoutError("timed out"),
+        http.client.IncompleteRead(b""),
+        HTTPError("https://x", 503, "Service Unavailable", {}, None),
+    ],
+)
+def test_network_failure_cleans_staging(monkeypatch, tmp_path, behavior, waits, error):
+    download = Mock(side_effect=error)
+    monkeypatch.setattr(urllib.request, "urlopen", download)
     output = tmp_path / "meshes"
     with pytest.raises(type(error)):
         run_download(behavior, output)
     assert not list(output.iterdir())
+    # Tried 3 times, waiting longer before each try again
+    assert download.call_count == 3 and waits == [30, 60]
+
+
+def test_a_download_that_fails_for_a_while_is_tried_again(
+    monkeypatch, tmp_path, behavior, waits
+):
+    content = archive_bytes(mesh_files())
+    answers = [URLError("offline"), TimeoutError("timed out"), io.BytesIO(content)]
+
+    def download(*args, **kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(urllib.request, "urlopen", download)
+    output = tmp_path / "meshes"
+    run_download(behavior, output)
+    assert {path.name for path in output.iterdir()} == set(mesh_files())
+    assert waits == [30, 60]
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_a_download_the_server_refuses_is_not_tried_again(
+    monkeypatch, tmp_path, behavior, waits, code
+):
+    download = Mock(side_effect=HTTPError("https://x", code, "No", {}, None))
+    monkeypatch.setattr(urllib.request, "urlopen", download)
+    with pytest.raises(HTTPError):
+        run_download(behavior, tmp_path / "meshes")
+    assert download.call_count == 1 and waits == []
 
 
 @pytest.mark.asyncio(loop_scope="module")
@@ -1226,6 +1278,64 @@ def test_metis_scripts(tmp_path):
     assert marker > max(i for i, line in enumerate(lines) if line == "make install")
     # Only echo commands may follow the marker
     assert all(line.startswith("echo ") for line in lines[marker + 1 :] if line)
+
+
+# Each clone that is tried 3 times: the task, the repository's name in its
+# messages, and where the clone goes, from the work directory
+CLONES = {
+    "gklib": ("_download_metis", "GKlib", "metis/build/5.2.1/GKlib"),
+    "mpas_tools": (
+        "_download_mpas_tools",
+        "MPAS-Tools",
+        "mpas-tools/build/2.0.0/MPAS-Tools",
+    ),
+    "limited_area": (
+        "_install_limited_area",
+        "MPAS-Limited-Area",
+        "limited-area/2.2/src",
+    ),
+}
+
+
+@pytest.mark.parametrize("clone", CLONES)
+@pytest.mark.parametrize(("failures", "code"), [(0, 0), (2, 0), (3, 1)])
+def test_a_clone_is_tried_three_times(tmp_path, clone, failures, code):
+    task, name, target = CLONES[clone]
+    behavior = _MeshBehavior(str(tmp_path / "work"))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    # git fails as many times as it is told, and records each try. It clones
+    # to its last argument, or for a URL, to the repository's name.
+    stand_ins = {
+        "git": f"""echo try >> {tmp_path}/tries
+            [ "$(wc -l < {tmp_path}/tries)" -gt {failures} ] || exit 128
+            last="${{@: -1}}"
+            case "$last" in https://*) last=$(basename "$last" .git) ;; esac
+            mkdir "$last" """,
+        "wget": "touch v5.2.1.tar.gz",
+        "tar": "true",
+        "sleep": f'echo "$1" >> {tmp_path}/sleeps',
+    }
+    for program, body in stand_ins.items():
+        (tools / program).write_text(f"#!/bin/bash\n{body}\n")
+        (tools / program).chmod(0o755)
+    script = getattr(_MeshBehavior, task).func(behavior)
+    done = subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": f"{tools}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == code, done.stderr
+    tries = (tmp_path / "tries").read_text().count("try")
+    assert tries == min(failures + 1, 3)
+    # It waits longer before each try again, and not after the last
+    sleeps = (tmp_path / "sleeps").read_text().split() if failures else []
+    assert sleeps == ["30", "60"][: min(failures, 2)]
+    if code:
+        assert f"Cloning {name} failed 3 times" in done.stderr
+    else:
+        assert (Path(behavior.work_dir) / target).is_dir()
 
 
 def test_plotting_scripts(tmp_path):

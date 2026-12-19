@@ -77,7 +77,7 @@ def test_the_agent_is_exported():
 
 def test_the_behavior_s_settings():
     behavior = _WPSBehavior()
-    assert (behavior.wps_version, behavior.build_jobs) == ("4.7.0", 4)
+    assert (behavior.wps_version, behavior.build_jobs) == ("4.7.0", 1)
     other = _WPSBehavior(wps_version="4.6", build_jobs=16)
     assert (other.wps_version, other.build_jobs) == ("4.6", 16)
 
@@ -113,7 +113,8 @@ def test_the_build_script(behavior):
     assert 'cmake -S . -B _build -DCMAKE_INSTALL_PREFIX="$prefix"' in script
     assert '-DCMAKE_PROJECT_INCLUDE="$settings/wps_compilers.cmake"' in script
     assert "-DUSE_WRF=OFF -DBUILD_EXTERNALS=ON" in script
-    assert "cmake --build _build -j 4" in script and "cmake --install _build" in script
+    # One compile at a time by default, since more can race on a module file
+    assert "cmake --build _build -j 1" in script and "cmake --install _build" in script
     assert 'cp -r ungrib/Variable_Tables "$prefix/share/"' in script
     assert 'cp -r "$settings" "$prefix/share/chiltepin-cmake"' in script
     assert "prefix=/exp/tools/wps/4.7.0" in script
