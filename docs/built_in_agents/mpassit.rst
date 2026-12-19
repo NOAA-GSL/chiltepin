@@ -113,11 +113,16 @@ Building MPASSIT
 ----------------
 
 The agent builds a pinned commit of MPASSIT,
-``christopherwharrop-noaa/MPASSIT`` at ``5c2d9ec``: NOAA-GSL's ``gsl/develop``
-at ``58fc18d``, with one fix. That ``gsl/develop`` leaves some points of the
+``christopherwharrop-noaa/MPASSIT`` at ``480add9``: NOAA-GSL's ``gsl/develop``
+at ``58fc18d``, with two fixes. That ``gsl/develop`` leaves some points of the
 staggered ``V`` wind missing, -9999 through every level, since its regrid of
 ``V`` does not pass ESMF the list of unmapped points it fills, as the regrid
-of ``U`` does. The pin moves back to NOAA-GSL once it has the fix.
+of ``U`` does. And it never reads the units of the ``nVertLevelsP1`` fields,
+``zgrid`` and ``w``, so each rank writes ``W``'s units from memory that was not
+set. With more than one rank, the ranks' files then differ, and MPASSIT hangs
+when it ends their definition, as it did on 2 ranks on a
+``convection_permitting`` forecast's files. The pin moves back to NOAA-GSL once
+it has the fixes.
 
 MPASSIT is built with its CMake build, which finds the compilers, MPI, NetCDF
 and ESMF, and installed in ``mpassit_dir/<commit>``, where ``<commit>`` is the

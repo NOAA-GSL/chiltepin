@@ -10,8 +10,8 @@ model agent builds MPAS, makes the static fields and the conditions, and runs
 the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
 conditions, 3 for the boundary conditions and 4 for the forecast, which the
 mesh is partitioned for when it is made. The MPASSIT agent builds MPASSIT,
-which needs ESMF, and interpolates each of the forecast's history times, on 1
-rank, since it hangs on 2 on the ``convection_permitting`` suite's files.
+which needs ESMF, and interpolates each of the forecast's history times, on 2
+ranks.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -66,9 +66,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "ics_ranks": 2,
         "lbcs_ranks": 3,
         "forecast_ranks": 4,
-        # MPASSIT hangs on 2 ranks on this suite's history files, which is
-        # .kiro/issues/7-mpassit-hangs-in-parallel.md
-        "mpassit_ranks": 1,
+        "mpassit_ranks": 2,
     }
     async with launch_mpas_experiment("experiment") as agents:
         first = await agents["experiment"].run_experiment(spec)

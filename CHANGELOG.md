@@ -183,8 +183,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `install_mpassit` downloads MPASSIT on the `service` resource and builds it on the
     `compute` resource with its CMake build, which needs ESMF, in a directory the caller gives,
     such as an experiment's own. It builds NOAA-GSL's `gsl/develop` at `58fc18d`, from
-    `christopherwharrop-noaa/MPASSIT` at `5c2d9ec`, which fixes the staggered `V` wind's
-    unmapped points that `gsl/develop` leaves missing
+    `christopherwharrop-noaa/MPASSIT` at `480add9`, which fixes the staggered `V` wind's
+    unmapped points that `gsl/develop` leaves missing, and the units of `W`, which it left
+    unset, so MPASSIT hung on more than one rank on some forecasts' files
   - `run_mpassit` runs MPASSIT on the `mpi` resource for each time a forecast wrote a history
     and a diagnostics file, at once, through uwtools' MPASSIT driver. MPASSIT's variable lists
     leave out the variables the forecast's files do not have. A regional mesh's default target
