@@ -298,8 +298,7 @@ builds stood in, except the last:
   makes the static fields, and the conditions and the forecast on 4 ranks,
   with the ``convection_permitting`` suite and the Thompson tables it makes for
   it, and the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
-  ``mpi`` resources, and interpolates the forecast's history times on 1 rank, since it hangs on 2
-  on that suite's files,
+  ``mpi`` resources, and interpolates the forecast's history times on 2 ranks,
   with no values missing on the grid it derives from the mesh, and checks the
   fields UPP reads that the forecast's streams write besides MPAS's defaults. The
   test checks the log and manifest, runs the experiment again, to check every
