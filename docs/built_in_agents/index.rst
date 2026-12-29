@@ -13,6 +13,7 @@ For API documentation, see :doc:`../api/agents/index`.
    mpas_mesh
    mpas_model
    mpassit
+   upp
    mpas_experiment
    input_data
    wps

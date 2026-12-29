@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from chiltepin.agents.mpas.mesh import MeshAgent
     from chiltepin.agents.mpas.model import ModelAgent
     from chiltepin.agents.mpas.mpassit import MPASSITAgent
+    from chiltepin.agents.upp import UPPAgent
     from chiltepin.agents.wps import WPSAgent
 
 # The keys of an experiment's spec
@@ -44,6 +45,7 @@ SPEC_KEYS = frozenset(
         "lbcs_ranks",
         "forecast_ranks",
         "mpassit_ranks",
+        "upp_ranks",
     )
 )
 # The keys of the mesh and input data requests the experiment sets itself,
@@ -111,9 +113,10 @@ class _ExperimentBehavior:
     """MPAS experiment behavior: running a forecast's steps through their agents.
 
     ``run_experiment()`` makes a mesh, stages and ungribs its input data, makes
-    the mesh's static fields, the initial and lateral boundary conditions, and
-    runs the forecast, by calling the actions of the mesh, input data, WPS and
-    model agents, whose handles the agent is launched with.
+    the mesh's static fields, the initial and lateral boundary conditions, runs
+    the forecast, interpolates it with MPASSIT and, with a UPP agent, writes
+    GRIB2 files from it, by calling the actions of the mesh, input data, WPS,
+    model, MPASSIT and UPP agents, whose handles the agent is launched with.
     """
 
     def __init__(
@@ -123,6 +126,7 @@ class _ExperimentBehavior:
         wps_agent: "Handle[WPSAgent]",
         model_agent: "Handle[ModelAgent]",
         mpassit_agent: "Handle[MPASSITAgent]",
+        upp_agent: "Handle[UPPAgent] | None" = None,
     ):
         """Initialize the MPAS experiment behavior.
 
@@ -132,12 +136,16 @@ class _ExperimentBehavior:
             Handles to a launched ``MeshAgent``, ``InputDataAgent``,
             ``WPSAgent``, ``ModelAgent`` and ``MPASSITAgent``, which run the
             steps
+        upp_agent : Handle, optional
+            A handle to a launched ``UPPAgent``, which runs the step after
+            MPASSIT's. Without one, the experiment ends with MPASSIT.
         """
         self.mesh_agent = mesh_agent
         self.input_data_agent = input_data_agent
         self.wps_agent = wps_agent
         self.model_agent = model_agent
         self.mpassit_agent = mpassit_agent
+        self.upp_agent = upp_agent
         # Runs of one cycle's experiment wait for each other
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -339,10 +347,11 @@ class _ExperimentBehavior:
 
         The experiment's directory has the mesh in ``meshes/<name>``, with its
         static fields beside it, which are made once for the experiment, by a
-        run in ``meshes/<name>/static``, and MPAS, WPS and MPASSIT in
+        run in ``meshes/<name>/static``, and MPAS, WPS, MPASSIT and UPP in
         ``tools``. The cycle's directory, ``<cycle>``, has the input data, in
         ``ics``, ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
-        ``make_ics``, ``make_lbcs``, ``forecast`` and ``mpassit``. ``<cycle>/experiment.log``
+        ``make_ics``, ``make_lbcs``, ``forecast``, ``mpassit`` and ``upp``.
+        ``<cycle>/experiment.log``
         logs each step's events as they happen, and each run adds its lines to
         it. ``<cycle>/experiment.json``, the manifest, records the spec and
         each step's state, the steps it needs, its arguments, and its result or
@@ -378,6 +387,8 @@ class _ExperimentBehavior:
             * ``forecast_ranks``: the MPI ranks of the forecast, by default 1
             * ``mpassit_ranks``: the MPI ranks of each time MPASSIT
               interpolates, by default 1
+            * ``upp_ranks``: the MPI ranks of each time UPP writes, by default
+              1, for an experiment with a UPP agent
 
         Returns
         -------
@@ -425,6 +436,12 @@ class _ExperimentBehavior:
         ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
         ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
         ranks["mpassit"] = self._ranks(spec, "mpassit_ranks", 1)
+        # UPP decomposes the grid itself, so its ranks need no partition of the mesh
+        upp_ranks = self._ranks(spec, "upp_ranks", 1)
+        if "upp_ranks" in spec and self.upp_agent is None:
+            raise ValueError(
+                "upp_ranks is for an experiment agent launched with a upp_agent"
+            )
         # Checked here too, so a wrong suite does not wait for the steps before
         # the forecast
         if "physics_suite" in spec:
@@ -473,6 +490,7 @@ class _ExperimentBehavior:
                 ranks,
                 regional,
                 length,
+                upp_ranks,
             )
 
     async def _run(
@@ -487,6 +505,7 @@ class _ExperimentBehavior:
         ranks: dict[str, int],
         regional: bool,
         length: int,
+        upp_ranks: int,
     ) -> dict[str, Any]:
         """Run a checked experiment's steps, and log and record their events.
 
@@ -517,6 +536,8 @@ class _ExperimentBehavior:
             boundary conditions
         length : int
             The forecast's length, in hours
+        upp_ranks : int
+            The MPI ranks of each time UPP writes
 
         Returns
         -------
@@ -636,7 +657,7 @@ class _ExperimentBehavior:
                 ),
                 needs=conditions,
             )
-            flow.step(
+            mpassit_step = flow.step(
                 "mpassit",
                 self.mpassit_agent.run_mpassit,
                 lambda forecast: (
@@ -649,6 +670,20 @@ class _ExperimentBehavior:
                 ),
                 needs=[forecast_step],
             )
+            if self.upp_agent is not None:
+                flow.step(
+                    "upp",
+                    self.upp_agent.run_upp,
+                    lambda mpassit: (
+                        {
+                            "mpassit": mpassit["run_dir"],
+                            "upp_dir": str(root / "tools" / "upp"),
+                            "run_dir": str(cycle_dir / "upp"),
+                            "ranks": upp_ranks,
+                        },
+                    ),
+                    needs=[mpassit_step],
+                )
             await flow.wait()
             content = manifest.finish("done")
             log.info(f"experiment of {cycle} done")
@@ -684,4 +719,7 @@ class ExperimentAgent(_ExperimentBehavior):
     mesh_agent, input_data_agent, wps_agent, model_agent, mpassit_agent
         Handles to a launched ``MeshAgent``, ``InputDataAgent``, ``WPSAgent``,
         ``ModelAgent`` and ``MPASSITAgent``, which run the steps
+    upp_agent : Handle, optional
+        A handle to a launched ``UPPAgent``, which runs the step after MPASSIT's.
+        Without one, the experiment ends with MPASSIT.
     """

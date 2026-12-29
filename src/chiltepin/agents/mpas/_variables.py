@@ -97,8 +97,9 @@ RELEASE = {
     # Not in RRFS2's lists. Each is the MPAS variable of the same meaning and
     # units, which UPP's outputs of the surface radiation and heat fluxes, sea
     # ice, leaf area index, runoff, the precipitation rate, the frozen fraction
-    # and the visibility need, and which UPP otherwise reads as zero. Questions
-    # about three of them are in .kiro/issues/8-upp-questions-for-an-expert.md
+    # and the visibility need, and which UPP otherwise reads as zero. The UPP
+    # agent's docs give the choices made among MPAS's variables, which no one who
+    # knows UPP's physics has checked
     "GLW": "glw",
     "GRDFLX": "grdflx",
     "ALBSOL": "sfc_albedo",

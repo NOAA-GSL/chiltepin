@@ -4,7 +4,8 @@ MPAS Experiment Agent
 ``chiltepin.agents.mpas.ExperimentAgent`` runs an MPAS forecast from end to
 end. It runs no programs itself: it calls the actions of the agents of each
 step, a :doc:`mpas_mesh`, an :doc:`input_data`, a :doc:`wps`, a
-:doc:`mpas_model` and an :doc:`mpassit`, through their handles, and makes each step's request from
+:doc:`mpas_model`, an :doc:`mpassit` and, optionally, a :doc:`upp`, through their
+handles, and makes each step's request from
 the experiment's spec and the steps before it, so the steps agree on the
 mesh, the times and the directories.
 
@@ -18,7 +19,8 @@ Requirements
 * Launched mesh, input data, WPS, model and MPASSIT agents, with the
   resources their steps need, as their pages describe. The model agent needs
   the ``mpi`` resource, and the ``mpas`` extra, for its forecast, and the
-  MPASSIT agent the ``mpi`` resource, the ``mpas`` extra and ESMF.
+  MPASSIT agent the ``mpi`` resource, the ``mpas`` extra and ESMF. A UPP
+  agent, for the last step, needs the ``mpi`` resource and UPP's libraries.
 * The experiment's directory at the same path on every agent and resource.
 
 Launch Arguments
@@ -29,6 +31,9 @@ Launch Arguments
    ``ModelAgent`` and ``MPASSITAgent``, which the manager that launched them
    gives. They can be
    launched by the same manager, as in `Deployment Example`_.
+``upp_agent``
+   Optionally, a handle to a launched ``UPPAgent``, which writes GRIB2 files
+   from MPASSIT's. Without one, the experiment ends with MPASSIT.
 
 Actions
 -------
@@ -76,11 +81,13 @@ The spec has these keys:
 ``history_interval_hours``, ``diagnostics_interval_hours``, ``time_step``, ``physics_suite``
    Optionally, as for the model agent's ``forecast``.
 
-``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``, ``mpassit_ranks``
+``ics_ranks``, ``lbcs_ranks``, ``forecast_ranks``, ``mpassit_ranks``, ``upp_ranks``
    The MPI ranks of the initial conditions, by default 1, of the lateral
    boundary conditions, by default ``ics_ranks``, of the forecast, by default
-   1, and of each time MPASSIT interpolates, by default 1. The forecast
-   usually has many more than the others.
+   1, of each time MPASSIT interpolates, by default 1, and of each time UPP
+   writes, by default 1, which only an agent with a ``upp_agent`` takes. The
+   forecast usually has many more than the others. UPP divides its grid among
+   its ranks itself, so the mesh is not partitioned for them.
 
 Each step runs as soon as the steps it needs are done, with their results,
 so independent branches go on at once:
@@ -88,7 +95,7 @@ so independent branches go on at once:
 .. code-block:: text
 
    mesh ─────────> static ──┐
-                            ├──> ics ──> lbcs ──> forecast ──> mpassit
+                            ├──> ics ──> lbcs ──> forecast ──> mpassit ──> upp
    input_data ───> ungrib ──┘     │                  ^
                                   └──────────────────┘
 
@@ -108,8 +115,10 @@ so independent branches go on at once:
 * ``mpassit``: once the forecast is done, its history times on a regular
   grid, in WRF's form, which UPP reads, in ``<cycle>/mpassit``, on the target
   grid MPASSIT's agent derives from the mesh.
+* ``upp``: with a UPP agent, once MPASSIT is done, GRIB2 files of each time,
+  in ``<cycle>/upp``.
 
-MPAS, WPS and MPASSIT are built in the experiment's ``tools``. Each step's agent
+MPAS, WPS, MPASSIT and UPP are built in the experiment's ``tools``. Each step's agent
 reuses what it made for the same request, so running an experiment again
 does only the steps that are not done, and a rerun after a failure starts
 again at the steps that did not finish. Runs of one cycle's experiment by one
@@ -176,6 +185,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
        ModelAgent,
        MPASSITAgent,
    )
+   from chiltepin.agents.upp import UPPAgent
    from chiltepin.agents.wps import WPSAgent
 
 
@@ -213,6 +223,9 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                        "mpassit_agent": await start(
                            MPASSITAgent, ("service", "compute", "mpi")
                        ),
+                       "upp_agent": await start(
+                           UPPAgent, ("service", "compute", "mpi")
+                       ),
                    },
                )
                result = await experiment.run_experiment(
@@ -241,6 +254,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                )
                print(result["steps"]["forecast"]["result"]["history"])
                print(result["steps"]["mpassit"]["result"]["outputs"])
+               print(result["steps"]["upp"]["result"]["outputs"])
 
 
    asyncio.run(main())

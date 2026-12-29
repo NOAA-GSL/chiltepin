@@ -289,8 +289,8 @@ builds stood in, except the last:
   record of their events, and the MPAS experiment agent's ``run_experiment``,
   with the step agents' handles stood in.
 * ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
-  experiment agent through launched mesh, input data, WPS, model and MPASSIT
-  agents,
+  experiment agent through launched mesh, input data, WPS, model, MPASSIT and
+  UPP agents,
   which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
   ``test_mpas_model_make_static.py`` does. The input data agent's ``service``
   resource downloads two 1 degree GFS files from Amazon Web Services, about
@@ -300,8 +300,13 @@ builds stood in, except the last:
   it, and the MPASSIT agent builds MPASSIT, which needs ESMF on the ``compute`` and
   ``mpi`` resources, and interpolates the forecast's history times on 2 ranks,
   with no values missing on the grid it derives from the mesh, and checks the
-  fields UPP reads that the forecast's streams write besides MPAS's defaults. The
-  test checks the log and manifest, runs the experiment again, to check every
+  fields UPP reads that the forecast's streams write besides MPAS's defaults.
+  The UPP agent builds UPP, with the libraries the platform configuration's
+  ``upp_environment`` loads, which must include ``wgrib2``, whose statistics
+  the test reads, and writes the GRIB2 files of each time on 2
+  ranks, and the test checks every message of the ``thompson`` control file is
+  written, the inputs the variable profile supplies are read, and the fields
+  made from them are physical. The test checks the log and manifest, runs the experiment again, to check every
   step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
@@ -320,6 +325,19 @@ The MPASSIT agent's tests run without ``--config``, with MPASSIT stood in.
 * ``test_mpas_variables.py`` - The profile of variables a forecast writes for
   MPASSIT and UPP, reading an MPAS Registry, and what it adds to a forecast's
   streams
+
+UPP Agent Tests
+---------------
+
+The UPP agent's tests run without ``--config``, with UPP stood in.
+``test_mpas_experiment.py`` builds and runs it for real.
+
+* ``test_upp_control.py`` - Control files, the fields left out of them, UPP's
+  preprocessor, which a stand-in written in ``perl`` takes the place of, and
+  what a run wrote
+* ``test_upp_mpas.py`` - The fields left out for MPAS and each microphysics,
+  the control files of an install, and uwtools' UPP configuration
+* ``test_upp_agent.py`` - The agent's actions
 
 WPS Agent Tests
 ---------------

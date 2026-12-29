@@ -163,7 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ranks_per_node` sets how many MPI ranks of a run go on each node of the `mpi` resource
 - **MPAS Experiment Agent**: New built-in agent, `chiltepin.agents.mpas.ExperimentAgent`, that
   runs an MPAS forecast from end to end through the handles of launched mesh, input data, WPS,
-  model and MPASSIT agents
+  model, MPASSIT and, optionally, UPP agents
   - `run_experiment` makes the mesh, stages the GFS data, makes the static fields beside the
     mesh, once for the experiment, ungribs the data, makes the initial and, on a regional mesh,
     lateral boundary conditions, runs the forecast, and interpolates it to a regular grid with
@@ -171,7 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     data's go on at once. It makes each step's request from the spec and the results of the
     steps it needs. The initial and boundary conditions, the forecast and MPASSIT each have
     their own MPI ranks, `ics_ranks`, `lbcs_ranks`, `forecast_ranks` and `mpassit_ranks`,
-    which the mesh is partitioned for. A step whose needed step failed is
+    which the mesh is partitioned for. With a UPP agent, UPP writes GRIB2 files from
+    MPASSIT's, on `upp_ranks`. A step whose needed step failed is
     skipped. Each step's agent reuses what it has done, so an experiment run again does only
     what is not done
   - `<cycle>/experiment.log` logs each step's events as they happen, and
@@ -194,6 +195,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     which is checked before anything is built. The
     record counts the values MPASSIT left missing. A run of the same forecast, grid and MPASSIT
     is reused
+- **UPP Agent**: New built-in agent, `chiltepin.agents.upp.UPPAgent`, that builds UPP and
+  writes GRIB2 files with it from the MPASSIT agent's files of an MPAS forecast
+  - `install_upp` downloads UPP on the `service` resource and builds it on the `compute`
+    resource with its CMake build, with the libraries UPP lists, in a directory the caller
+    gives. It builds NOAA-EMC's `develop` at `394e2f9`, from `christopherwharrop-noaa/UPP` at
+    `c2dfdbf`, which fixes its MPAS reader's copy of the staggered `U` wind past the end of
+    its array, which crashed UPP on more than one rank. It makes a control file for each
+    microphysics, with UPP's own preprocessor, from UPP's RRFS MPAS control file
+  - UPP reads an input its file lacks as zero, and assumes the Thompson microphysics for every
+    MPAS forecast, so the control files leave out the fields that need what the MPAS release
+    or its suites do not have, such as GSL MPAS's precipitation buckets and hourly maxima,
+    smoke and aerosols, and number concentrations, and, for WSM6, also the fields of the
+    Thompson scheme's numbers and of the MYNN boundary layer, which every cloud cover field is
+    made from for MPAS. Each field is listed with why. The `thompson` file has 152 of RRFS's
+    202 fields and the `wsm6` file 136
+  - `run_upp` runs UPP on the `mpi` resource on each of MPASSIT's files, at once, through
+    uwtools' UPP driver, with the control file of the forecast's microphysics, one OpenMP
+    thread a rank, and any number of ranks, and refuses a forecast with another microphysics.
+    The record names the inputs UPP did not find, and counts the messages of each file. A run
+    of the same MPASSIT files, microphysics, control file and UPP is reused, and an install
+    whose control files leave out other fields is built again
 - **Variables for UPP**: A forecast's history files, and MPASSIT's variable lists, have the variables UPP reads from MPASSIT's files that MPAS's and MPASSIT's own lists
   lack: the surface roughness and friction velocity, the soil and vegetation types, the
   precipitation of each time step, the 3D radar reflectivity, the downward shortwave
