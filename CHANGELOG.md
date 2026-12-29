@@ -197,7 +197,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Variables for UPP**: A forecast's history files, and MPASSIT's variable lists, have the variables UPP reads from MPASSIT's files that MPAS's and MPASSIT's own lists
   lack: the surface roughness and friction velocity, the soil and vegetation types, the
   precipitation of each time step, the 3D radar reflectivity, the downward shortwave
-  radiation, and the boundary layer fields of the MYNN scheme, among others. Only which MPAS
+  radiation, the boundary layer fields of the MYNN scheme, and, which RRFS2's lists lack, the
+  downward longwave radiation, the ground heat flux, the surface albedo and emissivity, the
+  sea ice, the leaf area index, the underground runoff, the convective precipitation of each
+  time step and the frozen fraction of precipitation, which UPP otherwise reads as zero, among
+  others. Only which MPAS
   variable is each field UPP reads is chosen by hand, in a profile that maps WRF names to MPAS
   variables and does not depend on the MPAS version: `install_mpas` keeps the Registry its
   build made, and a forecast asks only for the profile's variables that Registry has and MPAS's
