@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A real MPAS experiment, from a mesh to UPP's files, run by an experiment agent.
+"""A real MPAS experiment, from a mesh to maps of UPP's files, by an experiment agent.
 
 Runs only with ``--config=<platform config>`` and ``CHILTEPIN_TEST_GEOG``, as
 ``test_mpas_model_make_static.py`` does. The experiment agent runs every step
-through launched mesh, input data, WPS, model, MPASSIT and UPP agents. The input data
-agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
-Services, about 90 MB, the WPS agent builds WPS and runs ``ungrib``, and the
-model agent builds MPAS, makes the static fields and the conditions, and runs
-the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
-conditions, 3 for the boundary conditions and 4 for the forecast, which the
-mesh is partitioned for when it is made. The MPASSIT agent builds MPASSIT,
-which needs ESMF, and interpolates each of the forecast's history times, on 2
-ranks. The UPP agent builds UPP, with the libraries the platform's
-``upp_environment`` loads, and writes GRIB2 files of each time, on 2 ranks.
+through launched mesh, input data, WPS, model, MPASSIT, UPP and plot agents.
+The input data agent's ``service`` resource downloads two 1 degree GFS files
+from Amazon Web Services, about 90 MB, the WPS agent builds WPS and runs
+``ungrib``, and the model agent builds MPAS, makes the static fields and the
+conditions, and runs the forecasts, on the ``mpi`` resource, with 2 ranks for
+the initial conditions, 3 for the boundary conditions and 4 for the forecast,
+which the mesh is partitioned for when it is made. The MPASSIT agent builds
+MPASSIT, which needs ESMF, and interpolates each of the forecast's history
+times, on 2 ranks. The UPP agent builds UPP, with the libraries the platform's
+``upp_environment`` loads, and writes GRIB2 files of each time, on 2 ranks. The
+plot agent downloads its map layers and draws pygraf's maps of each time.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -24,6 +25,7 @@ from pathlib import Path
 
 import pytest
 from netCDF4 import Dataset
+from PIL import Image
 
 GEOG = os.environ.get("CHILTEPIN_TEST_GEOG")
 
@@ -122,6 +124,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "forecast",
         "mpassit",
         "upp",
+        "plots",
     ]
     assert first["manifest"] == str(cycle / "experiment.json")
     manifest = json.loads((cycle / "experiment.json").read_text())
@@ -136,7 +139,16 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     assert "INFO ungrib waiting for input_data" in log
     assert "INFO forecast done, reused" in log
     # Run again, every step reused what it had done
-    for name in ("static", "ungrib", "ics", "lbcs", "forecast", "mpassit", "upp"):
+    for name in (
+        "static",
+        "ungrib",
+        "ics",
+        "lbcs",
+        "forecast",
+        "mpassit",
+        "upp",
+        "plots",
+    ):
         assert steps[name]["result"]["reused"] is False, name
         assert again["steps"][name]["result"]["reused"] is True, name
     assert again["steps"]["input_data"]["result"]["downloaded"] == 0
@@ -268,5 +280,18 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         assert key in stats, key
         assert low <= stats[key]["min"] and stats[key]["max"] <= high, (key, stats[key])
     assert stats[("USWRF", "surface")]["max"] <= stats[("DSWRF", "surface")]["max"]
+    # pygraf's maps of each time, which are all drawn with the Thompson
+    # microphysics and the MYNN boundary layer
+    plots = steps["plots"]["result"]
+    assert plots["run_dir"] == str(cycle / "plots") and plots["suite"] == "thompson"
+    for output, hours in zip(plots["outputs"], (0, 3, 6)):
+        assert output["forecast_hour"] == hours
+        assert output["skipped"] == {}, output["skipped"]
+        assert len(output["images"]) == 34
+        for name, image in output["images"].items():
+            assert image == str(cycle / "plots" / f"{name}_f{hours:03d}.png")
+            with Image.open(image) as png:
+                colors = png.convert("RGB").getcolors(maxcolors=1 << 20)
+                assert png.format == "PNG" and len(colors) > 20, name
     log = Path(ugwp["run_dir"], "log.atmosphere.0000.out").read_text()
     assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

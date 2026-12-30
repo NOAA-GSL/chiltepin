@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from chiltepin.agents.mpas.mesh import MeshAgent
     from chiltepin.agents.mpas.model import ModelAgent
     from chiltepin.agents.mpas.mpassit import MPASSITAgent
+    from chiltepin.agents.plots import PlotAgent
     from chiltepin.agents.upp import UPPAgent
     from chiltepin.agents.wps import WPSAgent
 
@@ -114,9 +115,10 @@ class _ExperimentBehavior:
 
     ``run_experiment()`` makes a mesh, stages and ungribs its input data, makes
     the mesh's static fields, the initial and lateral boundary conditions, runs
-    the forecast, interpolates it with MPASSIT and, with a UPP agent, writes
-    GRIB2 files from it, by calling the actions of the mesh, input data, WPS,
-    model, MPASSIT and UPP agents, whose handles the agent is launched with.
+    the forecast, interpolates it with MPASSIT, with a UPP agent, writes
+    GRIB2 files from it, and, with a plot agent too, draws maps of them, by
+    calling the actions of the mesh, input data, WPS, model, MPASSIT, UPP and
+    plot agents, whose handles the agent is launched with.
     """
 
     def __init__(
@@ -127,6 +129,7 @@ class _ExperimentBehavior:
         model_agent: "Handle[ModelAgent]",
         mpassit_agent: "Handle[MPASSITAgent]",
         upp_agent: "Handle[UPPAgent] | None" = None,
+        plot_agent: "Handle[PlotAgent] | None" = None,
     ):
         """Initialize the MPAS experiment behavior.
 
@@ -139,13 +142,27 @@ class _ExperimentBehavior:
         upp_agent : Handle, optional
             A handle to a launched ``UPPAgent``, which runs the step after
             MPASSIT's. Without one, the experiment ends with MPASSIT.
+        plot_agent : Handle, optional
+            A handle to a launched ``PlotAgent``, which draws maps of UPP's
+            files after UPP's step. Without one, the experiment ends with UPP.
+
+        Raises
+        ------
+        ValueError
+            If it is given a ``plot_agent`` without a ``upp_agent``, whose
+            files the maps are drawn from.
         """
+        if plot_agent is not None and upp_agent is None:
+            raise ValueError(
+                "A plot_agent draws maps of UPP's files, so it needs a upp_agent"
+            )
         self.mesh_agent = mesh_agent
         self.input_data_agent = input_data_agent
         self.wps_agent = wps_agent
         self.model_agent = model_agent
         self.mpassit_agent = mpassit_agent
         self.upp_agent = upp_agent
+        self.plot_agent = plot_agent
         # Runs of one cycle's experiment wait for each other
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -337,7 +354,8 @@ class _ExperimentBehavior:
         done; on a regional mesh, the lateral boundary conditions once the
         initial conditions are made; the forecast once its conditions are; and
         MPASSIT's interpolation of the forecast to a regular grid once it is
-        done.
+        done; with a UPP agent, UPP's GRIB2 files once MPASSIT's are written;
+        and, with a plot agent, maps of them once they are.
         A step that needs a step that failed, or was skipped, is skipped, and
         the others run to their end. A cancelled run starts no more steps, and
         leaves the running ones to finish in their agents, since their Parsl
@@ -347,13 +365,13 @@ class _ExperimentBehavior:
 
         The experiment's directory has the mesh in ``meshes/<name>``, with its
         static fields beside it, which are made once for the experiment, by a
-        run in ``meshes/<name>/static``, and MPAS, WPS, MPASSIT and UPP in
-        ``tools``. The cycle's directory, ``<cycle>``, has the input data, in
-        ``ics``, ``lbcs`` and ``input_data.json``, and the runs of ``ungrib``,
-        ``make_ics``, ``make_lbcs``, ``forecast``, ``mpassit`` and ``upp``.
-        ``<cycle>/experiment.log``
-        logs each step's events as they happen, and each run adds its lines to
-        it. ``<cycle>/experiment.json``, the manifest, records the spec and
+        run in ``meshes/<name>/static``, and MPAS, WPS, MPASSIT, UPP and the
+        maps' layers in ``tools``. The cycle's directory, ``<cycle>``, has the
+        input data, in ``ics``, ``lbcs`` and ``input_data.json``, and the runs
+        of ``ungrib``, ``make_ics``, ``make_lbcs``, ``forecast``, ``mpassit``,
+        ``upp`` and ``plots``. ``<cycle>/experiment.log`` logs each step's
+        events as they happen, and each run adds its lines to it.
+        ``<cycle>/experiment.json``, the manifest, records the spec and
         each step's state, the steps it needs, its arguments, and its result or
         error, of the latest run, for tools to read.
 
@@ -671,7 +689,7 @@ class _ExperimentBehavior:
                 needs=[forecast_step],
             )
             if self.upp_agent is not None:
-                flow.step(
+                upp_step = flow.step(
                     "upp",
                     self.upp_agent.run_upp,
                     lambda mpassit: (
@@ -684,6 +702,19 @@ class _ExperimentBehavior:
                     ),
                     needs=[mpassit_step],
                 )
+                if self.plot_agent is not None:
+                    flow.step(
+                        "plots",
+                        self.plot_agent.plot_upp,
+                        lambda upp: (
+                            {
+                                "upp": upp["run_dir"],
+                                "plot_dir": str(root / "tools" / "plots"),
+                                "run_dir": str(cycle_dir / "plots"),
+                            },
+                        ),
+                        needs=[upp_step],
+                    )
             await flow.wait()
             content = manifest.finish("done")
             log.info(f"experiment of {cycle} done")
@@ -722,4 +753,8 @@ class ExperimentAgent(_ExperimentBehavior):
     upp_agent : Handle, optional
         A handle to a launched ``UPPAgent``, which runs the step after MPASSIT's.
         Without one, the experiment ends with MPASSIT.
+    plot_agent : Handle, optional
+        A handle to a launched ``PlotAgent``, which draws maps of UPP's files
+        after UPP's step, and needs a ``upp_agent``. Without one, the experiment
+        ends with UPP.
     """

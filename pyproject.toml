@@ -66,6 +66,8 @@ test = [
     # parsing with the model's answers stood in
     "chiltepin[mpas]",
     "chiltepin[llm]",
+    # The plot agent's tests draw maps of GRIB2 files they write
+    "chiltepin[plots]",
 ]
 # Packages for asking LLMs for structured answers, in any chiltepin agent. The
 # model's provider reads its own credentials from the environment, so install
@@ -88,6 +90,17 @@ mpas = [
     "shapely>=2.0",
     "pyshp>=2.3",
 ]
+# Packages the plot agent's tasks use to read UPP's GRIB2 files and draw maps
+# of them. Install them where its tasks run on the compute resource.
+plots = [
+    # ecCodes' Python binding, and its library, which its wheels hold
+    "eccodes>=2.43",
+    "eccodeslib>=2.43",
+    "numpy>=1.24",
+    "matplotlib>=3.8",
+    "cartopy>=0.24",
+    "shapely>=2.0",
+]
 docs = [
     "sphinx==7.1.2",
     "sphinx-rtd-theme==1.3.0rc1",
@@ -109,6 +122,8 @@ where = ["src"]
 [tool.setuptools.package-data]
 # The input data agent's catalog of sources and stores
 "chiltepin.agents.data" = ["catalog.yaml"]
+# The plot agent's maps
+"chiltepin.agents.plots" = ["maps.yaml"]
 # The WPS agent's CMake settings for each Fortran compiler
 "chiltepin.agents.wps" = ["cmake/*.cmake", "cmake/compilers/*.cmake"]
 

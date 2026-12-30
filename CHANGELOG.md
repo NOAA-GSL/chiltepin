@@ -250,6 +250,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Each run's `ungrib.json` records the WPS version, the Vtable and GRIB files it read, with
     their MD5s, and the intermediate files it made. A run of the same files, Vtable and WPS
     version is reused unless `overwrite=True`
+- **Plot Agent**: New built-in agent, `chiltepin.agents.plots.PlotAgent`, that draws maps of
+  the UPP agent's GRIB2 files, for people to look at
+  - `plot_upp` draws GSL pygraf's maps of each time, on the `compute` resource, with its
+    titles, colors, contour levels, units and overlays: 34 maps of the surface, convection,
+    clouds and upper air, such as 2 m temperature with 10 m wind barbs, composite
+    reflectivity, CAPE, helicity, cloud cover, and 500 mb vorticity with height contours.
+    The maps, and the GRIB2 numbers of their fields, are in `maps.yaml`
+  - Maps are drawn in the projection of the files' grid: Lambert conformal, polar
+    stereographic, Mercator or latitude-longitude. A map whose fields UPP did not write, such
+    as cloud cover with WSM6, is skipped, and the record says why. A run of the same UPP files,
+    drawn by the same maps and code, is reused
+  - `install_plotting` downloads the Natural Earth coastlines, borders and states the maps
+    draw on the `service` resource, and checks the `compute` resource can draw
+  - The experiment agent draws the maps as its last step, given a `plot_agent`
+- **`plots` Extra**: `chiltepin[plots]` holds the packages the plot agent's tasks use to read
+  GRIB2 files and draw maps: ecCodes and its library, numpy, matplotlib, cartopy and shapely.
+  The `test` extra includes it
 - **`mpas` and `llm` Extras**: `chiltepin[mpas]` holds the packages the mesh agent's tasks use
   to read, cut and plot meshes and to look up regions, and `chiltepin[llm]` holds instructor,
   litellm, pydantic and boto3, for asking an LLM for structured answers. The `test` extra

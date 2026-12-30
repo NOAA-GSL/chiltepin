@@ -289,9 +289,8 @@ builds stood in, except the last:
   record of their events, and the MPAS experiment agent's ``run_experiment``,
   with the step agents' handles stood in.
 * ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
-  experiment agent through launched mesh, input data, WPS, model, MPASSIT and
-  UPP agents,
-  which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
+  experiment agent through launched mesh, input data, WPS, model, MPASSIT, UPP
+  and plot agents, which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
   ``test_mpas_model_make_static.py`` does. The input data agent's ``service``
   resource downloads two 1 degree GFS files from Amazon Web Services, about
   90 MB, the WPS agent builds WPS and runs ``ungrib``, and the model agent
@@ -306,7 +305,9 @@ builds stood in, except the last:
   the test reads, and writes the GRIB2 files of each time on 2
   ranks, and the test checks every message of the ``thompson`` control file is
   written, the inputs the variable profile supplies are read, and the fields
-  made from them are physical. The test checks the log and manifest, runs the experiment again, to check every
+  made from them are physical. The plot agent downloads its map layers and
+  draws every map of each time, and the test checks each is an image. The
+  test checks the log and manifest, runs the experiment again, to check every
   step is reused, and checks an
   unstable time step is refused by the forecast step. With the model agent's
   handle it checks too few first-guess levels fail with MPAS's error, and runs
@@ -338,6 +339,21 @@ The UPP agent's tests run without ``--config``, with UPP stood in.
 * ``test_upp_mpas.py`` - The fields left out for MPAS and each microphysics,
   the control files of an install, and uwtools' UPP configuration
 * ``test_upp_agent.py`` - The agent's actions
+
+Plot Agent Tests
+----------------
+
+The plot agent's tests run without ``--config``. The ``test`` extra installs
+the ``plots`` extra, so they write small UPP files with ecCodes, on each grid
+MPASSIT can write, and draw their maps, over small stand-ins for the map
+layers. ``test_mpas_experiment.py`` draws the maps of a real forecast.
+
+* ``test_plots_specs.py`` - The maps of ``maps.yaml``, their levels, colors
+  and conversions, and the checks of the file
+* ``test_plots_draw.py`` - Finding fields in GRIB2 files, grids and their
+  projections, drawing each map, and the script the agent's task runs
+* ``test_plots_agent.py`` - The agent's actions, with its tasks stood in, and
+  its install's scripts
 
 WPS Agent Tests
 ---------------

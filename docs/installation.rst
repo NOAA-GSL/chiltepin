@@ -60,6 +60,14 @@ LLM. See :doc:`built_in_agents/mpas_mesh` for which resource needs which:
    $ pip install "chiltepin[mpas]"
    $ pip install "chiltepin[mpas,llm]"
 
+The built-in plot agent's tasks need the ``plots`` extra on its ``compute``
+resource, to read UPP's GRIB2 files and draw maps of them. See
+:doc:`built_in_agents/plots`:
+
+.. code-block:: console
+
+   $ pip install "chiltepin[plots]"
+
 Development Installation
 ------------------------
 

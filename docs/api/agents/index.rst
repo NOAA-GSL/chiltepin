@@ -11,6 +11,7 @@ For deployment instructions and examples, see :doc:`../../built_in_agents/index`
    mpas_model
    mpassit
    upp
+   plots
    mpas_experiment
    input_data
    wps
