@@ -81,3 +81,9 @@ gc-compute:
   account: ""
   walltime: "1:00:00"
   environment: *common-env
+
+# The UPP agent's compute and mpi resources also load these, which UPP's own
+# modulefiles name: its libraries, and wgrib2, which the agent uses for the
+# statistics of the GRIB2 files it writes if it is there.
+upp_environment:
+  - "module load jasper libpng zlib hdf5 netcdf-c bacio crtm g2 g2tmpl ip w3emc nemsio sigio wrf-io wgrib2"

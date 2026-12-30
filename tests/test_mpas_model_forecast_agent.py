@@ -218,7 +218,17 @@ async def test_a_regional_forecast_runs_on_mpi(
     # What the profile asks for, and of it what this install has that its default
     # streams do not write: not hfx, which they do, or nc, which their scalars hold
     assert record["stream_vars"] == _forecast.requested_variables()
-    assert streams["output"]["vars"] == ["zs", "dzs", "ter", "znt", "isltyp", "qke"]
+    # and glw and sr, which the profile has for UPP and the Registry here has
+    assert streams["output"]["vars"] == [
+        "zs",
+        "dzs",
+        "ter",
+        "znt",
+        "isltyp",
+        "qke",
+        "glw",
+        "sr",
+    ]
     assert "vars" not in streams["diagnostics"]
 
 
@@ -228,7 +238,7 @@ async def test_a_run_made_with_other_stream_variables_is_not_reused(
     seen = stand_in(monkeypatch, behavior, mpas)
     await behavior.forecast(forecast_request())
     assert (await behavior.forecast(forecast_request()))["reused"] is True
-    monkeypatch.setattr(_variables, "PROFILE", {**_variables.PROFILE, "GLW": "glw"})
+    monkeypatch.setattr(_variables, "PROFILE", {**_variables.PROFILE, "NEW": "newvar"})
     assert (await behavior.forecast(forecast_request()))["reused"] is False
     assert len(seen["task"]) == 2
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A real MPAS experiment, from a mesh to MPASSIT's files, run by an experiment agent.
+"""A real MPAS experiment, from a mesh to UPP's files, run by an experiment agent.
 
 Runs only with ``--config=<platform config>`` and ``CHILTEPIN_TEST_GEOG``, as
 ``test_mpas_model_make_static.py`` does. The experiment agent runs every step
-through launched mesh, input data, WPS, model and MPASSIT agents. The input data
+through launched mesh, input data, WPS, model, MPASSIT and UPP agents. The input data
 agent's ``service`` resource downloads two 1 degree GFS files from Amazon Web
 Services, about 90 MB, the WPS agent builds WPS and runs ``ungrib``, and the
 model agent builds MPAS, makes the static fields and the conditions, and runs
@@ -11,7 +11,8 @@ the forecasts, on the ``mpi`` resource, with 2 ranks for the initial
 conditions, 3 for the boundary conditions and 4 for the forecast, which the
 mesh is partitioned for when it is made. The MPASSIT agent builds MPASSIT,
 which needs ESMF, and interpolates each of the forecast's history times, on 2
-ranks.
+ranks. The UPP agent builds UPP, with the libraries the platform's
+``upp_environment`` loads, and writes GRIB2 files of each time, on 2 ranks.
 
 This lives in its own module because Parsl allows only one loaded configuration
 at a time.
@@ -67,6 +68,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "lbcs_ranks": 3,
         "forecast_ranks": 4,
         "mpassit_ranks": 2,
+        "upp_ranks": 2,
     }
     async with launch_mpas_experiment("experiment") as agents:
         first = await agents["experiment"].run_experiment(spec)
@@ -119,6 +121,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "lbcs",
         "forecast",
         "mpassit",
+        "upp",
     ]
     assert first["manifest"] == str(cycle / "experiment.json")
     manifest = json.loads((cycle / "experiment.json").read_text())
@@ -133,7 +136,7 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
     assert "INFO ungrib waiting for input_data" in log
     assert "INFO forecast done, reused" in log
     # Run again, every step reused what it had done
-    for name in ("static", "ungrib", "ics", "lbcs", "forecast", "mpassit"):
+    for name in ("static", "ungrib", "ics", "lbcs", "forecast", "mpassit", "upp"):
         assert steps[name]["result"]["reused"] is False, name
         assert again["steps"][name]["result"]["reused"] is True, name
     assert again["steps"]["input_data"]["result"]["downloaded"] == 0
@@ -230,5 +233,40 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         assert 0 < data["PBLH"][:].max() < 6000 and data["HFX"][:].min() > -500
         assert 1 <= data["ISLTYP"][:].min() and data["ISLTYP"][:].max() <= 16
         assert 0 <= data["SWDOWN"][:].min() and data["SWDOWN"][:].max() < 1500
+    # UPP's files of each time, on 2 ranks, with the Thompson control file
+    upp = steps["upp"]["result"]
+    assert upp["run_dir"] == str(cycle / "upp") and upp["suite"] == "thompson"
+    assert [output["time"] for output in upp["outputs"]] == [
+        output["time"] for output in mpassit["outputs"]
+    ]
+    supplied = {"GLW", "GRDFLX", "ALBSOL", "EMISS", "SEAICE", "LAI", "UDROFF"}
+    for output, hours in zip(upp["outputs"], (0, 3, 6)):
+        assert sorted(output["files"]) == ["POSTNAT", "POSTPRS", "POSTTWO"]
+        assert output["files"]["POSTTWO"] == str(
+            cycle / "upp" / f"POSTTWO.GrbF{hours:02d}"
+        )
+        # Every message of the control file, on the forecast's 55 levels
+        assert sum(output["messages"].values()) == 1683
+        # The inputs the profile supplies are read
+        assert not supplied & set(output["not_found"]), output["not_found"]
+    # The fields the supplied inputs make are physical, by their statistics
+    stats = {}
+    for line in Path(cycle / "upp" / "POSTTWO.GrbF06.stats").read_text().splitlines():
+        parts = line.split(":")
+        values = dict(part.split("=", 1) for part in parts if "=" in part)
+        stats[(parts[3], parts[4])] = {
+            key: float(values[key]) for key in ("min", "mean", "max")
+        }
+    for key, low, high in (
+        (("DLWRF", "surface"), 100, 500),
+        (("ULWRF", "surface"), 150, 700),
+        (("GFLUX", "surface"), -400, 400),
+        (("ICEC", "surface"), 0, 1),
+        (("LAI", "surface"), 0, 10),
+        (("PRATE", "surface"), 0, 0.1),
+    ):
+        assert key in stats, key
+        assert low <= stats[key]["min"] and stats[key]["max"] <= high, (key, stats[key])
+    assert stats[("USWRF", "surface")]["max"] <= stats[("DSWRF", "surface")]["max"]
     log = Path(ugwp["run_dir"], "log.atmosphere.0000.out").read_text()
     assert "bl_ugwp_gwdo" in log and "ugwp_ngw_in" in log

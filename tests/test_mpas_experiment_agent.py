@@ -16,7 +16,9 @@ from chiltepin.agents.mpas.experiment import _ExperimentBehavior
 class Agents:
     """Stand-ins for the handles of the step agents, which record their calls."""
 
-    def __init__(self, tmp_path, downloaded=False, fail=None, both=False, slow=()):
+    def __init__(
+        self, tmp_path, downloaded=False, fail=None, both=False, slow=(), upp=False
+    ):
         self.calls = []
         self.events = []
         self.root = tmp_path / "experiment"
@@ -36,6 +38,7 @@ class Agents:
             }
         )
         self.mpassit_agent = self._agent({"run_mpassit": self.run_mpassit})
+        self.upp_agent = self._agent({"run_upp": self.run_upp}) if upp else None
 
     def _agent(self, actions):
         agent = type("Handle", (), {})()
@@ -88,6 +91,9 @@ class Agents:
     def run_mpassit(self, request):
         return {"run_dir": request["run_dir"], "outputs": []}
 
+    def run_upp(self, request):
+        return {"run_dir": request["run_dir"], "outputs": []}
+
     def behavior(self):
         return _ExperimentBehavior(
             self.mesh_agent,
@@ -95,6 +101,7 @@ class Agents:
             self.wps_agent,
             self.model_agent,
             self.mpassit_agent,
+            self.upp_agent,
         )
 
     def request(self, name):
@@ -481,3 +488,46 @@ async def test_an_invalid_spec_is_refused_before_any_step(tmp_path, change, mess
 async def test_a_spec_must_be_a_dict(tmp_path):
     with pytest.raises(ValueError, match="The spec must be a dict, got list"):
         await Agents(tmp_path).behavior().run_experiment([])
+
+
+# UPP
+
+
+async def test_with_a_upp_agent_upp_writes_from_mpassit_s_files(tmp_path):
+    agents = Agents(tmp_path, upp=True)
+    result = await agents.behavior().run_experiment(spec_for(agents, upp_ranks=3))
+    cycle = agents.root / "2024060112"
+    (upp,) = agents.request("run_upp")
+    assert upp == {
+        "mpassit": str(cycle / "mpassit"),
+        "upp_dir": str(agents.root / "tools" / "upp"),
+        "run_dir": str(cycle / "upp"),
+        "ranks": 3,
+    }
+    assert result["steps"]["upp"]["needs"] == ["mpassit"]
+    assert result["steps"]["upp"]["state"] == "done"
+    # It runs last, and needs no partition of the mesh
+    assert agents.events[-2:] == ["run_upp start", "run_upp end"]
+    (mesh, _) = agents.request("generate_mesh")
+    assert 3 not in mesh["ranks"]
+
+
+async def test_upp_runs_on_one_rank_by_default(tmp_path):
+    agents = Agents(tmp_path, upp=True)
+    await agents.behavior().run_experiment(spec_for(agents))
+    (upp,) = agents.request("run_upp")
+    assert upp["ranks"] == 1
+
+
+async def test_without_a_upp_agent_the_experiment_ends_with_mpassit(tmp_path):
+    agents = Agents(tmp_path)
+    result = await agents.behavior().run_experiment(spec_for(agents))
+    assert "upp" not in result["steps"]
+    with pytest.raises(ValueError, match="upp_ranks is for an experiment agent"):
+        await agents.behavior().run_experiment(spec_for(agents, upp_ranks=2))
+
+
+async def test_upp_ranks_are_a_positive_integer(tmp_path):
+    agents = Agents(tmp_path, upp=True)
+    with pytest.raises(ValueError, match="upp_ranks must be a positive integer"):
+        await agents.behavior().run_experiment(spec_for(agents, upp_ranks=0))

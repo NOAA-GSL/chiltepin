@@ -163,6 +163,30 @@ _SUITE_MICROPHYSICS = {
 _THOMPSON = ("mp_thompson", "mp_thompson_aerosols")
 
 
+def microphysics(namelist: dict[str, Any]) -> str:
+    """Return the microphysics scheme a forecast runs.
+
+    Parameters
+    ----------
+    namelist : dict
+        The forecast's namelist options, with its ``config_physics_suite``
+
+    Returns
+    -------
+    str
+        ``config_microp_scheme``, or the suite's scheme if it is ``"suite"``, or
+        an empty string if the suite is not one the agent knows. A namelist
+        without a suite, as forecasts made before the agent set it have, runs
+        MPAS's default namelist's, ``mesoscale_reference``.
+    """
+    physics = namelist.get("physics", {})
+    scheme = physics.get("config_microp_scheme", "suite")
+    if scheme == "suite":
+        suite = physics.get("config_physics_suite", PHYSICS_SUITES[0])
+        scheme = _SUITE_MICROPHYSICS.get(suite, "")
+    return str(scheme)
+
+
 def uses_thompson(namelist: dict[str, Any]) -> bool:
     """Return whether a forecast's microphysics is Thompson's, which reads its tables.
 
@@ -174,14 +198,9 @@ def uses_thompson(namelist: dict[str, Any]) -> bool:
     Returns
     -------
     bool
-        Whether ``config_microp_scheme``, or the suite's if it is ``"suite"``,
-        is a Thompson scheme
+        Whether ``microphysics()`` is a Thompson scheme
     """
-    physics = namelist.get("physics", {})
-    scheme = physics.get("config_microp_scheme", "suite")
-    if scheme == "suite":
-        scheme = _SUITE_MICROPHYSICS.get(physics.get("config_physics_suite"), "")
-    return scheme in _THOMPSON
+    return microphysics(namelist) in _THOMPSON
 
 
 def has_thompson_tables(share: str) -> bool:

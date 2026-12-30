@@ -88,6 +88,34 @@ def test_the_profile_is_the_release_one():
     assert _variables.PROFILE is _variables.RELEASE
 
 
+def test_the_profile_has_the_inputs_upp_would_read_as_zero():
+    # Not in RRFS2's lists, each the MPAS variable of the same meaning and units
+    assert {
+        name: _variables.PROFILE[name]
+        for name in (
+            "GLW",
+            "GRDFLX",
+            "ALBSOL",
+            "EMISS",
+            "SEAICE",
+            "LAI",
+            "UDROFF",
+            "RAINCV",
+            "SR",
+        )
+    } == {
+        "GLW": "glw",
+        "GRDFLX": "grdflx",
+        "ALBSOL": "sfc_albedo",
+        "EMISS": "sfc_emiss",
+        "SEAICE": "xice",
+        "LAI": "lai",
+        "UDROFF": "udrunoff",
+        "RAINCV": "raincv",
+        "SR": "sr",
+    }
+
+
 def test_the_variables_a_profile_asks_for():
     assert _variables.requested()[:3] == ["zs", "dzs", "ter"]
     assert {"hfx", "znt", "isltyp", "qke", "nc", "rainncv", "olrtoa"} <= set(
@@ -213,7 +241,9 @@ def test_the_candidates_are_what_upp_reads_that_the_registry_has_by_name(tmp_pat
     assert _variables.candidates(registry, {"HFX"}, set()) == []
 
 
-def test_the_review_prints_the_candidates(tmp_path, capsys):
+def test_the_review_prints_the_candidates(tmp_path, capsys, monkeypatch):
+    # Not the release profile, which has GLW
+    monkeypatch.setattr(_variables, "PROFILE", {"HFX": "hfx"})
     registry = write_registry(tmp_path)
     source = tmp_path / "INITPOST_MPAS.F"
     source.write_text("VarName='GLW'\nVarName='HFX'\nVarName='Q2'\n")

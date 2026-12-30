@@ -52,7 +52,8 @@ BASE = ("zs", "dzs", "ter")
 
 # A profile maps the WRF name UPP reads to the MPAS variable that is that field.
 # The release one is for MPAS as it is released, and names what UPP reads that a
-# release has, mapped as RRFS2's MPASSIT lists map them.
+# release has. Most rows are mapped as RRFS2's MPASSIT lists map them. The last
+# ones, marked, are not in RRFS2's lists.
 RELEASE = {
     # Precipitation, reflectivity and radiation diagnostics
     "RAINNCV": "rainncv",
@@ -93,6 +94,21 @@ RELEASE = {
     "CLDFRA_BL": "cldfrac_bl",
     "QKE": "qke",
     "EL_PBL": "el_pbl",
+    # Not in RRFS2's lists. Each is the MPAS variable of the same meaning and
+    # units, which UPP's outputs of the surface radiation and heat fluxes, sea
+    # ice, leaf area index, runoff, the precipitation rate, the frozen fraction
+    # and the visibility need, and which UPP otherwise reads as zero. The UPP
+    # agent's docs give the choices made among MPAS's variables, which no one who
+    # knows UPP's physics has checked
+    "GLW": "glw",
+    "GRDFLX": "grdflx",
+    "ALBSOL": "sfc_albedo",
+    "EMISS": "sfc_emiss",
+    "SEAICE": "xice",
+    "LAI": "lai",
+    "UDROFF": "udrunoff",
+    "RAINCV": "raincv",
+    "SR": "sr",
 }
 
 # The profile in use

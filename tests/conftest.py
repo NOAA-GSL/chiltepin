@@ -272,12 +272,14 @@ def launch_model_agent(config_file, mesh_test_directory):
 def launch_mpas_experiment(config_file, mesh_test_directory):
     """Return a function that launches an MPAS ExperimentAgent and its step agents.
 
-    One manager launches the mesh, input data, WPS, model and MPASSIT agents,
-    each with the platform's resources its tasks run on, and an
+    One manager launches the mesh, input data, WPS, model, MPASSIT and UPP
+    agents, each with the platform's resources its tasks run on, and an
     ExperimentAgent with their handles, since Parsl allows one loaded
-    configuration at a time. The launch gives a dict of the handles:
-    ``experiment``, ``mesh``, ``data``, ``wps``, ``model`` and ``mpassit``. Each agent has its own run directory, named after
-    the launch's ``tag``, in ``mesh_test_directory``.
+    configuration at a time. The UPP agent's ``compute`` and ``mpi`` resources
+    also load the platform's ``upp_environment``, the libraries UPP needs. The
+    launch gives a dict of the handles: ``experiment``, ``mesh``, ``data``,
+    ``wps``, ``model``, ``mpassit`` and ``upp``. Each agent has its own run
+    directory, named after the launch's ``tag``, in ``mesh_test_directory``.
     """
     import chiltepin.configure
     from chiltepin import AgentRuntime, Workflow
@@ -288,6 +290,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
         ModelAgent,
         MPASSITAgent,
     )
+    from chiltepin.agents.upp import UPPAgent
     from chiltepin.agents.wps import WPSAgent
 
     directory = mesh_test_directory
@@ -297,13 +300,15 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
         platform = chiltepin.configure.parse_file(config_file)
         src = Path(__file__).parent.parent.resolve() / "src"
 
-        def resources(*names):
+        def resources(*names, extra=()):
             chosen = {}
             for name in names:
                 resource = dict(platform[name])
                 resource["environment"] = list(resource.get("environment", [])) + [
                     f"export PYTHONPATH={src}${{PYTHONPATH:+:$PYTHONPATH}}"
                 ]
+                if name in ("compute", "mpi"):
+                    resource["environment"] += list(extra)
                 chosen[name] = resource
             return chosen
 
@@ -315,12 +320,14 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
             runtime = AgentRuntime(workflow)
             async with await runtime.manager() as manager:
 
-                async def start(name, agent, names, **kwargs):
+                async def start(name, agent, names, extra=(), **kwargs):
                     return await manager.launch(
                         agent,
                         executor="agent-executor",
                         kwargs=kwargs,
-                        agent_workflow_config=resources(*names) if names else None,
+                        agent_workflow_config=resources(*names, extra=extra)
+                        if names
+                        else None,
                         agent_workflow_run_dir=str(
                             directory / f"agent-runinfo-{tag}-{name}"
                         ),
@@ -341,6 +348,12 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                     "mpassit": await start(
                         "mpassit", MPASSITAgent, ("service", "compute", "mpi")
                     ),
+                    "upp": await start(
+                        "upp",
+                        UPPAgent,
+                        ("service", "compute", "mpi"),
+                        extra=platform.get("upp_environment", []),
+                    ),
                 }
                 agents["experiment"] = await start(
                     "experiment",
@@ -351,6 +364,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                     wps_agent=agents["wps"],
                     model_agent=agents["model"],
                     mpassit_agent=agents["mpassit"],
+                    upp_agent=agents["upp"],
                 )
                 yield agents
 
