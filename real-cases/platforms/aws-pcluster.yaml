@@ -14,7 +14,11 @@
 # - nodes_per_block: the most nodes one job of the resource gets. The mpi
 #   resource's must hold the largest step, the forecast's ranks.
 # - max_mpi_apps: how many MPI runs share the mpi resource's nodes at once.
-#   MPASSIT and UPP run one per hour, 49 for the 48 hour case.
+#   MPASSIT and UPP run one per hour, 49 for the 48 hour case. It must be no
+#   more than the runs that fit in nodes_per_block nodes at once, since each
+#   run gets whole nodes. Parsl's MPI manager sets aside a run that does not
+#   fit, and its retries of those it set aside fail with a RecursionError
+#   (Parsl 2026.12.14), which leaves them never run.
 #
 # The cluster's Slurm has no PMIx plugin, so srun cannot start Open MPI 5.
 # The MPI runs use Open MPI's own mpiexec instead, through bin/mpiexec, which
@@ -31,9 +35,9 @@
 mpi:
   endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
   mpi: True
-  # The forecast takes both nodes. MPASSIT's 8 ranks and UPP's 16 a time fit
-  # 12 at once in them.
-  max_mpi_apps: 12
+  # Each MPI run gets whole nodes: the forecast both, and each time MPASSIT
+  # or UPP runs one, so 2 fit at once
+  max_mpi_apps: 2
   mpi_launcher: "mpiexec"
   provider: "slurm"
   cores_per_node: 96
