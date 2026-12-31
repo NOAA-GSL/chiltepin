@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run a real MPAS case from end to end: mesh, data, WPS, model, MPASSIT, UPP, maps.
+
+Launches the built-in agents with a platform's resources, and an experiment
+agent with their handles, runs the case's experiment, and prints where its maps
+are. Running a case again reuses every step it has done, so a run that fails
+or is stopped can be run again to go on from where it ended.
+
+Usage::
+
+    python run_case.py PLATFORM CASE
+
+PLATFORM is a platform configuration, such as ``platforms/aws-pcluster.yaml``,
+with ``service``, ``compute`` and ``mpi`` resources and a ``upp_environment``.
+CASE is a case file, such as ``cases/conus-12km.yaml``: the experiment's spec,
+as the experiment agent's ``run_experiment`` takes it, and the agents' launch
+settings. Relative paths in the case are taken from the case file's directory.
+Needs ``chiltepin login`` first, and chiltepin with the ``mpas`` and ``plots``
+extras in the Python that runs this, which the platform's resources run too.
+"""
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# The agents' keys of a case's agents settings, and the launch arguments each
+# takes from them
+AGENT_SETTINGS = {
+    "mesh": ("work_dir",),
+    "model": ("build_jobs", "ranks_per_node"),
+    "mpassit": ("build_jobs", "ranks_per_node"),
+    "upp": ("build_jobs", "ranks_per_node"),
+}
+# The spec's keys that are paths, made absolute from the case's directory
+PATH_KEYS = ("experiment", "geog_dir")
+
+
+def read_case(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return a case's experiment spec and its agents' settings.
+
+    Parameters
+    ----------
+    path : Path
+        The case file
+
+    Returns
+    -------
+    tuple
+        The spec, with its paths made absolute, and the agents' settings, by
+        agent, with the mesh agent's ``work_dir`` made absolute
+
+    Raises
+    ------
+    ValueError
+        If the file has keys other than ``spec`` and ``agents``, or an agent's
+        setting the agent does not take.
+    """
+    content = yaml.safe_load(path.read_text())
+    if not isinstance(content, dict) or not set(content) <= {"spec", "agents"}:
+        raise ValueError(f"{path} must have a spec and, optionally, agents")
+    base = path.parent.resolve()
+    spec = dict(content["spec"])
+    for key in PATH_KEYS:
+        if key in spec:
+            spec[key] = str((base / Path(spec[key]).expanduser()).resolve())
+    agents = {
+        name: dict(settings) for name, settings in content.get("agents", {}).items()
+    }
+    for name, settings in agents.items():
+        allowed = AGENT_SETTINGS.get(name)
+        if allowed is None or not set(settings) <= set(allowed):
+            raise ValueError(
+                f"{path}: agents.{name} must be one of {sorted(AGENT_SETTINGS)}, "
+                f"with only the settings it takes, got {settings!r}"
+            )
+    mesh = agents.setdefault("mesh", {})
+    mesh["work_dir"] = str(
+        (
+            base / Path(mesh.get("work_dir", Path(spec["experiment"]) / "mesh-work"))
+        ).resolve()
+    )
+    return spec, agents
+
+
+def summarize(result: dict[str, Any]) -> None:
+    """Print each step's state and time, and where the maps are."""
+    for name, step in result["steps"].items():
+        print(
+            f"{name:12s} {step['state']:9s} {step.get('started', '')} {step.get('finished', '')}"
+        )
+    plots = result["steps"].get("plots", {}).get("result")
+    if plots:
+        images = sum(len(output["images"]) for output in plots["outputs"])
+        print(f"\n{images} maps of {len(plots['outputs'])} times in {plots['run_dir']}")
+        skipped = {
+            name: why
+            for output in plots["outputs"]
+            for name, why in output["skipped"].items()
+        }
+        for name, why in sorted(skipped.items()):
+            print(f"  skipped {name}: {why}")
+    print(f"\nManifest: {result['manifest']}\nLog: {result['log']}")
+
+
+async def run(platform_file: Path, case_file: Path) -> int:
+    """Launch the agents and run the case's experiment.
+
+    Returns
+    -------
+    int
+        0 if the experiment is done, 1 if a step failed
+    """
+    import chiltepin.configure
+    from chiltepin import AgentRuntime, Workflow
+    from chiltepin.agents.data import InputDataAgent
+    from chiltepin.agents.mpas import (
+        ExperimentAgent,
+        MeshAgent,
+        ModelAgent,
+        MPASSITAgent,
+    )
+    from chiltepin.agents.plots import PlotAgent
+    from chiltepin.agents.upp import UPPAgent
+    from chiltepin.agents.wps import WPSAgent
+
+    spec, settings = read_case(case_file)
+    platform = chiltepin.configure.parse_file(str(platform_file))
+    root = Path(spec["experiment"])
+    runinfo = root / "runinfo"
+    runinfo.mkdir(parents=True, exist_ok=True)
+
+    def resources(
+        *names: str, extra: list[str] | tuple[str, ...] = ()
+    ) -> dict[str, Any]:
+        chosen = {}
+        for name in names:
+            resource = dict(platform[name])
+            if name in ("compute", "mpi"):
+                resource["environment"] = list(resource.get("environment", [])) + list(
+                    extra
+                )
+            chosen[name] = resource
+        return chosen
+
+    workflow = Workflow(
+        {"agent-executor": {"provider": "localhost", "max_workers_per_node": 8}},
+        run_dir=str(runinfo / "controller"),
+    )
+    with workflow:
+        runtime = AgentRuntime(workflow)
+        async with await runtime.manager() as manager:
+
+            async def start(name, agent, names, extra=(), **kwargs):
+                return await manager.launch(
+                    agent,
+                    executor="agent-executor",
+                    kwargs={**settings.get(name, {}), **kwargs},
+                    agent_workflow_config=resources(*names, extra=extra)
+                    if names
+                    else None,
+                    agent_workflow_run_dir=str(runinfo / name),
+                )
+
+            upp_env = platform.get("upp_environment", [])
+            handles = {
+                "mesh_agent": await start("mesh", MeshAgent, ("service", "compute")),
+                "input_data_agent": await start("data", InputDataAgent, ("service",)),
+                "wps_agent": await start("wps", WPSAgent, ("service", "compute")),
+                "model_agent": await start(
+                    "model", ModelAgent, ("service", "compute", "mpi")
+                ),
+                "mpassit_agent": await start(
+                    "mpassit", MPASSITAgent, ("service", "compute", "mpi")
+                ),
+                "upp_agent": await start(
+                    "upp", UPPAgent, ("service", "compute", "mpi"), extra=upp_env
+                ),
+                "plot_agent": await start("plots", PlotAgent, ("service", "compute")),
+            }
+            experiment = await start("experiment", ExperimentAgent, (), **handles)
+            started = time.monotonic()
+            print(f"Running {case_file.name} in {root}", flush=True)
+            try:
+                result = await experiment.run_experiment(spec)
+            except RuntimeError as e:
+                print(
+                    f"\nThe experiment failed after {time.monotonic() - started:.0f} s:\n{e}"
+                )
+                manifest = root / spec["cycle"] / "experiment.json"
+                if manifest.is_file():
+                    summarize(
+                        {
+                            **json.loads(manifest.read_text()),
+                            "manifest": str(manifest),
+                            "log": str(manifest.with_name("experiment.log")),
+                        }
+                    )
+                return 1
+            print(f"\nDone in {time.monotonic() - started:.0f} s\n")
+            summarize(result)
+            return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("platform", type=Path, help="platform configuration")
+    parser.add_argument("case", type=Path, help="case file")
+    args = parser.parse_args(argv)
+    return asyncio.run(run(args.platform, args.case))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

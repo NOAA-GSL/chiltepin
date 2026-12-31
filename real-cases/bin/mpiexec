@@ -1,0 +1,68 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run Parsl's MPI command with Open MPI's own mpiexec.
+#
+# Parsl's "mpiexec" launcher writes MPICH's flags:
+#
+#     mpiexec -n N -ppn P -hosts a,b PROGRAM ARGS...
+#
+# Open MPI 5 does not take -ppn or -hosts, so this runs the real mpiexec, the
+# first on PATH after this script's directory, as:
+#
+#     mpiexec -n N --host a:P,b:P --map-by ppr:P:node:OVERSUBSCRIBE
+#         --bind-to core PROGRAM ARGS...
+#
+# Parsl's Slurm jobs run one worker a node, so Slurm gives Open MPI one slot a
+# node, and it would place no more than one rank on each. OVERSUBSCRIBE lets
+# it place P, on the cores the job has, and --bind-to core gives each rank a
+# core of its own, which Open MPI otherwise leaves out when it oversubscribes.
+#
+# For clusters whose Slurm cannot start Open MPI 5 with srun, as one without
+# Slurm's PMIx plugin. Inside a Slurm job, Open MPI starts its daemons on the
+# job's other nodes itself, with srun --mpi=none. Any other arguments are
+# passed on as they are. CHILTEPIN_MPIEXEC names the real mpiexec, if set.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+real=${CHILTEPIN_MPIEXEC:-}
+if [[ -z $real ]]; then
+    # The first mpiexec on PATH that is not this one
+    IFS=: read -r -a dirs <<< "$PATH"
+    for dir in "${dirs[@]}"; do
+        [[ -z $dir ]] && continue
+        resolved=$(cd "$dir" 2>/dev/null && pwd) || continue
+        if [[ $resolved != "$here" && -x $dir/mpiexec ]]; then
+            real=$dir/mpiexec
+            break
+        fi
+    done
+fi
+if [[ -z $real ]]; then
+    echo "mpiexec wrapper: no other mpiexec is on PATH" >&2
+    exit 127
+fi
+
+ranks="" per_node="" hosts=""
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -n | -np) ranks=$2; shift 2 ;;
+        -ppn) per_node=$2; shift 2 ;;
+        -hosts) hosts=$2; shift 2 ;;
+        *) break ;;
+    esac
+done
+
+args=()
+[[ -n $ranks ]] && args+=(-n "$ranks")
+if [[ -n $hosts ]]; then
+    slots=()
+    IFS=, read -r -a names <<< "$hosts"
+    for name in "${names[@]}"; do
+        slots+=("$name${per_node:+:$per_node}")
+    done
+    args+=(--host "$(IFS=,; echo "${slots[*]}")")
+fi
+[[ -n $per_node ]] && args+=(--map-by "ppr:$per_node:node:OVERSUBSCRIBE" --bind-to core)
+
+exec "$real" "${args[@]}" "$@"

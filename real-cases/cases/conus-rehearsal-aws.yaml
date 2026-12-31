@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The 12 km CONUS case at 60 km and for 6 hours, on the same domain, with the
+# same physics and hourly output, to rehearse the case on AWS: on one node of
+# 96 cores for each MPI step, with the GEOG data where the 12 km case reads it,
+# so it is downloaded once. About 6,700 cells.
+spec:
+  experiment: ../runs/conus-rehearsal-aws
+  cycle: "2024060112"
+  mesh:
+    resolution: 60km
+    name: conus-60km
+    regional:
+      project_hexes:
+        center_lat: 38.5
+        center_lon: -97.5
+        extent_x_km: 5800
+        extent_y_km: 3600
+    plot: true
+  input_data:
+    source: GFS
+    grid: 1p00
+    stores: [aws]
+  # A directory without the GEOG data gets it downloaded, about 30 GB
+  geog_dir: /scratch1/geog
+  length_hours: 6
+  lbc_interval_hours: 3
+  history_interval_hours: 1
+  diagnostics_interval_hours: 1
+  physics_suite: mesoscale_reference
+  ics_ranks: 24
+  lbcs_ranks: 24
+  forecast_ranks: 48
+  mpassit_ranks: 4
+  upp_ranks: 4
+agents:
+  model:
+    build_jobs: 16
+    ranks_per_node: 96
+  mpassit:
+    build_jobs: 16
+    ranks_per_node: 96
+  upp:
+    build_jobs: 16
+    ranks_per_node: 96

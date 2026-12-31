@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# AWS ParallelCluster, with Slurm, and spack-stack installed as in the tests'
+# docker cluster, at /scratch1/spack-stack/envs/unified-env. Every resource's
+# tasks go through the Globus Compute endpoint "chiltepin", on the head node,
+# which gets each resource's settings and starts its Slurm jobs. Its UUID
+# replaces ENDPOINT_UUID in each resource. One queue, "compute",
+# of m8i.48xlarge nodes: 96 physical cores each, since its 192 vCPUs are 2
+# hyperthreads a core, and MPAS, MPASSIT and UPP run one rank a core. The head
+# node runs the agents and the service resource.
+#
+# For other instances: cores_per_node is their physical cores, 192 for
+# c7a.48xlarge and hpc7a.96xlarge, and the cases' ranks_per_node matches it.
+# - nodes_per_block: the most nodes one job of the resource gets. The mpi
+#   resource's must hold the largest step, the forecast's ranks.
+# - max_mpi_apps: how many MPI runs share the mpi resource's nodes at once.
+#   MPASSIT and UPP run one per hour, 49 for the 48 hour case.
+#
+# The cluster's Slurm has no PMIx plugin, so srun cannot start Open MPI 5.
+# The MPI runs use Open MPI's own mpiexec instead, through bin/mpiexec, which
+# the environment puts first on PATH. It turns the MPICH flags of Parsl's
+# mpiexec launcher into Open MPI's. Once Slurm has PMIx, mpi_launcher can be
+# "srun" and the PATH line can go.
+#
+# The service resource downloads the GFS data, the GEOG data, Natural Earth's
+# map layers and the tools' sources, so it needs internet access. It runs on
+# the head node, where the endpoint is, so a download does not start a whole
+# compute node. For it to
+# run on the compute queue instead, give it the compute resource's Slurm
+# settings, with cores_per_node 1 and exclusive False.
+mpi:
+  endpoint: "ENDPOINT_UUID"
+  mpi: True
+  # The forecast takes both nodes. MPASSIT's 8 ranks and UPP's 16 a time fit
+  # 12 at once in them.
+  max_mpi_apps: 12
+  mpi_launcher: "mpiexec"
+  provider: "slurm"
+  cores_per_node: 96
+  nodes_per_block: 2
+  exclusive: True
+  partition: "compute"
+  account: ""
+  walltime: "12:00:00"
+  environment: &common-env
+    - "source /usr/share/lmod/lmod/init/bash"
+    - "module use /scratch1/spack-stack/envs/unified-env/modules/Core"
+    - "module load stack-gcc"
+    - "module load stack-openmpi"
+    - "module load cmake"
+    - "module load netcdf-fortran"
+    - "module load parallel-netcdf"
+    # spack-stack's esmf module puts its own Python first on PATH and its
+    # packages on PYTHONPATH, which keep the workflow's Python from importing
+    # numpy, so PYTHONPATH is put back
+    - "_chiltepin_pythonpath=$PYTHONPATH"
+    - "module load esmf"
+    - "export PYTHONPATH=$_chiltepin_pythonpath"
+    - "export CHILTEPIN_MPIF90=$MPIF90"
+    # Parsl's mpiexec commands, in Open MPI's flags
+    - "export PATH=/scratch1/chiltepin/real-cases/bin:$PATH"
+service:
+  endpoint: "ENDPOINT_UUID"
+  mpi: False
+  provider: "localhost"
+  environment: *common-env
+compute:
+  endpoint: "ENDPOINT_UUID"
+  mpi: False
+  provider: "slurm"
+  # The builds, the mesh's tools and the maps, a task a core
+  cores_per_node: 96
+  nodes_per_block: 1
+  exclusive: True
+  partition: "compute"
+  account: ""
+  walltime: "6:00:00"
+  environment: *common-env
+# The UPP agent's compute and mpi resources also load these, which UPP's own
+# modulefiles name: its libraries, and wgrib2, which the agent uses for the
+# statistics of the GRIB2 files it writes if it is there.
+upp_environment:
+  - "module load jasper libpng zlib hdf5 netcdf-c bacio crtm g2 g2tmpl ip w3emc nemsio sigio wrf-io wgrib2"

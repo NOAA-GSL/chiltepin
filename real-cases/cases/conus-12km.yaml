@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A 48 hour forecast on a 12 km regional mesh over the contiguous US, with the
+# mesoscale_reference suite (WSM6 microphysics), hourly output, and pygraf's
+# maps of every hour. About 167,000 cells. Relative paths are from this file's
+# directory, so the run is in real-cases/runs, on /scratch1 on AWS.
+#
+# The ranks and ranks_per_node are for nodes of 96 physical cores, such as
+# m8i.48xlarge or c8i.48xlarge: the forecast on 2 nodes, about 870 cells a rank.
+# For nodes of 192, such as c7a.48xlarge or hpc7a.96xlarge, set ranks_per_node
+# to 192, and the forecast can have 384 ranks on the same 2 nodes.
+spec:
+  experiment: ../runs/conus-12km
+  # The forecast's start. GFS on AWS goes back to 2021.
+  cycle: "2024060112"
+  mesh:
+    resolution: 12km
+    name: conus-12km
+    regional:
+      # A Lambert conformal rectangle about the center of the contiguous US,
+      # with room around it for the boundary cells, which the maps leave out
+      project_hexes:
+        center_lat: 38.5
+        center_lon: -97.5
+        extent_x_km: 5800
+        extent_y_km: 3600
+    plot: true
+  input_data:
+    source: GFS
+    grid: 0p25
+    stores: [aws]
+  # The GEOG data. A directory without it gets it downloaded, about 30 GB.
+  geog_dir: /scratch1/geog
+  length_hours: 48
+  lbc_interval_hours: 3
+  history_interval_hours: 1
+  diagnostics_interval_hours: 1
+  physics_suite: mesoscale_reference
+  ics_ranks: 96
+  lbcs_ranks: 96
+  forecast_ranks: 192
+  mpassit_ranks: 8
+  upp_ranks: 16
+agents:
+  model:
+    build_jobs: 16
+    ranks_per_node: 96
+  mpassit:
+    build_jobs: 16
+    ranks_per_node: 96
+  upp:
+    build_jobs: 16
+    ranks_per_node: 96

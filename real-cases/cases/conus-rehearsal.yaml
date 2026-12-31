@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The 12 km CONUS case at 60 km and for 6 hours, on the same domain, with the
+# same physics and hourly output, to rehearse the case on a small cluster, such
+# as the docker one of the tests (nodes of 8 cores). About 6,700 cells.
+spec:
+  experiment: ../runs/conus-rehearsal
+  cycle: "2024060112"
+  mesh:
+    resolution: 60km
+    name: conus-60km
+    regional:
+      project_hexes:
+        center_lat: 38.5
+        center_lon: -97.5
+        extent_x_km: 5800
+        extent_y_km: 3600
+    plot: true
+  input_data:
+    source: GFS
+    grid: 1p00
+    stores: [aws]
+  geog_dir: /home/admin/geog-probe/mpas_static
+  length_hours: 6
+  lbc_interval_hours: 3
+  history_interval_hours: 1
+  diagnostics_interval_hours: 1
+  physics_suite: mesoscale_reference
+  ics_ranks: 4
+  lbcs_ranks: 4
+  forecast_ranks: 8
+  mpassit_ranks: 2
+  upp_ranks: 2
+agents:
+  model:
+    ranks_per_node: 8
+  mpassit:
+    ranks_per_node: 8
+  upp:
+    ranks_per_node: 8
