@@ -14,6 +14,7 @@ For API documentation, see :doc:`../api/agents/index`.
    mpas_model
    mpassit
    upp
+   plots
    mpas_experiment
    input_data
    wps

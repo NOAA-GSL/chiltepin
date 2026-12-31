@@ -272,13 +272,13 @@ def launch_model_agent(config_file, mesh_test_directory):
 def launch_mpas_experiment(config_file, mesh_test_directory):
     """Return a function that launches an MPAS ExperimentAgent and its step agents.
 
-    One manager launches the mesh, input data, WPS, model, MPASSIT and UPP
+    One manager launches the mesh, input data, WPS, model, MPASSIT, UPP and plot
     agents, each with the platform's resources its tasks run on, and an
     ExperimentAgent with their handles, since Parsl allows one loaded
     configuration at a time. The UPP agent's ``compute`` and ``mpi`` resources
     also load the platform's ``upp_environment``, the libraries UPP needs. The
     launch gives a dict of the handles: ``experiment``, ``mesh``, ``data``,
-    ``wps``, ``model``, ``mpassit`` and ``upp``. Each agent has its own run
+    ``wps``, ``model``, ``mpassit``, ``upp`` and ``plots``. Each agent has its own run
     directory, named after the launch's ``tag``, in ``mesh_test_directory``.
     """
     import chiltepin.configure
@@ -290,6 +290,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
         ModelAgent,
         MPASSITAgent,
     )
+    from chiltepin.agents.plots import PlotAgent
     from chiltepin.agents.upp import UPPAgent
     from chiltepin.agents.wps import WPSAgent
 
@@ -354,6 +355,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                         ("service", "compute", "mpi"),
                         extra=platform.get("upp_environment", []),
                     ),
+                    "plots": await start("plots", PlotAgent, ("service", "compute")),
                 }
                 agents["experiment"] = await start(
                     "experiment",
@@ -365,6 +367,7 @@ def launch_mpas_experiment(config_file, mesh_test_directory):
                     model_agent=agents["model"],
                     mpassit_agent=agents["mpassit"],
                     upp_agent=agents["upp"],
+                    plot_agent=agents["plots"],
                 )
                 yield agents
 

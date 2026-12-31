@@ -1,0 +1,574 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The maps the plot agent draws from UPP's GRIB2 files, and the fields they read.
+#
+# The maps, their contour levels, colors, units and overlays are those of GSL's
+# pygraf (https://github.com/NOAA-GSL/pygraf, adb_graphics/default_specs.yml and
+# adb_graphics/specs.py, at 93f8d52), copyright (c) NOAA-GSL, under the MIT
+# license. pygraf takes two of its colormaps from MetPy's color tables,
+# copyright (c) 2008-2025, MetPy Developers, under the BSD 3-Clause license,
+# whose colors are written out here: NWSReflectivity, for reflectivity, and
+# ir_rgbv, for the PBL height.
+#
+# fields: what each field is, as the GRIB2 file it is in, POSTTWO or POSTPRS,
+#   and the ecCodes keys of its message. The keys are GRIB2's numbers, which do
+#   not change with ecCodes' tables. The comment is wgrib2's name.
+# winds: the u and v fields of the wind barbs at a level.
+# maps: one image each, named <pygraf's variable>_<pygraf's level>:
+#   field, or vector: the field shaded, or the speed of a wind's u and v
+#   minus: a field subtracted from it, in its own units, before convert
+#   convert: a conversion of its units, from _specs.CONVERSIONS
+#   title, unit: the map's title, and the unit after the conversion
+#   levels: the contour levels shaded, a list, or {arange: [start, stop, step]},
+#     or {ranges: [[start, stop, step], ...]}, numpy's arange of each, joined
+#   ticks: the colorbar's labels, as pygraf's ticks: every N from the first
+#     level if positive, every level if 0, or every -N-th level if negative
+#   colors: one more than the levels, the first for values below them and the
+#     last for those above: pieces of matplotlib colormaps, {cmap, n, index,
+#     repeat}, the colors at index, or at range [start, stop, step], of the
+#     colormap resampled to n colors, each repeated repeat times, or {hex}
+#   wind: barbs of a wind of winds, in knots
+#   contours, hatches: other fields drawn on it, each with a field, convert,
+#     levels, and optional title and unit, for the title on the right. A
+#     contour has colors and linewidths, and labels, by default true. A hatch
+#     hatches the values between its two levels with its hatch.
+
+fields:
+  # Surface and near-surface fields, of POSTTWO
+  tmp_2m: # TMP:2 m above ground
+    file: POSTTWO
+    keys: &tmp {discipline: 0, parameterCategory: 0, parameterNumber: 0, typeOfFirstFixedSurface: 103, level: 2}
+  dpt_2m: # DPT:2 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 0, parameterNumber: 6, typeOfFirstFixedSurface: 103, level: 2}
+  rh_2m: # RH:2 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 1, typeOfFirstFixedSurface: 103, level: 2}
+  ugrd_10m: # UGRD:10 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 2, parameterNumber: 2, typeOfFirstFixedSurface: 103, level: 10}
+  vgrd_10m: # VGRD:10 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 2, parameterNumber: 3, typeOfFirstFixedSurface: 103, level: 10}
+  gust: # GUST:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 2, parameterNumber: 22, typeOfFirstFixedSurface: 1}
+  mslma: # MSLMA:mean sea level
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 3, parameterNumber: 198, typeOfFirstFixedSurface: 101}
+  pres_sfc: # PRES:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 3, parameterNumber: 0, typeOfFirstFixedSurface: 1}
+  hgt_sfc: # HGT:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 3, parameterNumber: 5, typeOfFirstFixedSurface: 1}
+  apcp: # APCP:surface:0-<hour> hour acc, the run's total
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 8, typeOfFirstFixedSurface: 1, stepType: accum, startStep: 0}
+  pwat: # PWAT:entire atmosphere (considered as a single layer)
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 3, typeOfFirstFixedSurface: 200}
+  hpbl: # HPBL:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 3, parameterNumber: 18, typeOfFirstFixedSurface: 1}
+  vis: # VIS:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 19, parameterNumber: 0, typeOfFirstFixedSurface: 1}
+  snod: # SNOD:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 11, typeOfFirstFixedSurface: 1}
+  weasd: # WEASD:surface, at the time, not the accumulation
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 13, typeOfFirstFixedSurface: 1, stepType: instant}
+  lhtfl: # LHTFL:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 0, parameterNumber: 10, typeOfFirstFixedSurface: 1}
+  shtfl: # SHTFL:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 0, parameterNumber: 11, typeOfFirstFixedSurface: 1}
+  # Convection
+  refc: # REFC:entire atmosphere (considered as a single layer)
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 16, parameterNumber: 5, typeOfFirstFixedSurface: 200}
+  refd_1km: # REFD:1000 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 16, parameterNumber: 4, typeOfFirstFixedSurface: 103, level: 1000}
+  cape_sfc: # CAPE:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 6, typeOfFirstFixedSurface: 1}
+  cape_mu: # CAPE:255-0 mb above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 6, typeOfFirstFixedSurface: 108, topLevel: 25500, bottomLevel: 0}
+  cin_sfc: # CIN:surface
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 7, typeOfFirstFixedSurface: 1}
+  hlcy_01: # HLCY:1000-0 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 8, typeOfFirstFixedSurface: 103, topLevel: 1000, bottomLevel: 0}
+  hlcy_03: # HLCY:3000-0 m above ground
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 8, typeOfFirstFixedSurface: 103, topLevel: 3000, bottomLevel: 0}
+  mxuphl_25: # MXUPHL:5000-2000 m above ground, a maximum
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 7, parameterNumber: 199, typeOfFirstFixedSurface: 103, topLevel: 5000, bottomLevel: 2000, stepType: max}
+  # Clouds
+  hgt_ceiling: # HGT:cloud ceiling
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 3, parameterNumber: 5, typeOfFirstFixedSurface: 215}
+  tcdc: # TCDC:entire atmosphere (considered as a single layer)
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 6, parameterNumber: 1, typeOfFirstFixedSurface: 200}
+  lcdc: # LCDC:low cloud layer
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 6, parameterNumber: 3, typeOfFirstFixedSurface: 214}
+  mcdc: # MCDC:middle cloud layer
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 6, parameterNumber: 4, typeOfFirstFixedSurface: 224}
+  hcdc: # HCDC:high cloud layer
+    file: POSTTWO
+    keys: {discipline: 0, parameterCategory: 6, parameterNumber: 5, typeOfFirstFixedSurface: 234}
+  # Upper air, of POSTPRS
+  hgt_250mb: # HGT:250 mb
+    file: POSTPRS
+    keys: &isobaric_hgt {discipline: 0, parameterCategory: 3, parameterNumber: 5, typeOfFirstFixedSurface: 100, level: 250}
+  ugrd_250mb: # UGRD:250 mb
+    file: POSTPRS
+    keys: &isobaric_ugrd {discipline: 0, parameterCategory: 2, parameterNumber: 2, typeOfFirstFixedSurface: 100, level: 250}
+  vgrd_250mb: # VGRD:250 mb
+    file: POSTPRS
+    keys: &isobaric_vgrd {discipline: 0, parameterCategory: 2, parameterNumber: 3, typeOfFirstFixedSurface: 100, level: 250}
+  hgt_500mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_hgt, level: 500}
+  ugrd_500mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_ugrd, level: 500}
+  vgrd_500mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_vgrd, level: 500}
+  tmp_500mb: # TMP:500 mb
+    file: POSTPRS
+    keys: &isobaric_tmp {<<: *tmp, typeOfFirstFixedSurface: 100, level: 500}
+  absv_500mb: # ABSV:500 mb
+    file: POSTPRS
+    keys: {discipline: 0, parameterCategory: 2, parameterNumber: 10, typeOfFirstFixedSurface: 100, level: 500}
+  hgt_700mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_hgt, level: 700}
+  ugrd_700mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_ugrd, level: 700}
+  vgrd_700mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_vgrd, level: 700}
+  tmp_700mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_tmp, level: 700}
+  vvel_700mb: # VVEL:700 mb
+    file: POSTPRS
+    keys: {discipline: 0, parameterCategory: 2, parameterNumber: 8, typeOfFirstFixedSurface: 100, level: 700}
+  hgt_850mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_hgt, level: 850}
+  ugrd_850mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_ugrd, level: 850}
+  vgrd_850mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_vgrd, level: 850}
+  tmp_850mb:
+    file: POSTPRS
+    keys: {<<: *isobaric_tmp, level: 850}
+  rh_850mb: # RH:850 mb
+    file: POSTPRS
+    keys: {discipline: 0, parameterCategory: 1, parameterNumber: 1, typeOfFirstFixedSurface: 100, level: 850}
+
+winds:
+  10m: {u: ugrd_10m, v: vgrd_10m}
+  250mb: {u: ugrd_250mb, v: vgrd_250mb}
+  500mb: {u: ugrd_500mb, v: vgrd_500mb}
+  700mb: {u: ugrd_700mb, v: vgrd_700mb}
+  850mb: {u: ugrd_850mb, v: vgrd_850mb}
+
+# Pieces of pygraf's colors
+_colors:
+  # tsfc_colors
+  tsfc: &tsfc_colors
+    - {cmap: Purples, n: 16, index: [14, 12, 8, 6, 4, 2]}
+    - {cmap: gist_ncar, n: 128, index: [15, 20, 25, 33, 50, 60, 70, 80, 85, 90, 115]}
+    - {cmap: Greys, n: 15, index: [2, 4, 6, 8]}
+  # rainbow12_colors
+  rainbow12: &rainbow12_colors
+    - {cmap: Greys, n: 2, index: [0]}
+    - {cmap: gist_ncar, n: 128, index: [15, 18, 20, 25, 50, 60, 70, 80, 85, 90, 100, 120]}
+  # wind_colors
+  wind: &wind_colors
+    - {cmap: gist_ncar, n: 129, range: [129, 109, -5]}
+    - {cmap: gist_ncar, n: 129, range: [16, 29, 3]}
+    - {cmap: gist_ncar, n: 129, range: [48, 103, 6]}
+  # vort_colors
+  vort: &vort_colors
+    - {cmap: Greys, n: 2, index: [0]}
+    - {cmap: gist_ncar, n: 128, index: [15, 18, 20, 25, 50, 60, 70, 80, 83, 90, 100, 120]}
+  # cref_colors, with MetPy's NWSReflectivity
+  cref: &cref_colors
+    - {cmap: Greys, n: 5, index: [0]}
+    - hex: ["#00ecec", "#01a0f6", "#0000f6", "#00ff00", "#00c800", "#009000", "#ffff00",
+            "#e7c000", "#ff9000", "#ff0000", "#d60000", "#c00000", "#ff00ff", "#9955c9"]
+    - {cmap: Greys, n: 5, index: [0]}
+  # cldcov_colors
+  cldcov: &cldcov_colors
+    - {cmap: Greys, n: 7, index: [0, 1, 3]}
+    - {cmap: gist_ncar, n: 128, index: [120, 100, 90, 85, 80, 70, 60, 50, 25, 20]}
+  # snow_colors
+  snow: &snow_colors
+    - {cmap: Greys, n: 5, index: [0, 2]}
+    - {cmap: gist_ncar, n: 128, index: [15, 18, 20, 25, 50, 60, 74, 81, 85, 90, 100]}
+  # ua_temp_colors, which has one color fewer than its levels need in pygraf,
+  # where matplotlib then gives the values above them the first. The last of
+  # gist_ncar is added for them here.
+  ua_temp: &ua_temp_colors
+    - {cmap: Greys, n: 27, range: [17, 1, -2]}
+    - {cmap: Purples, n: 27, range: [17, 1, -2]}
+    - {cmap: gist_ncar, n: 128, index: [30, 34, 36, 40, 45, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 115, 127]}
+  # Surface pressure contours and hatches, for the levels below the ground
+  below_ground_500mb_contour: &below_ground_500mb_contour
+    {field: pres_sfc, convert: pa_to_hpa, levels: [500], colors: k, linewidths: 0.6, labels: false}
+  below_ground_500mb_hatches: &below_ground_500mb_hatches
+    [{field: pres_sfc, convert: pa_to_hpa, levels: [0, 500], hatch: "..."}]
+  below_ground_700mb_contour: &below_ground_700mb_contour
+    {field: pres_sfc, convert: pa_to_hpa, levels: [700], colors: k, linewidths: 0.6, labels: false}
+  below_ground_700mb_hatches: &below_ground_700mb_hatches
+    [{field: pres_sfc, convert: pa_to_hpa, levels: [0, 700], hatch: "..."}]
+  below_ground_850mb_contour: &below_ground_850mb_contour
+    {field: pres_sfc, convert: pa_to_hpa, levels: [850], colors: k, linewidths: 0.6, labels: false}
+  below_ground_850mb_hatches: &below_ground_850mb_hatches
+    [{field: pres_sfc, convert: pa_to_hpa, levels: [0, 850], hatch: "..."}]
+  # Height contours, in dm, with pygraf's levels of each
+  gh_250mb: &gh_250mb {field: hgt_250mb, convert: m_to_dm, levels: {arange: [6, 4680, 6]}, title: Geop. Height, unit: dm}
+  gh_500mb: &gh_500mb {field: hgt_500mb, convert: m_to_dm, levels: {arange: [504, 601, 6]}, title: Geop. Height, unit: dm}
+  gh_700mb: &gh_700mb {field: hgt_700mb, convert: m_to_dm, levels: {arange: [201, 373, 3]}, title: Geop. Height, unit: dm}
+  gh_850mb: &gh_850mb {field: hgt_850mb, convert: m_to_dm, levels: {arange: [3, 600, 3]}, title: Geop. Height, unit: dm}
+
+maps:
+  # Surface
+  temp_2m:
+    field: tmp_2m
+    convert: k_to_f
+    title: 2m Temperature
+    unit: F
+    levels: &tsfc_levels {arange: [-50, 141, 10]}
+    ticks: 10
+    colors: *tsfc_colors
+    wind: 10m
+  dewp_2m:
+    field: dpt_2m
+    convert: k_to_f
+    title: 2m Dew Point Temperature
+    unit: F
+    levels: *tsfc_levels
+    ticks: 10
+    colors: *tsfc_colors
+    wind: 10m
+  rh_2m:
+    field: rh_2m
+    title: 2m Relative Humidity
+    unit: "%"
+    levels: &rh_levels [10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100, 105]
+    ticks: 10
+    colors: *rainbow12_colors
+  wspeed_10m:
+    vector: 10m
+    convert: ms_to_kt
+    title: 10m Wind
+    unit: kt
+    levels: &wind_levels {arange: [5, 95, 5]}
+    ticks: 5
+    colors: *wind_colors
+    wind: 10m
+  gust_10m:
+    field: gust
+    convert: ms_to_kt
+    title: 10m Wind Gust Potential
+    unit: kt
+    levels: *wind_levels
+    ticks: 5
+    colors: *wind_colors
+  pres_msl:
+    field: mslma
+    convert: pa_to_hpa
+    title: Sea Level Pressure
+    unit: hPa
+    levels: {arange: [976, 1051, 4]}
+    ticks: 0
+    # pmsl_colors: Spectral_r at every 128 // 19 of its 128 colors. pygraf
+    # makes one more, which matplotlib leaves out.
+    colors: [{cmap: Spectral_r, n: 128, range: [6, 121, 6]}]
+    wind: 10m
+  acpcp_sfc:
+    field: apcp
+    convert: kgm2_to_in
+    title: Run Total Precipitation
+    unit: in
+    levels: [0.01, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 15, 20, 40]
+    ticks: 0
+    colors: *rainbow12_colors
+  pwtr_sfc:
+    field: pwat
+    title: Precipitable Water
+    unit: mm
+    levels: {arange: [4, 81, 4]}
+    ticks: 4
+    # pw_colors
+    colors:
+      - {cmap: Greys, n: 5, index: [1, 3]}
+      - {cmap: gist_ncar, n: 128, index: [120, 100, 95, 85, 80, 70, 65, 50, 25, 22, 20, 17]}
+      - {cmap: BuPu, n: 15, index: [13, 14]}
+      - {cmap: cool, n: 15, index: [10, 9, 12, 7, 5]}
+  hpbl_sfc:
+    field: hpbl
+    title: PBL Height
+    unit: m
+    levels: [25, 50, 100, 200, 300, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000]
+    ticks: 0
+    # pbl_colors, MetPy's ir_rgbv at every third color from the 16th
+    colors:
+      - hex: ["#1c008a", "#00399a", "#008ec2", "#00e3ef", "#00dfc6", "#00b671", "#008a1c",
+              "#399a00", "#8ec200", "#e3ef00", "#dfc600", "#b67100", "#8a1c00", "#c20000",
+              "#ff0000"]
+  vis_sfc:
+    field: vis
+    convert: m_to_mi
+    title: Sfc Visibility
+    unit: mi
+    levels: {ranges: [[0, 10, 0.1], [10, 51, 1.0]]}
+    ticks: -10
+    # vis_colors
+    colors:
+      - {cmap: RdPu_r, n: 20, range: [0, 11, 1]}
+      - {cmap: autumn, n: 30, range: [0, 30, 1]}
+      - {cmap: Blues, n: 20, range: [10, 20, 1]}
+      - {cmap: YlGn_r, n: 60, range: [0, 50, 1]}
+      - {cmap: Greys, n: 25, index: [9], repeat: 10}
+      - {cmap: Greys, n: 25, index: [6], repeat: 10}
+      - {cmap: Greys, n: 25, index: [3], repeat: 20}
+      - {cmap: Greys, n: 25, index: [0]}
+  snod_sfc:
+    field: snod
+    convert: m_to_in
+    title: Snow Depth
+    unit: in
+    levels: [0.01, 0.1, 1, 2, 3, 4, 6, 8, 10, 12, 18, 24]
+    ticks: 0
+    colors: *snow_colors
+  weasd_sfc:
+    field: weasd
+    convert: kgm2_to_in
+    title: Snow Water Equivalent
+    unit: in
+    levels: [0.01, 0.1, 0.3, 0.5, 1, 2, 3, 4, 5, 7.5, 10, 20]
+    ticks: 0
+    colors: *snow_colors
+  lhtfl_sfc:
+    field: lhtfl
+    title: Latent Heat Net Flux
+    unit: W/m$^{2}$
+    levels: &flux_levels [-100, -50, -25, -10, 0, 10, 25, 50, 100, 150, 200, 250, 300, 400, 500, 750]
+    ticks: 0
+    # heat_flux_colors_l
+    colors: [{cmap: BrBG, n: 128, range: [32, 129, 6]}]
+  shtfl_sfc:
+    field: shtfl
+    title: Sensible Heat Net Flux
+    unit: W/m$^{2}$
+    levels: *flux_levels
+    ticks: 0
+    # heat_flux_colors_s
+    colors: [{cmap: RdYlBu_r, n: 128, range: [32, 129, 6]}]
+  # Convection
+  cref_sfc:
+    field: refc
+    title: Composite Reflectivity
+    unit: dBZ
+    levels: &refl_levels {arange: [5, 76, 5]}
+    ticks: 5
+    colors: *cref_colors
+  1ref_1000m:
+    field: refd_1km
+    title: 1 km agl Reflectivity
+    unit: dBZ
+    levels: *refl_levels
+    ticks: 5
+    colors: *cref_colors
+  cape_sfc:
+    field: cape_sfc
+    title: Surface CAPE
+    unit: J/kg
+    levels: &cape_levels [1, 100, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000]
+    ticks: 0
+    colors: *vort_colors
+    contours: [{field: cin_sfc, levels: [-1000, -50], colors: k, linewidths: 0.6, labels: false}]
+    hatches: [{field: cin_sfc, levels: [-1000, -50], hatch: "///", title: Surface CIN < -50, unit: J/kg}]
+  cape_mu:
+    field: cape_mu
+    title: Most Unstable CAPE
+    unit: J/kg
+    levels: *cape_levels
+    ticks: 0
+    colors: *vort_colors
+    contours: [{field: cape_mu, levels: [1000], colors: white, linewidths: 1.2, labels: false}]
+  cin_sfc:
+    field: cin_sfc
+    title: Surface CIN
+    unit: J/kg
+    levels: [-300, -200, -150, -100, -75, -50, -40, -30, -20, -10, -1]
+    ticks: 0
+    # cin_colors
+    colors:
+      - {cmap: gist_ncar, n: 128, index: [120, 100, 90, 85, 80, 70, 60, 50, 25, 20, 18]}
+      - {cmap: Greys, n: 2, index: [0]}
+  hlcy_sr01:
+    field: hlcy_01
+    title: 0-1 km Storm Relative Helicity
+    unit: $m^2 / s^2$
+    levels: &srh_levels [25, 50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800]
+    ticks: 0
+    colors: *rainbow12_colors
+  hlcy_sr03:
+    field: hlcy_03
+    title: 0-3 km Storm Relative Helicity
+    unit: $m^2 / s^2$
+    levels: *srh_levels
+    ticks: 0
+    colors: *rainbow12_colors
+  hlcy_mx25:
+    field: mxuphl_25
+    title: 2-5km Max Updraft Helicity
+    unit: $m^2 / s^2$
+    levels: {ranges: [[25, 176, 25], [200, 601, 50]]}
+    ticks: 0
+    # rainbow16_colors
+    colors:
+      - {cmap: Greys, n: 5, index: [0, 2]}
+      - {cmap: gist_ncar, n: 128, index: [9, 15, 18, 20, 25, 48, 57, 65, 74, 79, 87, 94, 102, 109, 120]}
+  # Clouds
+  ceil_ua:
+    field: hgt_ceiling
+    minus: hgt_sfc
+    convert: m_to_kft
+    title: Ceiling
+    unit: kft agl
+    levels: [0, 0.1, 0.3, 0.5, 1, 2, 3, 5, 10, 15, 20, 30, 52]
+    ticks: 0
+    # ceil_colors
+    colors:
+      - {cmap: Greys, n: 2, index: [0]}
+      - {cmap: gist_ncar, n: 128, index: [15, 18, 20, 25, 50, 60, 70, 80, 85, 90, 100, 120]}
+      - {cmap: Greys, n: 2, index: [0]}
+  cloudcover_total:
+    field: tcdc
+    title: Total Cloud Cover
+    unit: "%"
+    levels: &cloud_levels [2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95]
+    ticks: 0
+    colors: *cldcov_colors
+  cloudcover_low:
+    field: lcdc
+    title: Low-Level Cloud Cover
+    unit: "%"
+    levels: *cloud_levels
+    ticks: 0
+    colors: *cldcov_colors
+  cloudcover_mid:
+    field: mcdc
+    title: Mid-Level Cloud Cover
+    unit: "%"
+    levels: *cloud_levels
+    ticks: 0
+    colors: *cldcov_colors
+  cloudcover_high:
+    field: hcdc
+    title: High-Level Cloud Cover
+    unit: "%"
+    levels: *cloud_levels
+    ticks: 0
+    colors: *cldcov_colors
+  # Upper air
+  vort_500mb:
+    field: absv_500mb
+    convert: vort_scale
+    title: 500mb Absolute Vorticity
+    unit: 1E-5/s
+    levels: {arange: [6, 29, 2]}
+    ticks: 2
+    colors: *vort_colors
+    contours: [{<<: *gh_500mb, colors: "xkcd:light gray"}]
+  wspeed_250mb:
+    vector: 250mb
+    convert: ms_to_kt
+    title: 250mb Wind
+    unit: kt
+    levels: [20, 40, 60, 70, 80, 90, 100, 110, 120, 140, 160, 180, 200]
+    ticks: 0
+    # wind_colors_high
+    colors:
+      - {cmap: gist_ncar, n: 129, range: [129, 108, -7]}
+      - {cmap: gist_ncar, n: 129, range: [16, 29, 4]}
+      - {cmap: gist_ncar, n: 129, range: [46, 95, 7]}
+    wind: 250mb
+    contours: [{<<: *gh_250mb, colors: white, linewidths: 1.2}]
+  temp_850mb:
+    field: tmp_850mb
+    convert: k_to_c
+    title: 850mb Temperature
+    unit: C
+    levels: &ua_temp_levels {arange: [-40, 40, 2.5]}
+    ticks: 5
+    colors: *ua_temp_colors
+    wind: 850mb
+    contours: [{<<: *gh_850mb, colors: grey}, *below_ground_850mb_contour]
+    hatches: *below_ground_850mb_hatches
+  temp_700mb:
+    field: tmp_700mb
+    convert: k_to_c
+    title: 700mb Temperature
+    unit: C
+    levels: *ua_temp_levels
+    ticks: 5
+    colors: *ua_temp_colors
+    wind: 700mb
+    contours: [{<<: *gh_700mb, colors: grey}, *below_ground_700mb_contour]
+    hatches: *below_ground_700mb_hatches
+  temp_500mb:
+    field: tmp_500mb
+    convert: k_to_c
+    title: 500mb Temperature
+    unit: C
+    levels: *ua_temp_levels
+    ticks: 5
+    colors: *ua_temp_colors
+    wind: 500mb
+    contours: [{<<: *gh_500mb, colors: grey}, *below_ground_500mb_contour]
+    hatches: *below_ground_500mb_hatches
+  vvel_700mb:
+    field: vvel_700mb
+    convert: vvel_scale
+    title: 700mb Vertical Velocity
+    unit: -Pa/s * 10
+    levels: {arange: [-17, 34, 5]}
+    ticks: 5
+    # vvel_colors
+    colors:
+      - {cmap: gist_ncar, n: 128, index: [15, 18, 20, 25]}
+      - {cmap: Greys, n: 2, index: [0]}
+      - {cmap: gist_ncar, n: 128, index: [60, 70, 80, 85, 90, 100, 120]}
+    contours: [{<<: *gh_700mb, colors: grey}]
+  rh_850mb:
+    field: rh_850mb
+    title: 850mb Relative Humidity
+    unit: "%"
+    levels: *rh_levels
+    ticks: 10
+    colors: *rainbow12_colors
+    contours: [*below_ground_850mb_contour]
+    hatches: *below_ground_850mb_hatches

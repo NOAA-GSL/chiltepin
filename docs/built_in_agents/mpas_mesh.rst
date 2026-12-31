@@ -1294,9 +1294,12 @@ are read as meant:
   resolution is no coarser than theirs, when they are left out.
 - A global mesh's refinement whose only places are the whole globe is the
   mesh itself, as for "a global 240 km mesh with 30 km over the tropics"
-  answered with the band inside a refinement over the world. It is left out,
-  the refinements inside it are inside what held it, and its resolution is
-  the mesh's if the answer gives none.
+  answered with the band inside a refinement over the world. So is one whose
+  places are every continent, for a prompt that names no continent and no
+  land, as the same prompt was also answered. It is left out, the refinements
+  inside it are inside what held it, and its resolution is the mesh's if the
+  answer gives none. A prompt that asks for every continent, or land, keeps
+  the refinement over them.
 - A global mesh's resolution no coarser than its top-level refinements' is
   left out, so the background is inferred.
 
@@ -1326,6 +1329,13 @@ has ``"merged"``, a list of
 ``{"places": [...], "resolution": ..., "reason": ...}``, one per merge. A
 band and a refinement over places are not merged, nor are refinements of a
 request written without a prompt, which names its shapes.
+
+An answer whose refinements break the rules of nesting, with a band inside a
+refinement that is not a band, or refinements nested too deep, is told to
+the model as soon as it is read, with the rule, and the model is asked once
+more, for refinements that follow it with the places and resolutions the
+prompt asks for. If its new answer cannot be made either, the prompt is
+refused with both reasons.
 
 Regions that still cannot be made together, as siblings of different
 resolutions, or a place the model did not put inside the one holding it, are

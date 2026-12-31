@@ -2733,8 +2733,9 @@ class _MeshBehavior:
         """Ask the model what mesh a prompt describes, and return its request.
 
         Runs on ``service``, whose environment holds the model's credentials.
-        If the places of the model's answer cannot be looked up, the model is
-        told why, and asked once more. ``correction`` is an earlier answer, as
+        If the places of the model's answer cannot be looked up, or its
+        refinements break the rules of nesting, as ``UnfitAnswer`` says, the
+        model is told why, and asked once more. ``correction`` is an earlier answer, as
         this returned it, and why its refinements cannot be made together,
         which the model is told first. Its new answer must still make a mesh
         of the same kind, global or limited area, refining the places of the
@@ -2751,7 +2752,9 @@ class _MeshBehavior:
         from chiltepin.agents.mpas._geo_lookup import RegionNotFound, lookup_region
         from chiltepin.agents.mpas._mesh_prompt import (
             NESTING_FIX,
+            RULES_FIX,
             MeshPromptResponse,
+            UnfitAnswer,
             as_meant,
             ask,
             mesh_request,
@@ -2836,6 +2839,24 @@ class _MeshBehavior:
                     correction=(answer, str(e)),
                 )
                 return request_of(answer)
+            except UnfitAnswer as e:
+                # An answer asked for again already had its one more try
+                if correction is not None:
+                    raise
+                reason = str(e)
+                answer = ask(
+                    prompt,
+                    model,
+                    reasoning_effort=reasoning_effort,
+                    correction=(answer, reason),
+                    fix=RULES_FIX,
+                )
+                try:
+                    return request_of(answer)
+                except ValueError as again:
+                    raise ValueError(
+                        f"{again}, when asked again because: {reason}"
+                    ) from None
         except ValueError as e:
             return {"error": redact(str(e))}
         except Exception as e:

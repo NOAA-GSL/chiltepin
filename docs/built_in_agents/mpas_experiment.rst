@@ -4,8 +4,8 @@ MPAS Experiment Agent
 ``chiltepin.agents.mpas.ExperimentAgent`` runs an MPAS forecast from end to
 end. It runs no programs itself: it calls the actions of the agents of each
 step, a :doc:`mpas_mesh`, an :doc:`input_data`, a :doc:`wps`, a
-:doc:`mpas_model`, an :doc:`mpassit` and, optionally, a :doc:`upp`, through their
-handles, and makes each step's request from
+:doc:`mpas_model`, an :doc:`mpassit` and, optionally, a :doc:`upp` and a
+:doc:`plots`, through their handles, and makes each step's request from
 the experiment's spec and the steps before it, so the steps agree on the
 mesh, the times and the directories.
 
@@ -20,7 +20,8 @@ Requirements
   resources their steps need, as their pages describe. The model agent needs
   the ``mpi`` resource, and the ``mpas`` extra, for its forecast, and the
   MPASSIT agent the ``mpi`` resource, the ``mpas`` extra and ESMF. A UPP
-  agent, for the last step, needs the ``mpi`` resource and UPP's libraries.
+  agent needs the ``mpi`` resource and UPP's libraries, and a plot agent, for
+  the last step, the ``plots`` extra.
 * The experiment's directory at the same path on every agent and resource.
 
 Launch Arguments
@@ -34,6 +35,9 @@ Launch Arguments
 ``upp_agent``
    Optionally, a handle to a launched ``UPPAgent``, which writes GRIB2 files
    from MPASSIT's. Without one, the experiment ends with MPASSIT.
+``plot_agent``
+   Optionally, a handle to a launched ``PlotAgent``, which draws maps of UPP's
+   files, and needs a ``upp_agent``. Without one, the experiment ends with UPP.
 
 Actions
 -------
@@ -95,7 +99,7 @@ so independent branches go on at once:
 .. code-block:: text
 
    mesh ─────────> static ──┐
-                            ├──> ics ──> lbcs ──> forecast ──> mpassit ──> upp
+                            ├──> ics ──> lbcs ──> forecast ──> mpassit ──> upp ──> plots
    input_data ───> ungrib ──┘     │                  ^
                                   └──────────────────┘
 
@@ -117,8 +121,11 @@ so independent branches go on at once:
   grid MPASSIT's agent derives from the mesh.
 * ``upp``: with a UPP agent, once MPASSIT is done, GRIB2 files of each time,
   in ``<cycle>/upp``.
+* ``plots``: with a plot agent, once UPP is done, maps of each time, in
+  ``<cycle>/plots``.
 
-MPAS, WPS, MPASSIT and UPP are built in the experiment's ``tools``. Each step's agent
+MPAS, WPS, MPASSIT and UPP are built in the experiment's ``tools``, and the
+plot agent's map layers are kept there. Each step's agent
 reuses what it made for the same request, so running an experiment again
 does only the steps that are not done, and a rerun after a failure starts
 again at the steps that did not finish. Runs of one cycle's experiment by one
@@ -185,6 +192,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
        ModelAgent,
        MPASSITAgent,
    )
+   from chiltepin.agents.plots import PlotAgent
    from chiltepin.agents.upp import UPPAgent
    from chiltepin.agents.wps import WPSAgent
 
@@ -226,6 +234,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                        "upp_agent": await start(
                            UPPAgent, ("service", "compute", "mpi")
                        ),
+                       "plot_agent": await start(PlotAgent, ("service", "compute")),
                    },
                )
                result = await experiment.run_experiment(
@@ -255,6 +264,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                print(result["steps"]["forecast"]["result"]["history"])
                print(result["steps"]["mpassit"]["result"]["outputs"])
                print(result["steps"]["upp"]["result"]["outputs"])
+               print(result["steps"]["plots"]["result"]["outputs"])
 
 
    asyncio.run(main())

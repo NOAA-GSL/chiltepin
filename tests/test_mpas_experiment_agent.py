@@ -17,7 +17,14 @@ class Agents:
     """Stand-ins for the handles of the step agents, which record their calls."""
 
     def __init__(
-        self, tmp_path, downloaded=False, fail=None, both=False, slow=(), upp=False
+        self,
+        tmp_path,
+        downloaded=False,
+        fail=None,
+        both=False,
+        slow=(),
+        upp=False,
+        plots=False,
     ):
         self.calls = []
         self.events = []
@@ -39,6 +46,7 @@ class Agents:
         )
         self.mpassit_agent = self._agent({"run_mpassit": self.run_mpassit})
         self.upp_agent = self._agent({"run_upp": self.run_upp}) if upp else None
+        self.plot_agent = self._agent({"plot_upp": self.plot_upp}) if plots else None
 
     def _agent(self, actions):
         agent = type("Handle", (), {})()
@@ -94,6 +102,9 @@ class Agents:
     def run_upp(self, request):
         return {"run_dir": request["run_dir"], "outputs": []}
 
+    def plot_upp(self, request):
+        return {"run_dir": request["run_dir"], "outputs": []}
+
     def behavior(self):
         return _ExperimentBehavior(
             self.mesh_agent,
@@ -102,6 +113,7 @@ class Agents:
             self.model_agent,
             self.mpassit_agent,
             self.upp_agent,
+            self.plot_agent,
         )
 
     def request(self, name):
@@ -525,6 +537,39 @@ async def test_without_a_upp_agent_the_experiment_ends_with_mpassit(tmp_path):
     assert "upp" not in result["steps"]
     with pytest.raises(ValueError, match="upp_ranks is for an experiment agent"):
         await agents.behavior().run_experiment(spec_for(agents, upp_ranks=2))
+
+
+async def test_with_a_plot_agent_maps_are_drawn_of_upp_s_files(tmp_path):
+    agents = Agents(tmp_path, upp=True, plots=True)
+    result = await agents.behavior().run_experiment(spec_for(agents))
+    cycle = agents.root / "2024060112"
+    (plots,) = agents.request("plot_upp")
+    assert plots == {
+        "upp": str(cycle / "upp"),
+        "plot_dir": str(agents.root / "tools" / "plots"),
+        "run_dir": str(cycle / "plots"),
+    }
+    assert result["steps"]["plots"]["needs"] == ["upp"]
+    assert result["steps"]["plots"]["state"] == "done"
+    assert agents.events[-4:] == [
+        "run_upp start",
+        "run_upp end",
+        "plot_upp start",
+        "plot_upp end",
+    ]
+
+
+async def test_maps_are_skipped_if_upp_fails(tmp_path):
+    agents = Agents(tmp_path, upp=True, plots=True, fail={"run_upp": RuntimeError("x")})
+    with pytest.raises(RuntimeError, match="The upp step failed"):
+        await agents.behavior().run_experiment(spec_for(agents))
+    assert "plot_upp" not in [name for name, _ in agents.calls]
+
+
+def test_a_plot_agent_needs_a_upp_agent(tmp_path):
+    agents = Agents(tmp_path, plots=True)
+    with pytest.raises(ValueError, match="A plot_agent draws maps of UPP's files"):
+        agents.behavior()
 
 
 async def test_upp_ranks_are_a_positive_integer(tmp_path):
