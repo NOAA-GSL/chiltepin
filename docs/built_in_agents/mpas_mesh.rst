@@ -701,6 +701,8 @@ Actions
    Downloads and builds Metis in ``work_dir``, unless a finished install is
    already there. The clone of GKlib, which Metis needs, is tried 3 times,
    waiting 30 and then 60 seconds, since a connection to GitHub can time out.
+   GKlib installs its library in ``lib64`` on systems such as RHEL, where
+   Metis does not look, so it is linked into ``lib`` too.
    A finished build leaves a marker file,
    ``work_dir/metis/<metis_version>/.installed``, which is also how a restarted
    agent finds an earlier installation. An install counts only if the marker

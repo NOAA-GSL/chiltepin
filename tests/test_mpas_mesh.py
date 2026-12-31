@@ -7,6 +7,7 @@ import http.client
 import io
 import json
 import math
+import os
 import pickle
 import shlex
 import shutil
@@ -3986,6 +3987,47 @@ async def test_unexpected_task_errors_become_runtime_errors(
     with pytest.raises(RuntimeError, match=f"Metis {stage} failed: ") as info:
         await behavior.install_metis()
     assert info.value.__cause__ is failure
+
+
+@pytest.mark.parametrize("installed", ["lib64", "lib"])
+def test_metis_finds_gklib_wherever_it_is_installed(tmp_path, installed):
+    """GKlib installs in lib64 on RHEL and in lib on Ubuntu. Metis links from lib."""
+    behavior = _MeshBehavior(str(tmp_path / "work"))
+    build = tmp_path / "work" / "metis" / "build" / behavior.metis_version
+    (build / "GKlib").mkdir(parents=True)
+    (build / f"METIS-{behavior.metis_version}").mkdir()
+    # A stand-in for make: config records the prefix, GKlib's install writes its
+    # library where the system puts it, and Metis's fails without it in lib, as
+    # the real link does
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    make = bin_dir / "make"
+    make.write_text(
+        "#!/bin/bash\n"
+        "set -eu\n"
+        'if [ "$1" = config ]; then echo "${2#prefix=}" > .prefix; exit 0; fi\n'
+        "prefix=$(cat .prefix)\n"
+        'if [ "$(basename "$PWD")" = GKlib ]; then\n'
+        f'  mkdir -p "$prefix/{installed}" && touch "$prefix/{installed}/libGKlib.a"\n'
+        "else\n"
+        '  [ -e "$prefix/lib/libGKlib.a" ] || { echo "cannot find -lGKlib" >&2; exit 1; }\n'
+        '  mkdir -p "$prefix/bin" && touch "$prefix/bin/gpmetis"\n'
+        "fi\n"
+    )
+    make.chmod(0o755)
+    script = _MeshBehavior._build_metis.func(behavior)
+    done = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+    )
+    assert done.returncode == 0, done.stderr
+    prefix = Path(behavior._metis_prefix)
+    assert (prefix / ".installed").is_file()
+    assert (prefix / "lib" / "libGKlib.a").exists()
+    # Where it was installed in lib, it is left as it is
+    assert (prefix / "lib" / "libGKlib.a").is_symlink() == (installed == "lib64")
 
 
 def test_build_script_survives_a_failed_source_cleanup():

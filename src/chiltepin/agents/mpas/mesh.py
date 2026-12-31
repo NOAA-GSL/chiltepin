@@ -1819,6 +1819,15 @@ class _MeshBehavior:
             cd "$build/GKlib"
             make config prefix="$prefix"
             make install
+            # GKlib installs its library in CMake's default directory, which is
+            # lib64 on systems such as RHEL, but Metis links it only from the
+            # prefix's lib, so it is linked there too
+            for library in "$prefix"/lib64/libGKlib*; do
+                [ -e "$library" ] || continue
+                mkdir -p "$prefix/lib"
+                name=$(basename "$library")
+                [ -e "$prefix/lib/$name" ] || ln -s "../lib64/$name" "$prefix/lib/$name"
+            done
             cd "$build/METIS-{self.metis_version}"
             make config prefix="$prefix"
             make install
