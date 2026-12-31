@@ -654,8 +654,10 @@ def nested(levels):
 )
 def test_what_cannot_be_made_is_refused(looked_up, text, fields, message):
     values = {"refinements": [{"resolution": "3km", "region_names": ["Small"]}]}
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=message) as info:
         request(text, **{**values, **fields})
+    # Only nesting too deep is for the model to fix, of these
+    assert isinstance(info.value, prompt.UnfitAnswer) == ("levels deep" in message)
 
 
 def test_a_method_the_prompt_does_not_name_is_ignored(looked_up):
@@ -1449,6 +1451,83 @@ def test_refinements_over_the_world_are_left_out_of_a_global_mesh():
     assert prompt.as_meant(regional, None) == regional
 
 
+EVERY_CONTINENT = [
+    "Africa",
+    "Asia",
+    "Europe",
+    "North America",
+    "South America",
+    "Oceania",
+    "Antarctica",
+]
+
+
+def test_a_band_in_a_refinement_over_every_continent_is_the_mesh_s(looked_up, behavior):
+    # As gpt-oss:20b answered it in CI: the band inside a refinement over
+    # every continent, for a prompt that names none
+    text = "A global 240 km mesh with 30 km over the tropics"
+    answer = MeshPromptResponse(
+        name="mesh",
+        region_names=[],
+        resolution="240km",
+        refinements=[
+            {"resolution": "240km", "region_names": EVERY_CONTINENT},
+            tropics(inside=0),
+        ],
+    )
+    config, fallback = prompt.mesh_request(
+        prompt.as_meant(answer, text), "/data", 50, prompt=text
+    )
+    assert fallback is None and config["resolution"] == "240km"
+    ((shape, block),) = [shape_of(block) for block in config["refinements"]]
+    assert shape == "channel" and block == {"upper_lat": 23.44, "lower_lat": -23.44}
+    checked(behavior, config)
+    assert looked_up == []
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        # Australia is Oceania's other name, and the case is the model's
+        [*EVERY_CONTINENT[:5], "AUSTRALIA", "antarctica"],
+        [*EVERY_CONTINENT, "Oceania"],
+    ],
+)
+def test_every_continent_by_other_names_is_the_whole_globe(names):
+    answer = MeshPromptResponse(
+        name="mesh",
+        region_names=[],
+        resolution="240km",
+        refinements=[{"resolution": "60km", "region_names": names}],
+    )
+    assert prompt.as_meant(answer, "A global 240 km mesh").refinements == []
+
+
+@pytest.mark.parametrize(
+    ("names", "text"),
+    [
+        # Not every continent
+        (EVERY_CONTINENT[:-1], "A global 240 km mesh with 60 km over the tropics"),
+        # Every continent, and another place
+        ([*EVERY_CONTINENT, "Big"], "A global 240 km mesh with 60 km over Big"),
+        # A prompt that asks for the continents, or for land
+        (EVERY_CONTINENT, "A global 240 km mesh with 60 km over every continent"),
+        (EVERY_CONTINENT, "A global 240 km mesh with 60 km over land"),
+        (EVERY_CONTINENT, "A global 240 km mesh with 60 km over Asia and Europe"),
+        # Without the prompt, it cannot be known what was asked for
+        (EVERY_CONTINENT, None),
+    ],
+)
+def test_refinements_over_continents_that_are_meant_are_kept(names, text):
+    answer = MeshPromptResponse(
+        name="mesh",
+        region_names=[],
+        resolution="240km",
+        refinements=[{"resolution": "60km", "region_names": names}],
+    )
+    assert prompt.as_meant(answer, text).refinements == answer.refinements
+
+
 def test_a_band_without_latitudes_is_fitted_around_its_refinements(looked_up, behavior):
     config, ((shape, block),) = band_request(
         "A global mesh with 30 km over the tropics in a coarser band",
@@ -1521,7 +1600,8 @@ def test_a_band_limited_area(looked_up, behavior):
     ],
 )
 def test_a_band_inside_another_shape_is_refused(looked_up, fields, message):
-    with pytest.raises(ValueError, match=message):
+    # For the model to fix, when it is asked again
+    with pytest.raises(prompt.UnfitAnswer, match=message):
         request("A mesh", **fields)
 
 

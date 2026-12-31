@@ -91,8 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     resolution that are too close are merged into one, as for 3 km over Texas and Oklahoma,
     and the result's `merged` says so. Answers small models
     give in the wrong fields, such as a global mesh's refinement as the mesh's own places,
-    are read as the prompt means them What cannot be made, such as refinements with `project_hexes` or in a
-    latitude band, is refused with the reason
+    are read as the prompt means them, as is a refinement over the world, or over every
+    continent for a prompt that names none, which is the mesh itself. An answer whose
+    refinements break the rules of nesting, such as a band inside another shape, is told
+    to the model, which is asked once more. What cannot be made, such as refinements with
+    `project_hexes` or in a latitude band, is refused with the reason
   - Builds each tool once in `work_dir`, at the versions `metis_version`,
     `mpas_tools_version` and `limited_area_version` choose, and checks each request before
     installing or downloading anything

@@ -370,6 +370,41 @@ def test_read_prompt_asks_again_only_once(behavior, stand_ins):
     assert len(stand_ins["ask"]) == 2
 
 
+def test_read_prompt_asks_again_when_refinements_break_the_rules(behavior, stand_ins):
+    reason = "The band is inside the refinement over Big, a polygon"
+    stand_ins["failures"] = [_mesh_prompt.UnfitAnswer(reason)]
+    result = _MeshBehavior._read_prompt.func(behavior, "Tropics", MODEL, 50.0, "low")
+    assert result == {"mesh_config": CONFIG, "answer": {"name": "answer 2"}}
+    # The model is told its answer, why it could not be used, and the rule
+    first, second = stand_ins["ask"]
+    assert first[3] is None
+    assert second[2] == "low"
+    assert second[3] == ("answer 1", reason)
+    assert stand_ins["fix"] == _mesh_prompt.RULES_FIX
+    assert stand_ins["mesh_request"][0] == "answer 2"
+
+
+@pytest.mark.parametrize(
+    "again", [_mesh_prompt.UnfitAnswer("Still in it"), ValueError("Still in it")]
+)
+def test_read_prompt_asks_again_for_the_rules_only_once(behavior, stand_ins, again):
+    stand_ins["failures"] = [_mesh_prompt.UnfitAnswer("In a polygon"), again]
+    result = _MeshBehavior._read_prompt.func(behavior, "Tropics", MODEL, 50.0)
+    assert result == {"error": "Still in it, when asked again because: In a polygon"}
+    assert len(stand_ins["ask"]) == 2
+
+
+def test_an_answer_asked_for_again_is_not_asked_for_a_third_time(behavior, stand_ins):
+    # The agent asked again for refinements that could not be made together
+    earlier = {"name": "two", "refinements": [{"region_names": ["Big"]}]}
+    stand_ins["failures"] = [_mesh_prompt.UnfitAnswer("In a polygon")]
+    result = _MeshBehavior._read_prompt.func(
+        behavior, "Big", MODEL, 50.0, correction=(earlier, "They overlap")
+    )
+    assert result == {"error": "In a polygon"}
+    assert len(stand_ins["ask"]) == 1
+
+
 def test_read_prompt_does_not_ask_again_for_other_problems(behavior, stand_ins):
     # Such as a region too small for its cells, which other places cannot fix
     stand_ins["failures"] = [ValueError("Ask for smaller cells")]

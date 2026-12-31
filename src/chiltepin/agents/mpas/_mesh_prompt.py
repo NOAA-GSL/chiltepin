@@ -527,6 +527,25 @@ def system_prompt() -> str:
     )
 
 
+class UnfitAnswer(ValueError):
+    """An answer whose refinements break the rules of nesting.
+
+    Such as a band inside a refinement that is not a band, or refinements
+    nested too deep. The model can fix these by answering otherwise, so it is
+    told why and asked once more.
+    """
+
+
+# How the model is asked to answer again when its refinements break the rules
+# of nesting
+RULES_FIX = (
+    "with refinements that follow that rule, and the places and resolutions "
+    "the user asked for. A refinement over the whole world, or over every "
+    "continent, is the global mesh itself, so leave it out, and put what it "
+    "holds directly in the mesh"
+)
+
+
 # How the model is asked to answer again when refinements cannot be made
 # together, as when a place inside another was not put inside its refinement
 NESTING_FIX = (
@@ -933,6 +952,24 @@ WHOLE_GLOBE = {
     "the earth",
     "worldwide",
 }
+# The continents, which a model can name for the whole globe, with Oceania's
+# other name. A refinement over all of them covers every land, as a refinement
+# over the world does, for a prompt that names none.
+CONTINENTS = (
+    ("africa",),
+    ("antarctica",),
+    ("asia",),
+    ("europe",),
+    ("north america",),
+    ("south america",),
+    ("oceania", "australia"),
+)
+# Words of a prompt that asks for the continents, or some of them
+CONTINENT_WORDS = (
+    "continent",
+    "land",
+    *(name for names in CONTINENTS for name in names),
+)
 # Words that ask for a global mesh
 GLOBAL_WORDS = {
     "global": (
@@ -971,8 +1008,9 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
     global 240 km mesh with 30 km over the tropics", is a band refinement of a
     global mesh, at the answer's background resolution, or the finer of the
     two if it gives them the wrong way around. A global mesh's refinement over
-    only the whole globe is the mesh itself, as ``_without_whole_globe()``
-    leaves it out. Other answers are as they are.
+    only the whole globe, or every continent, for a prompt that names none, is
+    the mesh itself, as ``_without_whole_globe()`` leaves it out. Other answers
+    are as they are.
     """
     if prompt is not None and answer.shape == "channel":
         places = [
@@ -1013,7 +1051,7 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
                 None,
             )
     if answer.is_global:
-        answer = _without_whole_globe(answer)
+        answer = _without_whole_globe(answer, prompt)
     if answer.is_global and answer.resolution and answer.background_resolution is None:
         tops = [
             _km(e.resolution)
@@ -1074,19 +1112,27 @@ def as_meant(answer: MeshPromptResponse, prompt: str | None) -> MeshPromptRespon
     )
 
 
-def _without_whole_globe(answer: MeshPromptResponse) -> MeshPromptResponse:
+def _without_whole_globe(
+    answer: MeshPromptResponse, prompt: str | None = None
+) -> MeshPromptResponse:
     """Return a global mesh's answer without refinements over the whole globe.
 
     Small models answer "a global 240 km mesh with 30 km over the tropics" with
-    a refinement over the world holding the band. A refinement whose only
-    places are the whole globe is the mesh itself, so it is left out, the
-    refinements inside it are inside what held it, and its resolution is the
-    mesh's, if the answer gives the mesh none.
+    a refinement over the world holding the band, or over every continent. A
+    refinement whose only places are the whole globe is the mesh itself, and
+    so is one whose places are every continent, for a prompt that names no
+    continent, or land, so they are left out, the refinements inside them are
+    inside what held them, and their resolution is the mesh's, if the answer
+    gives the mesh none. A prompt that asks for every continent, or land, means
+    a refinement over them.
 
     Parameters
     ----------
     answer : MeshPromptResponse
         The answer for a global mesh
+    prompt : str, optional
+        The prompt, which a refinement over every continent is left out for
+        only if it names no continent, or land. Without one, it is kept.
 
     Returns
     -------
@@ -1094,13 +1140,26 @@ def _without_whole_globe(answer: MeshPromptResponse) -> MeshPromptResponse:
         The answer, without those refinements
     """
     entries = answer.refinements
+    text = None if prompt is None else _words(prompt)
+    continents_meant = text is None or any(
+        re.search(rf"\b{re.escape(word)}", text) for word in CONTINENT_WORDS
+    )
+
+    def every_continent(names: Sequence[str]) -> bool:
+        named = {_words(name) for name in names}
+        return all(named & set(aliases) for aliases in CONTINENTS) and named <= {
+            name for aliases in CONTINENTS for name in aliases
+        }
 
     def whole_globe(entry: RefinementAnswer) -> bool:
         return (
             entry.shape != "channel"
             and bool(entry.region_names)
             and not entry.exclude_names
-            and all(_words(name) in WHOLE_GLOBE for name in entry.region_names)
+            and (
+                all(_words(name) in WHOLE_GLOBE for name in entry.region_names)
+                or (not continents_meant and every_continent(entry.region_names))
+            )
         )
 
     dropped = [i for i, entry in enumerate(entries) if whole_globe(entry)]
@@ -1379,7 +1438,7 @@ def refined_request(
                 if holder is not None
                 else f"the limited area over {', '.join(answer.region_names)}"
             )
-            raise ValueError(
+            raise UnfitAnswer(
                 f"{_first_up(described(entry))} is inside {around}, and a band can be inside "
                 "only another band. Ask for a band around it too."
             )
@@ -1418,7 +1477,7 @@ def refined_request(
             depth, inside = depth + 1, entries[inside].inside
         if depth > deepest:
             where = " in a limited area, which is a level itself" if regional else ""
-            raise ValueError(
+            raise UnfitAnswer(
                 f"Refinements can be nested at most {deepest} levels deep{where}, "
                 f"and the one over {', '.join(entry.region_names)} is {depth}"
             )
