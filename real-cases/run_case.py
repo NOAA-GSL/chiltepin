@@ -8,20 +8,30 @@ or is stopped can be run again to go on from where it ended.
 
 Usage::
 
-    python run_case.py PLATFORM CASE
+    python run_case.py PLATFORM CASE [--root ROOT]
 
 PLATFORM is a platform configuration, such as ``platforms/aws-pcluster.yaml``,
 with ``service``, ``compute`` and ``mpi`` resources and a ``upp_environment``.
 CASE is a case file, such as ``cases/conus-12km.yaml``: the experiment's spec,
 as the experiment agent's ``run_experiment`` takes it, and the agents' launch
 settings. Relative paths in the case are taken from the case file's directory.
+
+The agents run on the platform's ``agents`` resource, if it has one, such as a
+Globus Compute endpoint with a localhost provider on a machine that sees the
+experiment's files and reaches the Academy Exchange, or else here. Run from
+another machine, ROOT is where this directory is on the platform, such as
+/scratch1/chiltepin/real-cases, and the case's relative paths are taken from
+there.
+
 Needs ``chiltepin login`` first, and chiltepin with the ``mpas`` and ``plots``
-extras in the Python that runs this, which the platform's resources run too.
+extras in the Python that runs this, and the Python the platform's resources
+run, of the same Python version if they are reached through an endpoint.
 """
 
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -29,6 +39,8 @@ from typing import Any
 
 import yaml
 
+# This script's directory, which the cases are in
+HERE = Path(__file__).resolve().parent
 # The agents' keys of a case's agents settings, and the launch arguments each
 # takes from them
 AGENT_SETTINGS = {
@@ -39,15 +51,47 @@ AGENT_SETTINGS = {
 }
 # The spec's keys that are paths, made absolute from the case's directory
 PATH_KEYS = ("experiment", "geog_dir")
+# The agents a case runs at once: one for each step's tools, and the experiment's
+AGENTS = 8
 
 
-def read_case(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def case_dir(path: Path, root: str | None) -> str:
+    """Return the directory a case's relative paths are taken from.
+
+    Parameters
+    ----------
+    path : Path
+        The case file
+    root : str or None
+        Where this script's directory is on the platform, or None if here
+
+    Returns
+    -------
+    str
+        The case file's directory, here, or where it is under ``root``
+    """
+    here = path.resolve().parent
+    if root is None:
+        return str(here)
+    return os.path.normpath(os.path.join(root, os.path.relpath(here, HERE)))
+
+
+def absolute(base: str, value: str) -> str:
+    """Return a case's path made absolute from ``base``, with ``~`` expanded."""
+    return os.path.normpath(os.path.join(base, os.path.expanduser(value)))
+
+
+def read_case(
+    path: Path, root: str | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return a case's experiment spec and its agents' settings.
 
     Parameters
     ----------
     path : Path
         The case file
+    root : str, optional
+        Where this script's directory is on the platform, if not here
 
     Returns
     -------
@@ -64,11 +108,11 @@ def read_case(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     content = yaml.safe_load(path.read_text())
     if not isinstance(content, dict) or not set(content) <= {"spec", "agents"}:
         raise ValueError(f"{path} must have a spec and, optionally, agents")
-    base = path.parent.resolve()
+    base = case_dir(path, root)
     spec = dict(content["spec"])
     for key in PATH_KEYS:
         if key in spec:
-            spec[key] = str((base / Path(spec[key]).expanduser()).resolve())
+            spec[key] = absolute(base, spec[key])
     agents = {
         name: dict(settings) for name, settings in content.get("agents", {}).items()
     }
@@ -80,10 +124,8 @@ def read_case(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
                 f"with only the settings it takes, got {settings!r}"
             )
     mesh = agents.setdefault("mesh", {})
-    mesh["work_dir"] = str(
-        (
-            base / Path(mesh.get("work_dir", Path(spec["experiment"]) / "mesh-work"))
-        ).resolve()
+    mesh["work_dir"] = absolute(
+        base, mesh.get("work_dir", os.path.join(spec["experiment"], "mesh-work"))
     )
     return spec, agents
 
@@ -92,7 +134,8 @@ def summarize(result: dict[str, Any]) -> None:
     """Print each step's state and time, and where the maps are."""
     for name, step in result["steps"].items():
         print(
-            f"{name:12s} {step['state']:9s} {step.get('started', '')} {step.get('finished', '')}"
+            f"{name:12s} {step['state']:9s} {step.get('started', '')} "
+            f"{step.get('finished', '')}"
         )
     plots = result["steps"].get("plots", {}).get("result")
     if plots:
@@ -108,8 +151,18 @@ def summarize(result: dict[str, Any]) -> None:
     print(f"\nManifest: {result['manifest']}\nLog: {result['log']}")
 
 
-async def run(platform_file: Path, case_file: Path) -> int:
+async def run(platform_file: Path, case_file: Path, root: str | None = None) -> int:
     """Launch the agents and run the case's experiment.
+
+    Parameters
+    ----------
+    platform_file : Path
+        The platform configuration
+    case_file : Path
+        The case
+    root : str, optional
+        Where this script's directory is on the platform, if the agents run
+        there and not here
 
     Returns
     -------
@@ -129,11 +182,26 @@ async def run(platform_file: Path, case_file: Path) -> int:
     from chiltepin.agents.upp import UPPAgent
     from chiltepin.agents.wps import WPSAgent
 
-    spec, settings = read_case(case_file)
+    spec, settings = read_case(case_file, root)
     platform = chiltepin.configure.parse_file(str(platform_file))
-    root = Path(spec["experiment"])
-    runinfo = root / "runinfo"
-    runinfo.mkdir(parents=True, exist_ok=True)
+    experiment_dir = spec["experiment"]
+    # The agents' own Parsl runs, where they run
+    runinfo = os.path.join(experiment_dir, "runinfo")
+    # The agents run on the platform's agents resource, which holds one worker
+    # for each, or here
+    agent_executor = dict(platform.get("agents", {"provider": "localhost"}))
+    agent_executor["max_workers_per_node"] = max(
+        int(agent_executor.get("max_workers_per_node", AGENTS)), AGENTS
+    )
+    remote = "endpoint" in agent_executor
+    if remote and root is None:
+        raise SystemExit(
+            "The platform's agents run on an endpoint, so give --root, where this "
+            "directory is there"
+        )
+    # The controller's own Parsl run, here
+    controller = HERE / "runs" / f"{case_file.stem}-controller"
+    controller.mkdir(parents=True, exist_ok=True)
 
     def resources(
         *names: str, extra: list[str] | tuple[str, ...] = ()
@@ -148,15 +216,13 @@ async def run(platform_file: Path, case_file: Path) -> int:
             chosen[name] = resource
         return chosen
 
-    workflow = Workflow(
-        {"agent-executor": {"provider": "localhost", "max_workers_per_node": 8}},
-        run_dir=str(runinfo / "controller"),
-    )
+    workflow = Workflow({"agent-executor": agent_executor}, run_dir=str(controller))
     with workflow:
         runtime = AgentRuntime(workflow)
         async with await runtime.manager() as manager:
 
             async def start(name, agent, names, extra=(), **kwargs):
+                print(f"Launching the {name} agent", flush=True)
                 return await manager.launch(
                     agent,
                     executor="agent-executor",
@@ -164,7 +230,7 @@ async def run(platform_file: Path, case_file: Path) -> int:
                     agent_workflow_config=resources(*names, extra=extra)
                     if names
                     else None,
-                    agent_workflow_run_dir=str(runinfo / name),
+                    agent_workflow_run_dir=os.path.join(runinfo, name),
                 )
 
             upp_env = platform.get("upp_environment", [])
@@ -185,15 +251,21 @@ async def run(platform_file: Path, case_file: Path) -> int:
             }
             experiment = await start("experiment", ExperimentAgent, (), **handles)
             started = time.monotonic()
-            print(f"Running {case_file.name} in {root}", flush=True)
+            where = "on the platform" if remote else "here"
+            print(
+                f"Running {case_file.name} in {experiment_dir}, with the agents {where}",
+                flush=True,
+            )
             try:
                 result = await experiment.run_experiment(spec)
             except RuntimeError as e:
                 print(
-                    f"\nThe experiment failed after {time.monotonic() - started:.0f} s:\n{e}"
+                    f"\nThe experiment failed after {time.monotonic() - started:.0f} s:"
+                    f"\n{e}"
                 )
-                manifest = root / spec["cycle"] / "experiment.json"
-                if manifest.is_file():
+                manifest = Path(experiment_dir) / spec["cycle"] / "experiment.json"
+                # The manifest is where the agents run
+                if not remote and manifest.is_file():
                     summarize(
                         {
                             **json.loads(manifest.read_text()),
@@ -201,6 +273,8 @@ async def run(platform_file: Path, case_file: Path) -> int:
                             "log": str(manifest.with_name("experiment.log")),
                         }
                     )
+                else:
+                    print(f"\nManifest: {manifest}")
                 return 1
             print(f"\nDone in {time.monotonic() - started:.0f} s\n")
             summarize(result)
@@ -211,8 +285,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("platform", type=Path, help="platform configuration")
     parser.add_argument("case", type=Path, help="case file")
+    parser.add_argument(
+        "--root",
+        help="where this directory is on the platform, if the agents run there",
+    )
     args = parser.parse_args(argv)
-    return asyncio.run(run(args.platform, args.case))
+    return asyncio.run(run(args.platform, args.case, args.root))
 
 
 if __name__ == "__main__":
