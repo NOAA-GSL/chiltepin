@@ -343,6 +343,105 @@ class _ExperimentBehavior:
             raise ValueError(f"{key} must be a non-empty path, got {value!r}")
         return Path(value).expanduser().absolute()
 
+    def _checked(self, spec: Any) -> dict[str, Any]:
+        """Return what a spec gives each step, checked.
+
+        Parameters
+        ----------
+        spec : Any
+            The experiment's spec, as ``run_experiment()`` takes it
+
+        Returns
+        -------
+        dict
+            The experiment's ``root``, ``cycle``, ``cycle_dir`` and
+            ``geog_dir``, the ``mesh`` and ``input_data`` requests, with what
+            the experiment sets in them, the ``ranks`` of each step, whether
+            the mesh is ``regional``, the forecast's ``length`` and the
+            ``upp_ranks``
+
+        Raises
+        ------
+        ValueError
+            If the spec is invalid.
+        """
+        if not isinstance(spec, dict):
+            raise ValueError(f"The spec must be a dict, got {type(spec).__name__}")
+        unknown = sorted(str(key) for key in spec if key not in SPEC_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unknown spec keys: {', '.join(unknown)}. Valid keys: "
+                f"{', '.join(sorted(SPEC_KEYS))}"
+            )
+        root = self._path(spec.get("experiment"), "experiment")
+        cycle = self._cycle(spec.get("cycle"))
+        cycle_dir = root / cycle
+        geog_dir = self._path(spec.get("geog_dir"), "geog_dir")
+        mesh = self._request(spec, "mesh", _MESH_SET)
+        name = mesh.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"mesh must have a name, got {name!r}")
+        input_data = self._request(spec, "input_data", _INPUT_DATA_SET)
+        length = self._hours(spec, "length_hours", None)
+        lbc_hours = self._hours(spec, "lbc_interval_hours", 6)
+        ranks = {"ics": self._ranks(spec, "ics_ranks", 1)}
+        ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
+        ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
+        ranks["mpassit"] = self._ranks(spec, "mpassit_ranks", 1)
+        # UPP decomposes the grid itself, so its ranks need no partition of the mesh
+        upp_ranks = self._ranks(spec, "upp_ranks", 1)
+        if "upp_ranks" in spec and self.upp_agent is None:
+            raise ValueError(
+                "upp_ranks is for an experiment agent launched with a upp_agent"
+            )
+        # Checked here too, so a wrong suite does not wait for the steps before
+        # the forecast
+        if "physics_suite" in spec:
+            _forecast.check_suite(spec["physics_suite"])
+        # As the mesh agent reads it: a regional block that is None is none
+        regional = mesh.get("regional") is not None
+        if regional and length % lbc_hours:
+            raise ValueError(
+                f"length_hours ({length}) must be a whole number of "
+                f"lbc_interval_hours ({lbc_hours}) on a regional mesh"
+            )
+        # The mesh is partitioned for every count the steps run on, and any
+        # the request gives. As a list, since a set cannot be sent as JSON.
+        given = mesh.get("ranks", [])
+        if not isinstance(given, (list, tuple, set, frozenset)) or not all(
+            not isinstance(count, bool) and isinstance(count, int) and count > 0
+            for count in given
+        ):
+            raise ValueError(
+                f"ranks of mesh must be a list or set of positive integers, "
+                f"got {given!r}"
+            )
+        mesh["ranks"] = sorted({*given, *ranks.values()})
+        # The input data agent stages under <output_path>/<yyyymmddhh>, so the
+        # root puts the data in the cycle's directory
+        input_data.update(
+            yyyymmddhh=cycle,
+            ics_or_lbcs="both" if regional else "ics",
+            output_path=str(root),
+        )
+        # The input data agent reads the length and interval only to know which
+        # boundary conditions to fetch, so a global run, which has none and
+        # stages only the initial conditions, gives neither
+        if regional:
+            input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
+        return {
+            "root": root,
+            "cycle": cycle,
+            "cycle_dir": cycle_dir,
+            "geog_dir": geog_dir,
+            "mesh": mesh,
+            "input_data": input_data,
+            "ranks": ranks,
+            "regional": regional,
+            "length": length,
+            "upp_ranks": upp_ranks,
+        }
+
     @agent_action
     async def run_experiment(self, spec: dict[str, Any]) -> dict[str, Any]:
         """Run an MPAS forecast from end to end, reusing the steps already done.
@@ -431,85 +530,167 @@ class _ExperimentBehavior:
             If the run is cancelled. The log and manifest record it, and the
             steps that were running finish in their agents.
         """
-        if not isinstance(spec, dict):
-            raise ValueError(f"The spec must be a dict, got {type(spec).__name__}")
-        unknown = sorted(str(key) for key in spec if key not in SPEC_KEYS)
-        if unknown:
-            raise ValueError(
-                f"Unknown spec keys: {', '.join(unknown)}. Valid keys: "
-                f"{', '.join(sorted(SPEC_KEYS))}"
-            )
-        root = self._path(spec.get("experiment"), "experiment")
-        cycle = self._cycle(spec.get("cycle"))
-        cycle_dir = root / cycle
-        geog_dir = self._path(spec.get("geog_dir"), "geog_dir")
-        mesh = self._request(spec, "mesh", _MESH_SET)
-        name = mesh.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"mesh must have a name, got {name!r}")
-        input_data = self._request(spec, "input_data", _INPUT_DATA_SET)
-        length = self._hours(spec, "length_hours", None)
-        lbc_hours = self._hours(spec, "lbc_interval_hours", 6)
-        ranks = {"ics": self._ranks(spec, "ics_ranks", 1)}
-        ranks["lbcs"] = self._ranks(spec, "lbcs_ranks", ranks["ics"])
-        ranks["forecast"] = self._ranks(spec, "forecast_ranks", 1)
-        ranks["mpassit"] = self._ranks(spec, "mpassit_ranks", 1)
-        # UPP decomposes the grid itself, so its ranks need no partition of the mesh
-        upp_ranks = self._ranks(spec, "upp_ranks", 1)
-        if "upp_ranks" in spec and self.upp_agent is None:
-            raise ValueError(
-                "upp_ranks is for an experiment agent launched with a upp_agent"
-            )
-        # Checked here too, so a wrong suite does not wait for the steps before
-        # the forecast
-        if "physics_suite" in spec:
-            _forecast.check_suite(spec["physics_suite"])
-        # As the mesh agent reads it: a regional block that is None is none
-        regional = mesh.get("regional") is not None
-        if regional and length % lbc_hours:
-            raise ValueError(
-                f"length_hours ({length}) must be a whole number of "
-                f"lbc_interval_hours ({lbc_hours}) on a regional mesh"
-            )
-        # The mesh is partitioned for every count the steps run on, and any
-        # the request gives. As a list, since a set cannot be sent as JSON.
-        given = mesh.get("ranks", [])
-        if not isinstance(given, (list, tuple, set, frozenset)) or not all(
-            not isinstance(count, bool) and isinstance(count, int) and count > 0
-            for count in given
-        ):
-            raise ValueError(
-                f"ranks of mesh must be a list or set of positive integers, "
-                f"got {given!r}"
-            )
-        mesh["ranks"] = sorted({*given, *ranks.values()})
-        # The input data agent stages under <output_path>/<yyyymmddhh>, so the
-        # root puts the data in the cycle's directory
-        input_data.update(
-            yyyymmddhh=cycle,
-            ics_or_lbcs="both" if regional else "ics",
-            output_path=str(root),
-        )
-        # The input data agent reads the length and interval only to know which
-        # boundary conditions to fetch, so a global run, which has none and
-        # stages only the initial conditions, gives neither
-        if regional:
-            input_data.update(forecast_length=length, lbc_interval_hours=lbc_hours)
-        lock = self._locks.setdefault(str(cycle_dir), asyncio.Lock())
+        checked = self._checked(spec)
+        lock = self._locks.setdefault(str(checked["cycle_dir"]), asyncio.Lock())
         async with lock:
             return await self._run(
                 spec,
-                cycle,
-                cycle_dir,
-                root,
-                mesh,
-                input_data,
-                geog_dir,
-                ranks,
-                regional,
-                length,
-                upp_ranks,
+                checked["cycle"],
+                checked["cycle_dir"],
+                checked["root"],
+                checked["mesh"],
+                checked["input_data"],
+                checked["geog_dir"],
+                checked["ranks"],
+                checked["regional"],
+                checked["length"],
+                checked["upp_ranks"],
             )
+
+    @agent_action
+    async def spec_from_prompt(
+        self,
+        prompt: str,
+        model: str,
+        template: dict[str, Any],
+        reasoning_effort: str | None = None,
+    ) -> dict[str, Any]:
+        """Return the spec of the experiment a prompt describes, with its mesh made.
+
+        The mesh agent reads the prompt for the mesh, with its
+        ``mesh_config_from_prompt``, and the input data agent for the times,
+        with its ``input_data_request_from_prompt``: the cycle, the forecast's
+        length, the hours between boundary conditions, and the data's source
+        and grid, if it names them. Both read it with the LLM ``model``, on
+        their ``service`` resources. The output interval is read from the
+        prompt's words, such as "hourly output" or "output every 3 hours".
+        What the prompt does not say comes from the ``template``.
+
+        The mesh is made, and plotted, in the experiment's ``meshes``
+        directory, as ``run_experiment`` makes it, so its cells are known: the
+        forecast gets a rank for each ``cells_per_rank`` of them, on whole nodes
+        of ``cores_per_node`` cores if it takes more than one, and the initial
+        and boundary conditions as many, up to a node. ``run_experiment`` of
+        the spec then reuses the mesh, and partitions it for the ranks. A mesh
+        the spec is changed to is made then, with ranks worked out for this
+        one.
+
+        Parameters
+        ----------
+        prompt : str
+            What experiment to run, such as "a 48 hour forecast on a 12 km
+            mesh over central Europe from 12 UTC on September 12, 2024, with
+            hourly output"
+        model : str
+            The litellm model string, such as
+            ``"bedrock/us.anthropic.claude-sonnet-5-5"``, whose credentials are
+            in the environment of the mesh and input data agents' ``service``
+            resources
+        template : dict
+            What the prompt leaves out:
+
+            * ``experiments_dir``: the directory the experiment is made in, as
+              ``<experiments_dir>/<the mesh's name>``
+            * ``geog_dir``: as the spec's
+            * ``input_data``: optionally, the spec's ``input_data``, such as
+              its ``stores``, whose ``source``, ``grid`` and
+              ``time_offset_hours`` the prompt's replace
+            * ``length_hours``, ``lbc_interval_hours``,
+              ``history_interval_hours``, ``diagnostics_interval_hours``:
+              optionally, as the spec's, for a prompt that does not say them
+            * ``time_step``, ``physics_suite``, ``mpassit_ranks``,
+              ``upp_ranks``: optionally, as the spec's
+            * ``cells_per_rank``: optionally, the forecast's cells a rank, by
+              default 800
+            * ``cores_per_node``: optionally, the cores of a node of the model
+              agent's ``mpi`` resource, which the ranks are rounded to
+        reasoning_effort : str, optional
+            How much the model reasons before answering, as for the agents'
+            prompt actions
+
+        Returns
+        -------
+        dict
+            * ``spec``: the experiment's spec, which ``run_experiment`` takes
+            * ``defaults``: the spec's keys the template or a default gave, by
+              key, with why
+            * ``cells``: the mesh's cells, which the ranks are for
+            * ``mesh``: the mesh agent's ``generate_mesh`` result, with the
+              mesh's files and plots
+            * ``input_data_defaults``: what the input data agent gave, by key,
+              with why
+            * ``corrected``: why the input data agent's model was asked again,
+              as ``input_data_request_from_prompt`` returns it, present only
+              then
+            * ``fallback`` and ``merged``: as ``mesh_config_from_prompt``
+              returns them, present only then
+
+        Raises
+        ------
+        ValueError
+            If an argument is invalid, the prompt cannot be made into a mesh
+            or a request for input data, or the spec would be invalid, as when
+            the prompt asks for more than one cycle, or for a length that is
+            not a whole number of the boundary conditions' interval. The spec
+            is checked before the mesh is made.
+        RuntimeError
+            If the mesh's cells are not known once it is made, or an agent's
+            action fails, as the agents raise it.
+        """
+        from chiltepin.agents.mpas import _experiment_prompt
+
+        for key, value in (("prompt", prompt), ("model", model)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{key} must be a non-empty string, got {value!r}")
+        template = _experiment_prompt.check_template(template)
+        options = {"reasoning_effort": reasoning_effort}
+        # Both read the prompt at once, each for its part
+        read_mesh = self.mesh_agent.mesh_config_from_prompt(prompt, model, **options)
+        read_data = self.input_data_agent.input_data_request_from_prompt(
+            prompt, model, **options
+        )
+        meshed, data = await asyncio.gather(read_mesh, read_data)
+        mesh = {**meshed["mesh_config"], "plot": True}
+        name = mesh.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"The mesh from the prompt has no name, got {name!r}")
+        experiment = self._path(template["experiments_dir"], "experiments_dir") / name
+        upp = self.upp_agent is not None
+        # The spec is checked before the mesh is made, which can take minutes,
+        # with ranks for a mesh of one cell, which the mesh's own replace
+        provisional, _ = _experiment_prompt.spec_of(
+            prompt, template, mesh, data, 1, str(experiment), upp
+        )
+        self._checked(provisional)
+        made = await self.mesh_agent.generate_mesh(mesh, str(experiment / "meshes"))
+        cells = made.get("cells")
+        if cells is None:
+            raise RuntimeError(
+                f"The mesh agent made the mesh {name}, but its cells are not known, "
+                "so its ranks cannot be worked out"
+            )
+        spec, defaults = _experiment_prompt.spec_of(
+            prompt,
+            template,
+            mesh,
+            data,
+            cells,
+            str(experiment),
+            upp,
+        )
+        result: dict[str, Any] = {
+            "spec": spec,
+            "defaults": defaults,
+            "cells": cells,
+            "mesh": made,
+            "input_data_defaults": data.get("defaults", {}),
+        }
+        if "corrected" in data:
+            result["corrected"] = data["corrected"]
+        for key in ("fallback", "merged"):
+            if key in meshed:
+                result[key] = meshed[key]
+        return result
 
     async def _run(
         self,

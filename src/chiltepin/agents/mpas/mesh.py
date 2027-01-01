@@ -4929,6 +4929,8 @@ class _MeshBehavior:
               one: a list of ``{"places": [...], "resolution": ..., "reason":
               why}``, one per merge
             - reused: True, present only if the mesh existed and was reused
+            - cells: the mesh's number of cells, from its graph file, present
+              only if the file can be read
 
         Raises
         ------
@@ -5035,7 +5037,37 @@ class _MeshBehavior:
                     result["plots"] = plots
                     if warning is not None:
                         result["plot_error"] = warning
+        cells = self._graph_cells(result.get("graph"))
+        if cells is not None:
+            result["cells"] = cells
         return result
+
+    @staticmethod
+    def _graph_cells(graph: str | None) -> int | None:
+        """Return a mesh's number of cells, from its graph file's first line.
+
+        The first line of a Metis graph file, such as ``graph.info``, is its
+        number of vertices, a mesh's cells, and of edges.
+
+        Parameters
+        ----------
+        graph : str or None
+            The graph file, or None if the mesh has none
+
+        Returns
+        -------
+        int or None
+            The number of cells, or None if the file cannot be read as a graph
+        """
+        if graph is None:
+            return None
+        try:
+            with open(graph) as f:
+                first = f.readline().split()
+            cells = int(first[0])
+        except (OSError, ValueError, IndexError):
+            return None
+        return cells if cells > 0 else None
 
     @staticmethod
     def _requested_resolutions(mesh_config: dict[str, Any]) -> dict[str, str]:

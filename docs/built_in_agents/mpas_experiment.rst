@@ -44,6 +44,9 @@ Actions
 
 ``run_experiment(spec)``
    Runs an experiment. See `Experiments`_.
+``spec_from_prompt(prompt, model, template, reasoning_effort=None)``
+   Makes an experiment's spec from a prompt, and makes its mesh. See
+   `Experiments from Prompts`_.
 
 Experiments
 -----------
@@ -171,6 +174,103 @@ error and the paths of the log and manifest.
 
 The first version runs one cycle, with MPAS's default physics, and gives the
 steps no namelist options of their own.
+
+Experiments from Prompts
+------------------------
+
+``spec_from_prompt`` makes the spec of the experiment a prompt describes, for
+``run_experiment``, such as:
+
+.. code-block:: text
+
+   A 48 hour forecast on a 12 km mesh over central Europe from 12 UTC on
+   September 12, 2024, with hourly output
+
+The mesh and input data agents read the prompt at once, with the LLM
+``model``, as their ``mesh_config_from_prompt`` and
+``input_data_request_from_prompt`` do, on their ``service`` resources, whose
+environment must have the model's credentials. The mesh agent gives the mesh,
+and the input data agent the cycle, the forecast's length, the hours between
+boundary conditions, and the data's source and grid, if the prompt names them.
+The hours between outputs, for ``history_interval_hours`` and
+``diagnostics_interval_hours``, are read from the prompt's words, such as
+"hourly output", "3-hourly output" or "output every 3 hours", the first the
+prompt says. An interval of less than an hour, such as "half-hourly output",
+is not read. A prompt that asks for runs of several cycles is refused, since an
+experiment runs one.
+
+The mesh is then made, and plotted, in the experiment's ``meshes`` directory,
+as ``run_experiment`` would make it, so its number of cells is known. The
+forecast gets a rank for each ``cells_per_rank`` cells, rounded up, and, if
+that is more than a node of ``cores_per_node`` cores, whole nodes. The initial
+and boundary conditions get as many ranks, up to a node. ``run_experiment`` of
+the spec reuses the mesh and partitions it for the ranks.
+
+The ``template`` gives what the prompt leaves out:
+
+``experiments_dir``
+   The directory the experiment is made in, as
+   ``<experiments_dir>/<the mesh's name>``.
+``geog_dir``
+   As the spec's.
+``input_data``
+   Optionally, the spec's ``input_data``, such as its ``stores``. The
+   ``source``, ``grid`` and ``time_offset_hours`` the input data agent gives
+   replace the template's.
+``length_hours``, ``lbc_interval_hours``, ``history_interval_hours``, ``diagnostics_interval_hours``
+   Optionally, as the spec's, for a prompt that does not say them. A global
+   run's prompt without a length needs the template's ``length_hours``. The
+   input data agent refuses a regional run's prompt without one, since the
+   boundary conditions it stages depend on it.
+``time_step``, ``physics_suite``, ``mpassit_ranks``, ``upp_ranks``
+   Optionally, as the spec's. ``upp_ranks`` goes in the spec only for an
+   agent with a ``upp_agent``.
+``cells_per_rank``
+   Optionally, the forecast's cells for each rank, by default 800.
+``cores_per_node``
+   Optionally, the cores of a node of the model agent's ``mpi`` resource. By
+   default the ranks are not rounded to nodes.
+
+It returns a dictionary with:
+
+* ``spec``: the spec, to check, or change, before ``run_experiment``. A
+  different mesh in it is made by ``run_experiment``, with the ranks worked
+  out for this one.
+* ``defaults``: the spec's keys the template or a default gave, with why.
+* ``cells``: the mesh's number of cells.
+* ``mesh``: the mesh agent's ``generate_mesh`` result.
+* ``input_data_defaults``: what the input data agent gave by default, with
+  why.
+* ``corrected``, ``fallback`` and ``merged``: as the input data and mesh
+  agents return them, present only then.
+
+For example, with the agent launched as in `Deployment Example`_:
+
+.. code-block:: python
+
+   made = await experiment.spec_from_prompt(
+       "A 48 hour forecast on a 12 km mesh over central Europe from 12 UTC "
+       "on September 12, 2024, with hourly output",
+       "bedrock/us.anthropic.claude-sonnet-5-5",
+       {
+           "experiments_dir": "/path/to/experiments",
+           "geog_dir": "/path/to/geog",
+           "input_data": {"stores": ["aws"]},
+           "cores_per_node": 96,
+           "mpassit_ranks": 16,
+           "upp_ranks": 16,
+       },
+   )
+   print(made["spec"], made["defaults"])
+   result = await experiment.run_experiment(made["spec"])
+
+An invalid prompt, model or template raises ``ValueError`` before the prompt
+is read. A prompt that cannot be made into a mesh or a request for input data
+raises ``ValueError`` too, as does one whose spec ``run_experiment`` would
+refuse, such as a length that is not a whole number of the boundary
+conditions' interval, which is checked before the mesh is made.
+``RuntimeError`` is raised if the mesh's cells are not known once it is made,
+or an agent's action fails.
 
 Deployment Example
 ------------------

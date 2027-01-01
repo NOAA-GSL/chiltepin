@@ -249,6 +249,8 @@ Actions
    again. A reused mesh whose directory has both files returns both. For a
    global mesh the mesh file is a symlink to the shared one, which is the made
    mesh's grid file, and for a regional mesh it is the file the programs wrote.
+   The result also has ``"cells"``, the mesh's number of cells, read from the
+   first line of its graph file, unless the file cannot be read.
 
    * ``mesh_config``: Dictionary with optional ``resolution`` (default
      ``"120km"``), mesh ``name`` (default ``"mesh_<resolution>"``),
