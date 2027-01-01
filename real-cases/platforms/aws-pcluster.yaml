@@ -3,11 +3,15 @@
 # AWS ParallelCluster, with Slurm, and spack-stack installed as in the tests'
 # docker cluster, at /scratch1/spack-stack/envs/unified-env. Every resource's
 # tasks go through the Globus Compute endpoint "chiltepin", on the head node,
-# which gets each resource's settings and starts its Slurm jobs. Its UUID
-# replaces e487fec6-d5fe-4c72-a233-b94d67eff53f in each resource. One queue, "compute",
-# of m8i.48xlarge nodes: 96 physical cores each, since its 192 vCPUs are 2
-# hyperthreads a core, and MPAS, MPASSIT and UPP run one rank a core. The head
-# node runs the agents and the service resource.
+# which gets each resource's settings and starts its Slurm jobs. Its UUID is
+# each resource's endpoint. Two queues: "compute", of c8i.48xlarge nodes, with
+# 96 physical cores each, since their 192 vCPUs are 2 hyperthreads a core, and
+# "compute-small", of c8i.8xlarge nodes, with 16. MPAS, MPASSIT and UPP run
+# one rank a core. The head node runs the agents and the service resource.
+#
+# Parsl gives each MPI run whole nodes, so MPASSIT's and UPP's runs, one for
+# each output time, go on the small nodes, as agent_resources says, and the
+# forecast and the initial and boundary conditions on the big ones.
 #
 # For other instances: cores_per_node is their physical cores, 192 for
 # c7a.48xlarge and hpc7a.96xlarge, and the cases' ranks_per_node matches it.
@@ -29,9 +33,9 @@
 # The service resource downloads the GFS data, the GEOG data, Natural Earth's
 # map layers and the tools' sources, so it needs internet access. It runs on
 # the head node, where the endpoint is, so a download does not start a whole
-# compute node. For it to
-# run on the compute queue instead, give it the compute resource's Slurm
-# settings, with cores_per_node 1 and exclusive False.
+# compute node. For it to run on the compute queue instead, give it the
+# compute resource's Slurm settings, with cores_per_node 1 and exclusive
+# False.
 mpi:
   endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
   mpi: True
@@ -63,6 +67,22 @@ mpi:
     - "export CHILTEPIN_MPIF90=$MPIF90"
     # Parsl's mpiexec commands, in Open MPI's flags
     - "export PATH=/scratch1/chiltepin/real-cases/bin:$PATH"
+# MPASSIT's and UPP's runs: a job of one small node for each at once, up to
+# the queue's 8 nodes. Each job runs one at a time, so none is set aside.
+mpi-small:
+  endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
+  mpi: True
+  max_mpi_apps: 1
+  mpi_launcher: "mpiexec"
+  provider: "slurm"
+  cores_per_node: 16
+  nodes_per_block: 1
+  max_blocks: 8
+  exclusive: True
+  partition: "compute-small"
+  account: ""
+  walltime: "6:00:00"
+  environment: *common-env
 service:
   endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
   mpi: False
@@ -87,6 +107,13 @@ agents:
   endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
   provider: "localhost"
   max_workers_per_node: 8
+# The agents whose mpi resource is another: MPASSIT's and UPP's runs, on the
+# small nodes
+agent_resources:
+  mpassit:
+    mpi: mpi-small
+  upp:
+    mpi: mpi-small
 # The UPP agent's compute and mpi resources also load these, which UPP's own
 # modulefiles name: its libraries, and wgrib2, which the agent uses for the
 # statistics of the GRIB2 files it writes if it is there.

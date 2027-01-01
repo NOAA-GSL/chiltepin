@@ -12,6 +12,9 @@ Usage::
 
 PLATFORM is a platform configuration, such as ``platforms/aws-pcluster.yaml``,
 with ``service``, ``compute`` and ``mpi`` resources and a ``upp_environment``.
+Its ``agent_resources`` can give an agent another of its resources under a
+resource's name, such as ``{"upp": {"mpi": "mpi-small"}}`` for UPP's MPI runs
+on smaller nodes.
 CASE is a case file, such as ``cases/conus-12km.yaml``: the experiment's spec,
 as the experiment agent's ``run_experiment`` takes it, and the agents' launch
 settings. Relative paths in the case are taken from the case file's directory.
@@ -203,12 +206,21 @@ async def run(platform_file: Path, case_file: Path, root: str | None = None) -> 
     controller = HERE / "runs" / f"{case_file.stem}-controller"
     controller.mkdir(parents=True, exist_ok=True)
 
+    instead = platform.get("agent_resources", {})
+
     def resources(
-        *names: str, extra: list[str] | tuple[str, ...] = ()
+        agent: str, names: tuple[str, ...], extra: list[str] | tuple[str, ...] = ()
     ) -> dict[str, Any]:
         chosen = {}
         for name in names:
-            resource = dict(platform[name])
+            # The platform's resource the agent uses under this name
+            source = instead.get(agent, {}).get(name, name)
+            if source not in platform:
+                raise SystemExit(
+                    f"The {agent} agent's {name} resource is {source}, which the "
+                    "platform does not define"
+                )
+            resource = dict(platform[source])
             if name in ("compute", "mpi"):
                 resource["environment"] = list(resource.get("environment", [])) + list(
                     extra
@@ -227,7 +239,7 @@ async def run(platform_file: Path, case_file: Path, root: str | None = None) -> 
                     agent,
                     executor="agent-executor",
                     kwargs={**settings.get(name, {}), **kwargs},
-                    agent_workflow_config=resources(*names, extra=extra)
+                    agent_workflow_config=resources(name, names, extra=extra)
                     if names
                     else None,
                     agent_workflow_run_dir=os.path.join(runinfo, name),

@@ -15,12 +15,15 @@ output time.
   the 12 km case reads it.
 - `cases/conus-rehearsal.yaml`: the same rehearsal on the tests' docker
   cluster.
-- `platforms/aws-pcluster.yaml`: AWS ParallelCluster with spack-stack, one
-  `compute` queue of m8i.48xlarge nodes (96 physical cores), with every
-  resource's tasks going through the Globus Compute endpoint `chiltepin` on
-  the head node. Its UUID replaces `ENDPOINT_UUID` in each resource. Its MPI
-  runs use Open MPI's `mpiexec`, through `bin/mpiexec`, since its Slurm has no
-  PMIx plugin for `srun`.
+- `platforms/aws-pcluster.yaml`: AWS ParallelCluster with spack-stack, with
+  every resource's tasks going through the Globus Compute endpoint
+  `chiltepin` on the head node, and the agents running there too. Its
+  `compute` queue has c8i.48xlarge nodes (96 physical cores), for the builds,
+  the maps, the forecast and the conditions. Its `compute-small` queue has
+  c8i.8xlarge nodes (16 cores), for MPASSIT's and UPP's runs, one node each,
+  as its `agent_resources` puts them, since Parsl gives each MPI run whole
+  nodes. Its MPI runs use Open MPI's `mpiexec`, through `bin/mpiexec`, since
+  its Slurm has no PMIx plugin for `srun`.
 - `bin/mpiexec`: turns the MPICH flags of Parsl's `mpiexec` launcher into
   Open MPI's, and runs the next `mpiexec` on `PATH`. A stopgap until the
   cluster's Slurm has PMIx, or chiltepin has an Open MPI launcher.
@@ -45,6 +48,18 @@ pip install -e "..[mpas,plots]"
 python run_case.py platforms/aws-pcluster.yaml cases/conus-rehearsal-aws.yaml
 python run_case.py platforms/aws-pcluster.yaml cases/conus-12km.yaml
 ```
+
+From another machine, with the same Python version, chiltepin and `chiltepin
+login`, the agents run on the head node through the endpoint, and `--root`
+says where `real-cases` is there:
+
+```bash
+python run_case.py platforms/aws-pcluster.yaml cases/conus-12km.yaml --root /scratch1/chiltepin/real-cases
+python check_endpoint.py platforms/aws-pcluster.yaml
+```
+
+`check_endpoint.py` runs a task on each resource, and an MPI hello world on
+2 nodes and on 1, to check the endpoint before a case.
 
 The rehearsal takes about half an hour once the tools are built, and the GEOG
 data, about 30 GB, is downloaded to `/scratch1/geog` the first time.

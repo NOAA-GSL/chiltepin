@@ -5,10 +5,13 @@
 # maps of every hour. About 167,000 cells. Relative paths are from this file's
 # directory, so the run is in real-cases/runs, on /scratch1 on AWS.
 #
-# The ranks and ranks_per_node are for nodes of 96 physical cores, such as
-# m8i.48xlarge or c8i.48xlarge: the forecast on 2 nodes, about 870 cells a rank.
-# For nodes of 192, such as c7a.48xlarge or hpc7a.96xlarge, set ranks_per_node
-# to 192, and the forecast can have 384 ranks on the same 2 nodes.
+# The ranks and ranks_per_node are for the AWS cluster's nodes: the forecast
+# and the conditions on nodes of 96 physical cores, c8i.48xlarge, the forecast
+# on 2, about 870 cells a rank, and MPASSIT's and UPP's runs, one for each
+# output time, on nodes of 16, c8i.8xlarge, a node each, as the platform's
+# agent_resources puts them. For big nodes of 192 cores, such as c7a.48xlarge,
+# set the model's ranks_per_node to 192, and the forecast can have 384 ranks
+# on the same 2 nodes.
 spec:
   experiment: ../runs/conus-12km
   # The forecast's start. GFS on AWS goes back to 2021.
@@ -47,7 +50,7 @@ agents:
     ranks_per_node: 96
   mpassit:
     build_jobs: 16
-    ranks_per_node: 96
+    ranks_per_node: 16
   upp:
     build_jobs: 16
-    ranks_per_node: 96
+    ranks_per_node: 16
