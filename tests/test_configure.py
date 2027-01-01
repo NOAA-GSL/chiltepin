@@ -848,3 +848,85 @@ class TestIntegrationScenarios:
             ex for ex in config.executors if isinstance(ex, GlobusComputeExecutor)
         ]
         assert len(gc_executors) == 1
+
+
+def _api_error(status, code="RESOURCE_CONFLICT"):
+    """Return a Globus API error of an HTTP status, as Globus Compute raises it."""
+    import json
+
+    import requests
+    from globus_sdk import GlobusAPIError
+
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps({"code": code, "reason": "try again"}).encode()
+    response.headers["Content-Type"] = "application/json"
+    response.request = requests.Request("POST", "https://compute.example/submit")
+    response.request = response.request.prepare()
+    response.url = response.request.url
+    return GlobusAPIError(response)
+
+
+class TestRetryConflicts:
+    """Test that tasks Globus Compute answers with 409 are sent again."""
+
+    @pytest.fixture(autouse=True)
+    def no_waits(self, monkeypatch):
+        self.waits = []
+        monkeypatch.setattr(configure.time, "sleep", self.waits.append)
+
+    def client(self, *answers):
+        client = mock.Mock()
+        client.batch_run = mock.Mock(side_effect=list(answers))
+        return client
+
+    def test_tasks_are_sent_again_after_a_conflict(self):
+        client = self.client(_api_error(409), _api_error(409), "response")
+        batch_run = client.batch_run
+        configure._retry_conflicts(client)
+        assert client.batch_run("endpoint", "batch") == "response"
+        assert batch_run.call_args_list == [mock.call("endpoint", "batch")] * 3
+        assert self.waits == [1, 2]
+
+    def test_other_errors_are_raised_at_once(self):
+        client = self.client(_api_error(500), "response")
+        configure._retry_conflicts(client)
+        with pytest.raises(Exception) as raised:
+            client.batch_run("endpoint", "batch")
+        assert raised.value.http_status == 500
+        assert self.waits == []
+
+    def test_other_conflicts_are_raised_at_once(self):
+        client = self.client(_api_error(409, code="OTHER"), "response")
+        configure._retry_conflicts(client)
+        with pytest.raises(Exception) as raised:
+            client.batch_run("endpoint", "batch")
+        assert raised.value.code == "OTHER"
+        assert self.waits == []
+
+    def test_the_last_conflict_is_raised(self):
+        waits = configure.CONFLICT_WAITS
+        client = self.client(*[_api_error(409)] * (len(waits) + 1))
+        batch_run = client.batch_run
+        configure._retry_conflicts(client)
+        with pytest.raises(Exception) as raised:
+            client.batch_run("endpoint", "batch")
+        assert raised.value.http_status == 409
+        assert batch_run.call_count == len(waits) + 1
+        assert self.waits == list(waits)
+
+    def test_a_client_is_made_to_retry_once(self):
+        client = self.client(_api_error(409), "response")
+        configure._retry_conflicts(client)
+        retried = client.batch_run
+        assert configure._retry_conflicts(client) is client
+        assert client.batch_run is retried
+        assert client.batch_run("endpoint", "batch") == "response"
+        assert self.waits == [1]
+
+    def test_a_globus_compute_executor_s_client_retries(self):
+        config = {"endpoint": "12345678-1234-5678-1234-567812345678"}
+        client = mock.Mock()
+        executor = configure.create_globus_compute_executor("gc", config, client)
+        assert executor.executor.client is client
+        assert client.batch_run._chiltepin_retries is True

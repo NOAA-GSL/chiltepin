@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
+import pickle
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -99,6 +101,43 @@ def _init_signature(
         at -= 1
     parameters[at:at] = own
     return wrapper.replace(parameters=parameters)
+
+
+logger = logging.getLogger(__name__)
+
+
+def _sendable(error: Exception) -> Exception:
+    """Return an action's error, or one like it that can be sent to its caller.
+
+    An action's error goes to its caller pickled, with its cause and context,
+    as Parsl's tblib pickles them. One that cannot be unpickled, such as a
+    Globus SDK ``GlobusAPIError``, which needs the HTTP response it was made
+    from, does not reach the caller as itself. Such an error is logged, with its
+    traceback, and replaced by a ``RuntimeError`` with its type and message,
+    which the action raises with no cause or context.
+
+    Parameters
+    ----------
+    error : Exception
+        The action's error
+
+    Returns
+    -------
+    Exception
+        The error, if it can be pickled and unpickled, or else a
+        ``RuntimeError`` of its type and message
+    """
+    try:
+        pickle.loads(pickle.dumps(error))
+    except Exception:
+        kind = f"{type(error).__module__}.{type(error).__qualname__}"
+        logger.error(
+            f"An action's {kind} cannot be sent to its caller, so a RuntimeError "
+            "of its type and message is sent instead",
+            exc_info=error,
+        )
+        return RuntimeError(f"{kind}: {error}")
+    return error
 
 
 def agent_action(func: Callable) -> Callable:
@@ -622,7 +661,15 @@ def chiltepin_agent(
                         @academy_action
                         async def action_method(self, *args, **kwargs):
                             method = getattr(self._behavior, method_name)
-                            return await method(*args, **kwargs)
+                            try:
+                                return await method(*args, **kwargs)
+                            except Exception as e:
+                                sendable = _sendable(e)
+                                if sendable is e:
+                                    raise
+                            # Raised here, with no cause or context, which would
+                            # be pickled with it and keep it from being sent
+                            raise sendable
 
                         method = getattr(behavior_class, method_name)
                         action_method.__name__ = method_name
@@ -639,13 +686,22 @@ def chiltepin_agent(
                         @academy_action
                         async def action_method(self, *args, **kwargs):
                             method = getattr(self._behavior, method_name)
-                            result = method(*args, **kwargs)
+                            try:
+                                result = method(*args, **kwargs)
 
-                            # Check if it's a Parsl AppFuture (from task decorator)
-                            if isinstance(result, AppFuture):
-                                # It's a Parsl AppFuture - wrap it
-                                return await wait_for_task(result)
-                            return result
+                                # Check if it's a Parsl AppFuture (from task
+                                # decorator)
+                                if isinstance(result, AppFuture):
+                                    # It's a Parsl AppFuture - wrap it
+                                    return await wait_for_task(result)
+                                return result
+                            except Exception as e:
+                                sendable = _sendable(e)
+                                if sendable is e:
+                                    raise
+                            # Raised here, with no cause or context, which would
+                            # be pickled with it and keep it from being sent
+                            raise sendable
 
                         method = getattr(behavior_class, method_name)
                         action_method.__name__ = method_name

@@ -465,6 +465,75 @@ class CoordinatorAgent:
         return text
 
 
+class Unsendable(Exception):
+    """An error that pickles, but cannot be unpickled, as a Globus API error."""
+
+    def __init__(self, status, reason):
+        super().__init__(f"{status} {reason}")
+        self.status = status
+
+
+@chiltepin_agent()
+class FailingAgent:
+    @agent_action
+    async def fail_async(self) -> None:
+        raise Unsendable(409, "in use")
+
+    @agent_action
+    async def fail_plainly(self) -> None:
+        raise ValueError("plain")
+
+    @agent_action
+    def fail_sync(self) -> None:
+        raise Unsendable(409, "in use")
+
+
+def test_an_error_that_can_be_sent_is_kept():
+    from chiltepin.agents._decorators import _sendable
+
+    error = ValueError("plain")
+    assert _sendable(error) is error
+
+
+def test_an_error_that_cannot_be_sent_is_replaced():
+    from chiltepin.agents._decorators import _sendable
+
+    replaced = _sendable(Unsendable(409, "in use"))
+    assert type(replaced) is RuntimeError
+    assert str(replaced) == "tests.test_agents.Unsendable: 409 in use"
+
+
+@pytest.mark.asyncio
+async def test_an_action_s_error_reaches_its_caller_even_if_it_cannot_be_sent(
+    tmp_path,
+):
+    from chiltepin import AgentRuntime, Workflow
+
+    config = get_test_config()
+    workflow = Workflow(config, run_dir=str(tmp_path / "runinfo"))
+    workflow.start()
+    try:
+        agent_runtime = AgentRuntime(workflow=workflow)
+        async with await agent_runtime.manager() as manager:
+            agent = await manager.launch(
+                FailingAgent,
+                agent_workflow_config=config,
+                executor="test-executor",
+            )
+            with pytest.raises(
+                RuntimeError, match="tests.test_agents.Unsendable: 409 in use"
+            ):
+                await asyncio.wait_for(agent.fail_async(), 60)
+            with pytest.raises(
+                RuntimeError, match="tests.test_agents.Unsendable: 409 in use"
+            ):
+                await asyncio.wait_for(agent.fail_sync(), 60)
+            with pytest.raises(ValueError, match="plain"):
+                await asyncio.wait_for(agent.fail_plainly(), 60)
+    finally:
+        workflow.cleanup()
+
+
 class TestChiltepinAgentDecorator:
     """Test the @chiltepin_agent decorator."""
 
