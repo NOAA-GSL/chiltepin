@@ -313,6 +313,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `client` argument. They use the shared login
 
 ### Fixed
+- **Metis on RHEL**: The MPAS mesh agent builds Metis on systems such as RHEL, where GKlib
+  installs its library in `lib64`, which Metis did not link from, so the build failed
+  with `cannot find -lGKlib`. GKlib's library is linked into `lib` too
 - **Agent Signatures**: `@chiltepin_agent` agents and their actions show their real
   arguments to `inspect.signature()` and in the API reference, instead of
   `(*args, **kwargs)`. An agent shows its behavior's arguments followed by the keyword-only
