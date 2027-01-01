@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Storm Boris, from a prompt, with the same template and agents as
+# cases/helene-prompt.yaml: the low that formed over northern Italy and moved
+# north-east, bringing days of heavy rain and floods to Austria, the Czech
+# Republic, Poland, Slovakia and Romania from September 12, 2024. 72 hours
+# from 12 UTC on the 12th covers the worst of the rain, to the 15th.
+prompt: >-
+  A 72 hour forecast of Storm Boris's heavy rain and flooding over central
+  Europe, from the Alps and northern Italy to Poland and Romania, on a 12 km
+  mesh, from 12 UTC on September 12, 2024, with hourly output and 3-hourly
+  boundary conditions
+model: bedrock/us.anthropic.claude-sonnet-5-5
+template:
+  experiments_dir: ../runs/prompts
+  geog_dir: /scratch1/geog
+  input_data:
+    source: GFS
+    grid: 0p25
+    stores: [aws]
+  physics_suite: mesoscale_reference
+  cells_per_rank: 1000
+  cores_per_node: 96
+  mpassit_ranks: 8
+  upp_ranks: 16
+agents:
+  model:
+    build_jobs: 16
+    ranks_per_node: 96
+  mpassit:
+    build_jobs: 16
+    ranks_per_node: 16
+  upp:
+    build_jobs: 16
+    ranks_per_node: 16

@@ -15,6 +15,14 @@ output time.
   the 12 km case reads it.
 - `cases/conus-rehearsal.yaml`: the same rehearsal on the tests' docker
   cluster.
+- `cases/helene-prompt.yaml` and `cases/boris-prompt.yaml`: experiments from
+  prompts, Hurricane Helene over the contiguous US and Storm Boris over central
+  Europe, each on a 12 km mesh. The experiment agent's `spec_from_prompt`
+  reads the mesh and the times from the prompt with Claude Sonnet on Bedrock,
+  makes the mesh, and works out the forecast's ranks from its cells, a rank
+  for each 1000. The case's template gives the rest. `run_case.py` prints the
+  spec, saves it as `runs/<case>-controller/spec.yaml`, and runs it, in
+  `runs/prompts/<the mesh's name>`.
 - `platforms/aws-pcluster.yaml`: AWS ParallelCluster with spack-stack, with
   every resource's tasks going through the Globus Compute endpoint
   `chiltepin` on the head node, and the agents running there too. Its
@@ -57,6 +65,21 @@ says where `real-cases` is there:
 python run_case.py platforms/aws-pcluster.yaml cases/conus-12km.yaml --root /scratch1/chiltepin/real-cases
 python check_endpoint.py platforms/aws-pcluster.yaml
 ```
+
+A case of a prompt runs the same way. `--spec-only` stops once the spec and
+the mesh are made, to look at the spec first, and `--prompt` runs another
+prompt with the case's template:
+
+```bash
+python run_case.py platforms/aws-pcluster.yaml cases/boris-prompt.yaml --root /scratch1/chiltepin/real-cases --spec-only
+python run_case.py platforms/aws-pcluster.yaml cases/boris-prompt.yaml --root /scratch1/chiltepin/real-cases
+```
+
+The platform's `prompt_environment` sources `/scratch1/secrets/bedrock.env`,
+which sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION_NAME`, for the mesh and
+input data agents' `service` resources only. Keep it readable by the
+cluster's user only (`chmod 600`). The agents' Python needs chiltepin's
+`llm` extra.
 
 `check_endpoint.py` runs a task on each resource, and an MPI hello world on
 2 nodes and on 1, to check the endpoint before a case.

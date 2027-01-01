@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Hurricane Helene, from a prompt: the experiment agent's spec_from_prompt
+# reads the mesh and the times from it with Claude Sonnet on Bedrock, makes
+# the mesh, and works out the ranks from its cells. The template gives what
+# the prompt leaves out. Relative paths are from this file's directory, so the
+# experiment is in real-cases/runs/prompts/<the mesh's name>.
+#
+# For the AWS cluster's nodes, as cases/conus-12km.yaml: the forecast and the
+# conditions on nodes of 96 cores, the mpi resource's 2 at most, and MPASSIT's
+# and UPP's runs on nodes of 16. A rank for each 1000 cells puts a mesh of up
+# to 192,000 cells on 2 nodes; run_case.py stops before the run if the mesh
+# needs more. The platform's prompt_environment gives the model's credentials.
+prompt: >-
+  A 48 hour forecast of Hurricane Helene's landfall in Florida's Big Bend and
+  its track inland over Georgia and the southern Appalachians, on a 12 km mesh
+  over the contiguous US, from 12 UTC on September 26, 2024, with hourly
+  output and 3-hourly boundary conditions
+model: bedrock/us.anthropic.claude-sonnet-5-5
+template:
+  experiments_dir: ../runs/prompts
+  geog_dir: /scratch1/geog
+  input_data:
+    source: GFS
+    grid: 0p25
+    stores: [aws]
+  physics_suite: mesoscale_reference
+  cells_per_rank: 1000
+  cores_per_node: 96
+  mpassit_ranks: 8
+  upp_ranks: 16
+agents:
+  model:
+    build_jobs: 16
+    ranks_per_node: 96
+  mpassit:
+    build_jobs: 16
+    ranks_per_node: 16
+  upp:
+    build_jobs: 16
+    ranks_per_node: 16

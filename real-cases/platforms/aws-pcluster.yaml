@@ -119,3 +119,9 @@ agent_resources:
 # statistics of the GRIB2 files it writes if it is there.
 upp_environment:
   - "module load jasper libpng zlib hdf5 netcdf-c bacio crtm g2 g2tmpl ip w3emc nemsio sigio wrf-io wgrib2"
+# The mesh and input data agents' service resources also run these, for a
+# case of a prompt, which they read with the model on Bedrock: its API key and
+# region, in a file only the cluster's user can read. No other resource gets
+# them.
+prompt_environment:
+  - "source /scratch1/secrets/bedrock.env"
