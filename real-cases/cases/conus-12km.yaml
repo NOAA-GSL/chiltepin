@@ -14,8 +14,11 @@
 # on the same 2 nodes.
 spec:
   experiment: ../runs/conus-12km
-  # The forecast's start. GFS on AWS goes back to 2021.
-  cycle: "2024060112"
+  # The forecast's start: Hurricane Helene, 48 hours through its landfall in
+  # Florida's Big Bend on the night of September 26, 2024, and its track
+  # inland over Georgia and the southern Appalachians. GFS on AWS goes back to
+  # 2021.
+  cycle: "2024092612"
   mesh:
     resolution: 12km
     name: conus-12km
