@@ -1051,12 +1051,34 @@ def test_validate_plot_view_rejects_invalid(view, message):
         _MeshBehavior._validate_plot_view(**{**settings, **view})
 
 
+@pytest.mark.parametrize(
+    ("content", "cells"),
+    [
+        ("167890 500000\n1 2\n", 167890),
+        ("  42  100 011\n", 42),
+        ("", None),
+        ("graph\n", None),
+        ("0 0\n", None),
+        ("-5 3\n", None),
+    ],
+)
+def test_a_mesh_s_cells_are_its_graph_s_first_number(tmp_path, content, cells):
+    graph = tmp_path / "m.graph.info"
+    graph.write_text(content)
+    assert _MeshBehavior._graph_cells(str(graph)) == cells
+
+
+def test_a_mesh_without_a_readable_graph_has_no_cell_count(tmp_path):
+    assert _MeshBehavior._graph_cells(None) is None
+    assert _MeshBehavior._graph_cells(str(tmp_path / "missing.graph.info")) is None
+
+
 async def test_plot_false_is_an_ordinary_request(mesh_download, behavior):
     output, download = mesh_download
     result = await behavior.generate_mesh(
         {"resolution": "480km", "name": "g", "plot": False}, str(output)
     )
-    assert set(result) == {"static", "graph"}
+    assert set(result) == {"static", "graph", "cells"}
     download.assert_called_once()
 
 
@@ -2506,6 +2528,8 @@ async def test_generate_mesh_with_a_plot(monkeypatch, mesh_download, behavior):
         "static": str(mesh_dir / "g.static.nc"),
         "graph": str(mesh_dir / "g.graph.info"),
         "plots": [str(mesh_dir / "g.png")],
+        # From the graph file's first line, as the 480 km mesh has
+        "cells": 2562,
     }
     assert (mesh_dir / "g.png").read_bytes() == b"\x89PNG new image"
     # The mesh's own file is plotted, with the defaults
@@ -2531,7 +2555,7 @@ async def test_plot_comes_after_the_partitions(monkeypatch, mesh_download, behav
     plot.side_effect = lambda *a, **k: (order.append("plot"), plot_run(*a, **k))[1]
     result = await behavior.generate_mesh({**PARTITIONED, "plot": True}, str(output))
     assert order == ["partition", "partition", "plot"]
-    assert set(result) == {"static", "graph", "partitions", "plots"}
+    assert set(result) == {"static", "graph", "partitions", "plots", "cells"}
 
 
 @pytest.mark.parametrize("code", [1, 139])
@@ -2543,7 +2567,7 @@ async def test_failed_plot_does_not_fail_the_request(
     fake_plot_task(behavior, monkeypatch, code=code)
     config = {"resolution": "480km", "name": "g", "plot": True}
     result = await behavior.generate_mesh(config, str(output))
-    assert set(result) == {"static", "graph", "plot_error"}
+    assert set(result) == {"static", "graph", "plot_error", "cells"}
     assert f"Plotting failed (exit {code})" in result["plot_error"]
     # The mesh is kept, and no image
     assert {path.name for path in (output / "g").iterdir()} == {
@@ -3691,6 +3715,7 @@ async def test_generate_mesh_partitions(monkeypatch, mesh_download, behavior):
         "static": str(output / "forecast" / "forecast.static.nc"),
         "graph": str(graph),
         "partitions": {4: f"{graph}.part.4", 8: f"{graph}.part.8"},
+        "cells": 2562,
     }
     assert Path(f"{graph}.part.8").is_file()
 
@@ -3704,6 +3729,7 @@ async def test_generate_mesh_without_partitions_needs_no_metis(
     assert set(await behavior.generate_mesh(config, str(output))) == {
         "static",
         "graph",
+        "cells",
     }
     download.assert_not_called()
 
