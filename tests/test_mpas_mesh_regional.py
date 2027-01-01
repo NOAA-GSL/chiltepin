@@ -49,8 +49,12 @@ def cell_count(graph):
 def assert_valid_mesh(result, mesh_data_dir, name, partitions=()):
     """Check the files of a regional ``generate_mesh`` result."""
     mesh_dir = Path(mesh_data_dir) / name
-    expected_keys = {"grid", "graph"} | ({"partitions"} if partitions else set())
+    expected_keys = {"grid", "graph", "cells"} | (
+        {"partitions"} if partitions else set()
+    )
     assert set(result) == expected_keys
+    # The mesh's cells, as its graph file counts them
+    assert result["cells"] == cell_count(result["graph"])
     assert result["grid"] == str(mesh_dir / f"{name}.grid.nc")
     assert result["graph"] == str(mesh_dir / f"{name}.graph.info")
     # The grid file is NetCDF, either the classic or the HDF5-based format
