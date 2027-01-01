@@ -68,7 +68,7 @@ mpi:
     # Parsl's mpiexec commands, in Open MPI's flags
     - "export PATH=/scratch1/chiltepin/real-cases/bin:$PATH"
 # MPASSIT's and UPP's runs: a job of one small node for each at once, up to
-# the queue's 8 nodes. Each job runs one at a time, so none is set aside.
+# the queue's 10 nodes. Each job runs one at a time, so none is set aside.
 mpi-small:
   endpoint: "e487fec6-d5fe-4c72-a233-b94d67eff53f"
   mpi: True
@@ -77,7 +77,7 @@ mpi-small:
   provider: "slurm"
   cores_per_node: 16
   nodes_per_block: 1
-  max_blocks: 8
+  max_blocks: 10
   exclusive: True
   partition: "compute-small"
   account: ""
