@@ -25,16 +25,33 @@ class Agents:
         slow=(),
         upp=False,
         plots=False,
+        cells=2562,
+        meshed=None,
+        data=None,
     ):
         self.calls = []
+        self.options = {}
+        self.cells = cells
+        self.meshed = meshed
+        self.data = data
         self.events = []
         self.root = tmp_path / "experiment"
         self.fail = fail or {}
         self.downloaded = downloaded
         self.both = both
         self.slow = slow
-        self.mesh_agent = self._agent({"generate_mesh": self.generate_mesh})
-        self.input_data_agent = self._agent({"fetch_input_data": self.fetch_input_data})
+        self.mesh_agent = self._agent(
+            {
+                "generate_mesh": self.generate_mesh,
+                "mesh_config_from_prompt": self.mesh_config_from_prompt,
+            }
+        )
+        self.input_data_agent = self._agent(
+            {
+                "fetch_input_data": self.fetch_input_data,
+                "input_data_request_from_prompt": self.input_data_request_from_prompt,
+            }
+        )
         self.wps_agent = self._agent({"run_ungrib": self.run_ungrib})
         self.model_agent = self._agent(
             {
@@ -55,14 +72,15 @@ class Agents:
         return agent
 
     def _recorded(self, name, action):
-        async def call(*args):
+        async def call(*args, **options):
             self.calls.append((name, args))
+            self.options[name] = options
             self.events.append(f"{name} start")
             await asyncio.sleep(0.2 if name in self.slow else 0.01)
             if name in self.fail:
                 raise self.fail[name]
             self.events.append(f"{name} end")
-            return action(*args)
+            return action(*args, **options)
 
         return call
 
@@ -76,7 +94,25 @@ class Agents:
             else ("grid",)
         )
         made = {kind: str(directory / f"{request['name']}.{kind}.nc") for kind in kinds}
-        return {**made, "graph": str(directory / f"{request['name']}.graph.info")}
+        graph = {"graph": str(directory / f"{request['name']}.graph.info")}
+        cells = {} if self.cells is None else {"cells": self.cells}
+        return {**made, **graph, **cells}
+
+    def mesh_config_from_prompt(self, prompt, model, reasoning_effort=None):
+        return self.meshed or {"mesh_config": dict(REGION)}
+
+    def input_data_request_from_prompt(self, prompt, model, reasoning_effort=None):
+        return self.data or {
+            "request": {
+                "yyyymmddhh": "2024091212",
+                "source": "gfs",
+                "grid": "0p25",
+                "ics_or_lbcs": "both",
+                "forecast_length": 48,
+                "lbc_interval_hours": 3,
+            },
+            "defaults": {"source": "GFS, since the prompt does not say"},
+        }
 
     def fetch_input_data(self, request):
         return {"complete": True}
@@ -576,3 +612,204 @@ async def test_upp_ranks_are_a_positive_integer(tmp_path):
     agents = Agents(tmp_path, upp=True)
     with pytest.raises(ValueError, match="upp_ranks must be a positive integer"):
         await agents.behavior().run_experiment(spec_for(agents, upp_ranks=0))
+
+
+PROMPT = (
+    "A 48 hour forecast on a 12 km mesh over central Europe from 12 UTC on "
+    "September 12, 2024, with hourly output"
+)
+MODEL = "bedrock/us.anthropic.claude-sonnet-5-5"
+
+
+def template_for(tmp_path, **changes):
+    template = {
+        "experiments_dir": str(tmp_path / "experiments"),
+        "geog_dir": "/data/geog",
+        "input_data": {"stores": ["aws"], "grid": "1p00"},
+        **changes,
+    }
+    return {key: value for key, value in template.items() if value is not None}
+
+
+async def test_a_prompt_gives_a_spec_with_its_mesh_made(tmp_path):
+    agents = Agents(tmp_path, upp=True)
+    template = template_for(
+        tmp_path, time_step=60, mpassit_ranks=16, upp_ranks=16, cores_per_node=96
+    )
+    result = await agents.behavior().spec_from_prompt(PROMPT, MODEL, template)
+    experiment = tmp_path / "experiments" / "box"
+    mesh = {**REGION, "plot": True}
+    assert agents.request("mesh_config_from_prompt") == (PROMPT, MODEL)
+    assert agents.request("input_data_request_from_prompt") == (PROMPT, MODEL)
+    assert agents.options["mesh_config_from_prompt"] == {"reasoning_effort": None}
+    assert agents.request("generate_mesh") == (mesh, str(experiment / "meshes"))
+    assert result["spec"] == {
+        "experiment": str(experiment),
+        "cycle": "2024091212",
+        "mesh": mesh,
+        "input_data": {"stores": ["aws"], "grid": "0p25", "source": "gfs"},
+        "geog_dir": "/data/geog",
+        "length_hours": 48,
+        "lbc_interval_hours": 3,
+        "history_interval_hours": 1,
+        "diagnostics_interval_hours": 1,
+        "time_step": 60,
+        "mpassit_ranks": 16,
+        "upp_ranks": 16,
+        "forecast_ranks": 4,
+        "ics_ranks": 4,
+        "lbcs_ranks": 4,
+    }
+    assert result["cells"] == 2562
+    assert result["mesh"]["cells"] == 2562
+    assert result["input_data_defaults"] == {
+        "source": "GFS, since the prompt does not say"
+    }
+    assert result["defaults"]["time_step"] == "the template's"
+    assert "rounded up to nodes of 96 cores" in result["defaults"]["forecast_ranks"]
+    assert not {"corrected", "fallback", "merged"} & set(result)
+
+
+async def test_the_prompt_is_read_for_mesh_and_times_at_once(tmp_path):
+    agents = Agents(
+        tmp_path, slow=("mesh_config_from_prompt", "input_data_request_from_prompt")
+    )
+    await agents.behavior().spec_from_prompt(PROMPT, MODEL, template_for(tmp_path))
+    assert agents.events[:2] == [
+        "mesh_config_from_prompt start",
+        "input_data_request_from_prompt start",
+    ]
+    assert agents.events.index("generate_mesh start") > agents.events.index(
+        "input_data_request_from_prompt end"
+    )
+
+
+async def test_the_reasoning_effort_goes_to_both_readers(tmp_path):
+    agents = Agents(tmp_path)
+    await agents.behavior().spec_from_prompt(
+        PROMPT, MODEL, template_for(tmp_path), reasoning_effort="low"
+    )
+    for name in ("mesh_config_from_prompt", "input_data_request_from_prompt"):
+        assert agents.options[name] == {"reasoning_effort": "low"}
+
+
+async def test_the_ranks_are_for_the_made_mesh_s_cells(tmp_path):
+    agents = Agents(tmp_path, cells=100_000)
+    template = template_for(tmp_path, cores_per_node=96, cells_per_rank=500)
+    result = await agents.behavior().spec_from_prompt(PROMPT, MODEL, template)
+    spec = result["spec"]
+    assert (spec["forecast_ranks"], spec["ics_ranks"], spec["lbcs_ranks"]) == (
+        288,
+        96,
+        96,
+    )
+
+
+async def test_upp_ranks_are_left_out_without_a_upp_agent(tmp_path):
+    agents = Agents(tmp_path)
+    template = template_for(tmp_path, upp_ranks=16)
+    result = await agents.behavior().spec_from_prompt(PROMPT, MODEL, template)
+    assert "upp_ranks" not in result["spec"]
+
+
+async def test_what_the_readers_corrected_or_merged_is_returned(tmp_path):
+    data = {
+        "request": {"yyyymmddhh": "2024092612", "forecast_length": 24},
+        "defaults": {},
+        "corrected": "the cycle was not a date",
+    }
+    meshed = {
+        "mesh_config": dict(REGION),
+        "fallback": "the smaller mesh",
+        "merged": ["two boxes"],
+    }
+    agents = Agents(tmp_path, meshed=meshed, data=data)
+    result = await agents.behavior().spec_from_prompt(
+        PROMPT, MODEL, template_for(tmp_path)
+    )
+    assert result["corrected"] == "the cycle was not a date"
+    assert result["fallback"] == "the smaller mesh"
+    assert result["merged"] == ["two boxes"]
+    assert result["input_data_defaults"] == {}
+
+
+async def test_a_mesh_without_a_cell_count_is_refused(tmp_path):
+    agents = Agents(tmp_path, cells=None)
+    with pytest.raises(RuntimeError, match="its cells are not known"):
+        await agents.behavior().spec_from_prompt(PROMPT, MODEL, template_for(tmp_path))
+
+
+@pytest.mark.parametrize("name", [None, "", "  ", 3])
+async def test_a_mesh_from_the_prompt_needs_a_name(tmp_path, name):
+    config = {key: value for key, value in REGION.items() if key != "name"}
+    if name is not None:
+        config["name"] = name
+    agents = Agents(tmp_path, meshed={"mesh_config": config})
+    with pytest.raises(ValueError, match="has no name"):
+        await agents.behavior().spec_from_prompt(PROMPT, MODEL, template_for(tmp_path))
+    assert "generate_mesh" not in [called for called, _ in agents.calls]
+
+
+@pytest.mark.parametrize(
+    "prompt, model, message",
+    [
+        ("", MODEL, "prompt must be a non-empty string"),
+        (None, MODEL, "prompt must be a non-empty string"),
+        (PROMPT, "  ", "model must be a non-empty string"),
+        (PROMPT, 3, "model must be a non-empty string"),
+    ],
+)
+async def test_an_invalid_prompt_or_model_is_refused(tmp_path, prompt, model, message):
+    agents = Agents(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        await agents.behavior().spec_from_prompt(prompt, model, template_for(tmp_path))
+    assert agents.calls == []
+
+
+async def test_an_invalid_template_is_refused_before_the_prompt_is_read(tmp_path):
+    agents = Agents(tmp_path)
+    with pytest.raises(ValueError, match="The template needs geog_dir"):
+        await agents.behavior().spec_from_prompt(
+            PROMPT, MODEL, template_for(tmp_path, geog_dir="")
+        )
+    assert agents.calls == []
+
+
+@pytest.mark.parametrize(
+    "request_, template, message",
+    [
+        (
+            {"first_cycle": "2024091200", "last_cycle": "2024091300"},
+            {},
+            "runs of several cycles",
+        ),
+        (
+            {"yyyymmddhh": "2024091212", "forecast_length": 48},
+            {"lbc_interval_hours": 5},
+            r"length_hours \(48\) must be a whole number of\s+lbc_interval_hours",
+        ),
+        (
+            {"yyyymmddhh": "2024091212", "forecast_length": 48},
+            {"physics_suite": "nonsense"},
+            "nonsense",
+        ),
+    ],
+)
+async def test_a_spec_that_would_be_invalid_is_refused_before_the_mesh(
+    tmp_path, request_, template, message
+):
+    agents = Agents(tmp_path, data={"request": request_})
+    with pytest.raises(ValueError, match=message):
+        await agents.behavior().spec_from_prompt(
+            PROMPT, MODEL, template_for(tmp_path, **template)
+        )
+    assert "generate_mesh" not in [called for called, _ in agents.calls]
+
+
+async def test_a_reader_s_failure_is_raised(tmp_path):
+    agents = Agents(
+        tmp_path, fail={"input_data_request_from_prompt": RuntimeError("no model")}
+    )
+    with pytest.raises(RuntimeError, match="no model"):
+        await agents.behavior().spec_from_prompt(PROMPT, MODEL, template_for(tmp_path))
+    assert "generate_mesh" not in [called for called, _ in agents.calls]

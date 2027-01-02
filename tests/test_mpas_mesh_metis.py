@@ -24,7 +24,8 @@ METIS_VERSION = "5.2.1"
 
 def assert_valid_partitions(result, ranks):
     """Check partition files for a 480km mesh from a ``generate_mesh`` result."""
-    assert set(result) == {"static", "graph", "partitions"}
+    assert set(result) == {"static", "graph", "partitions", "cells"}
+    assert result["cells"] == CELLS_480KM
     assert set(result["partitions"]) == set(ranks)
     for rank, path in result["partitions"].items():
         assert path == f"{result['graph']}.part.{rank}"

@@ -286,8 +286,11 @@ builds stood in, except the last:
   sets the variable on the latest Python only.
 * ``test_dataflow.py``, ``test_manifest.py`` and
   ``test_mpas_experiment_agent.py`` - Running steps as data flow, the JSON
-  record of their events, and the MPAS experiment agent's ``run_experiment``,
-  with the step agents' handles stood in.
+  record of their events, and the MPAS experiment agent's ``run_experiment``
+  and ``spec_from_prompt``, with the step agents' handles stood in.
+* ``test_mpas_experiment_prompt.py`` - Making an experiment's spec from what
+  the agents read from a prompt, and a template: the output interval of the
+  prompt's words, and the ranks of a mesh's cells.
 * ``test_mpas_experiment.py`` - A real 6 hour regional experiment, run by an
   experiment agent through launched mesh, input data, WPS, model, MPASSIT, UPP
   and plot agents, which runs only with ``--config`` and ``CHILTEPIN_TEST_GEOG``, as
