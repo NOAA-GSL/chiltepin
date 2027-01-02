@@ -322,6 +322,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `client` argument. They use the shared login
 
 ### Fixed
+- **Tasks Sent at Once to a New Endpoint Configuration**: Globus Compute answers tasks with
+  HTTP 409, `RESOURCE_CONFLICT`, when they come for a user endpoint it is still starting,
+  such as two agents' first tasks at once on resources of the same new configuration. The
+  executor then sent no more tasks. Tasks that get a 409 are sent again, after 1, 2, 4, 8,
+  16 and 32 seconds, which Globus Compute asks for, since it took none of them. A conflict
+  that lasts past them is raised, as before
+- **Errors That Cannot Be Sent**: An agent action's error that cannot be unpickled, such as
+  a Globus SDK `GlobusAPIError`, which needs the HTTP response it was made from, reaches
+  the caller as a `RuntimeError` with its type and message. The caller could not read it,
+  so it got Academy's unpickling error, or, through another agent, waited for ever. The
+  agent logs the error with its traceback. An error a `@python_task` raises on a worker
+  that cannot be unpickled still does not reach the agent, since Parsl cannot read it
 - **Metis on RHEL**: The MPAS mesh agent builds Metis on systems such as RHEL, where GKlib
   installs its library in `lib64`, which Metis did not link from, so the build failed
   with `cannot find -lGKlib`. GKlib's library is linked into `lib` too
