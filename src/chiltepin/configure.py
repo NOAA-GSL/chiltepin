@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import functools
+import logging
+import time
 from pathlib import Path
 from typing import Any
 
 import yaml
 from globus_compute_sdk import Client, Executor
+from globus_sdk import GlobusAPIError
 from parsl.config import Config
 from parsl.executors import GlobusComputeExecutor, HighThroughputExecutor, MPIExecutor
 from parsl.executors.base import ParslExecutor
@@ -16,6 +20,58 @@ from parsl.launchers import (
 )
 from parsl.providers import LocalProvider, PBSProProvider, SlurmProvider
 from parsl.providers.base import ExecutionProvider
+
+logger = logging.getLogger(__name__)
+
+# The seconds to wait before each try again of tasks Globus Compute answers
+# with 409, which it does when tasks come for a user endpoint it is still
+# starting, such as two at once of a configuration new to the endpoint
+CONFLICT_WAITS = (1, 2, 4, 8, 16, 32)
+
+
+def _retry_conflicts(client: Client) -> Client:
+    """Make a Globus Compute client send tasks again if they conflict.
+
+    Globus Compute answers tasks with HTTP 409, ``RESOURCE_CONFLICT``, when
+    they come for a user endpoint it is still starting, and asks to try again.
+    It takes none of them, so sending them again does not run them twice. A
+    Globus Compute executor whose tasks fail to be sent sends no more, so they
+    are sent again after each of the ``CONFLICT_WAITS``, in the executor's
+    thread that sends them, and the last conflict is raised. A client given to
+    the executor is changed too, so each of its executors retries.
+
+    Parameters
+    ----------
+    client : Client
+        The client, whose ``batch_run`` is replaced, once
+
+    Returns
+    -------
+    Client
+        The client
+    """
+    batch_run = client.batch_run
+    if getattr(batch_run, "_chiltepin_retries", False) is True:
+        return client
+
+    @functools.wraps(batch_run)
+    def retried(*args: Any, **kwargs: Any) -> Any:
+        for wait in CONFLICT_WAITS:
+            try:
+                return batch_run(*args, **kwargs)
+            except GlobusAPIError as e:
+                if e.http_status != 409 or e.code != "RESOURCE_CONFLICT":
+                    raise
+                logger.warning(
+                    f"Globus Compute answered 409, {e.message}; sending the "
+                    f"tasks again in {wait} s"
+                )
+                time.sleep(wait)
+        return batch_run(*args, **kwargs)
+
+    retried._chiltepin_retries = True  # type: ignore[attr-defined]
+    client.batch_run = retried  # type: ignore[method-assign]
+    return client
 
 
 def parse_file(filename: str) -> dict[str, Any]:
@@ -300,6 +356,8 @@ def create_globus_compute_executor(
             },
         ),
     )
+    # The executor's client, its own if it made one
+    _retry_conflicts(e.executor.client)
     return e
 
 
