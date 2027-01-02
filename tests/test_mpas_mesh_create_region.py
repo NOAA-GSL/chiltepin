@@ -73,10 +73,12 @@ def cell_count(graph):
 def assert_valid_mesh(result, mesh_data_dir, name, shape, partitions=()):
     """Check the files of a create_region ``generate_mesh`` result."""
     mesh_dir = Path(mesh_data_dir) / name
-    expected_keys = {"static", "graph", "source"} | (
+    expected_keys = {"static", "graph", "source", "cells"} | (
         {"partitions"} if partitions else set()
     )
     assert set(result) == expected_keys
+    # The cut's cells, as its graph file counts them
+    assert result["cells"] == int(Path(result["graph"]).read_text().split()[0])
     # The downloaded global mesh it was cut from
     assert result["source"] == {
         "static": str(Path(mesh_data_dir) / "x1.2562.static.nc"),
