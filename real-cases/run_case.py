@@ -194,13 +194,20 @@ def fits(spec: dict[str, Any], mpi: dict[str, Any]) -> str | None:
 
 
 def summarize(result: dict[str, Any]) -> None:
-    """Print each step's state and time, and where the maps are."""
+    """Print each step's state and time, and where the maps are.
+
+    ``run_experiment``'s result has no step's result, so the maps are counted
+    only from a manifest read here, with each step's result.
+    """
     for name, step in result["steps"].items():
+        reused = " reused" if step.get("reused") else ""
         print(
             f"{name:12s} {step['state']:9s} {step.get('started', '')} "
-            f"{step.get('finished', '')}"
+            f"{step.get('finished', '')}{reused}"
         )
     plots = result["steps"].get("plots", {}).get("result")
+    if not plots and result["steps"].get("plots", {}).get("state") == "done":
+        print(f"\nMaps in {Path(result['manifest']).parent / 'plots'}")
     if plots:
         images = sum(len(output["images"]) for output in plots["outputs"])
         print(f"\n{images} maps of {len(plots['outputs'])} times in {plots['run_dir']}")
