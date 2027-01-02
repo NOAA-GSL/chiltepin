@@ -47,6 +47,10 @@ _COUNT_KEYS = (
 # The forecast's cells a rank, by default, a count MPAS runs well at, which
 # leaves each rank enough work on a regional mesh
 DEFAULT_CELLS_PER_RANK = 800
+# The fewest cells a rank of a forecast on whole nodes has, so a coarse mesh
+# does not get more ranks than it has work for
+MIN_CELLS_PER_RANK = 100
+
 # The keys of the input data agent's request that go in the spec's input_data
 INPUT_DATA_KEYS = ("source", "grid", "time_offset_hours")
 # The output interval, in the prompt's words: "hourly output", "3-hourly
@@ -144,9 +148,14 @@ def ranks_for(
 ) -> dict[str, int]:
     """Return the MPI ranks of a mesh's forecast and conditions.
 
-    The forecast gets a rank for each ``cells_per_rank`` cells, rounded up,
-    and, on more than a node, up to whole nodes. The initial and boundary
-    conditions get as many, up to a node.
+    The forecast gets a rank for each ``cells_per_rank`` cells, rounded up.
+    With a node's cores, that is rounded up to whole nodes, at least one,
+    since a node's cores it leaves out are not used by anything else, but to
+    no more than a rank for each ``MIN_CELLS_PER_RANK`` cells, so a coarse
+    mesh is not spread too thin. That limit, above a node, is rounded down to
+    whole nodes, and below one is the forecast's ranks. Without a node's
+    cores, the forecast gets the ranks ``cells_per_rank`` gives. The initial
+    and boundary conditions get as many, up to a node.
 
     Parameters
     ----------
@@ -166,8 +175,11 @@ def ranks_for(
     forecast = max(1, math.ceil(cells / cells_per_rank))
     conditions = forecast
     if cores_per_node is not None:
-        if forecast > cores_per_node:
-            forecast = math.ceil(forecast / cores_per_node) * cores_per_node
+        nodes = math.ceil(forecast / cores_per_node)
+        most = max(1, cells // MIN_CELLS_PER_RANK)
+        if most >= cores_per_node:
+            most = most // cores_per_node * cores_per_node
+        forecast = min(nodes * cores_per_node, most)
         conditions = min(forecast, cores_per_node)
     return {
         "forecast_ranks": forecast,
@@ -272,7 +284,12 @@ def spec_of(
     per_rank = template.get("cells_per_rank", DEFAULT_CELLS_PER_RANK)
     per_node = template.get("cores_per_node")
     spec.update(ranks_for(cells, per_rank, per_node))
-    nodes = f", rounded up to nodes of {per_node} cores" if per_node else ""
+    nodes = (
+        f", rounded up to whole nodes of {per_node} cores, at most one rank for "
+        f"each {MIN_CELLS_PER_RANK} cells"
+        if per_node
+        else ""
+    )
     defaults["forecast_ranks"] = (
         f"for the mesh's {cells} cells, {per_rank} a rank{nodes}"
     )
