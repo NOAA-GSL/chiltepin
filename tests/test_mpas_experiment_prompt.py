@@ -89,8 +89,16 @@ def test_the_output_interval_is_read_from_the_prompt_s_words(text, hours):
     [
         # 12 km over CONUS: 2 nodes of 96 for the forecast, 1 for the conditions
         (167000, 870, 96, (192, 96, 96)),
-        # 60 km over CONUS: less than a node
-        (6700, 870, 96, (8, 8, 8)),
+        # 60 km over CONUS: a node, but at most a rank for each 100 cells
+        (6700, 870, 96, (67, 67, 67)),
+        # Storm Boris at 12 km: less than a node is a whole node
+        (55034, 1000, 96, (96, 96, 96)),
+        # Fewer than 100 cells still has a rank
+        (50, 800, 96, (1, 1, 1)),
+        # More cells a rank than the mesh has: a rank for each 100 cells
+        (500, 1000, 96, (5, 5, 5)),
+        # 5 nodes asked for, a rank for each 100 cells at most, in whole nodes
+        (20000, 50, 96, (192, 96, 96)),
         # More than a node, not a whole number of them, is rounded up
         (100000, 1000, 96, (192, 96, 96)),
         # Exactly a node
@@ -168,7 +176,8 @@ def test_a_spec_from_the_prompt_and_the_template():
         "lbcs_ranks",
     }
     assert defaults["forecast_ranks"] == (
-        "for the mesh's 167000 cells, 870 a rank, rounded up to nodes of 96 cores"
+        "for the mesh's 167000 cells, 870 a rank, rounded up to whole nodes of 96 "
+        "cores, at most one rank for each 100 cells"
     )
     assert defaults["ics_ranks"] == "the forecast's, up to a node of 96 cores"
 

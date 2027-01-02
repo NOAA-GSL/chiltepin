@@ -96,6 +96,44 @@ def _logger(path: Path) -> logging.Logger:
     return log
 
 
+# The keys of a step's record that a run's result keeps, without its
+# arguments and result, which can be large, such as the paths of every map
+_SUMMARY_KEYS = ("state", "needs", "started", "finished", "error")
+
+
+def _summary(content: dict[str, Any]) -> dict[str, Any]:
+    """Return a run's manifest without each step's arguments and result.
+
+    The result of ``run_experiment()`` goes to its caller through the
+    exchange, which refuses a message larger than about half a megabyte, as
+    the manifest of a long run with many maps is. The manifest keeps them.
+
+    Parameters
+    ----------
+    content : dict
+        The manifest's content
+
+    Returns
+    -------
+    dict
+        The run's ``state``, when it ``started`` and ``finished``, and each
+        step's ``state``, ``needs``, ``started``, ``finished`` and ``error``,
+        those it has, and ``reused``, if its result says whether it was
+    """
+    steps = {}
+    for name, step in content["steps"].items():
+        steps[name] = {key: step[key] for key in _SUMMARY_KEYS if key in step}
+        result = step.get("result")
+        # Whether the step was reused, which the input data agent's count of
+        # reused files is not
+        if isinstance(result, dict) and isinstance(result.get("reused"), bool):
+            steps[name]["reused"] = result["reused"]
+    summary = {
+        key: content[key] for key in ("state", "started", "finished") if key in content
+    }
+    return {**summary, "steps": steps}
+
+
 def _close(log: logging.Logger) -> None:
     """Close a run's logger, and remove it from the loggers logging keeps.
 
@@ -510,11 +548,13 @@ class _ExperimentBehavior:
         Returns
         -------
         dict
-            The experiment's manifest: the ``spec``, its ``state``, when it
-            ``started`` and ``finished``, and its ``steps``, each with its
-            ``state``, the steps it ``needs``, its ``arguments``, ``result`` and
-            times. The result also has ``manifest`` and ``log``, the paths of
-            ``experiment.json`` and ``experiment.log``.
+            The experiment's ``state``, when it ``started`` and ``finished``,
+            and its ``steps``, each with its ``state``, the steps it
+            ``needs``, its times, its ``error``, if it failed or was skipped,
+            and ``reused``, whether its agent reused what it had done, if its
+            result says. ``manifest`` and ``log`` are the paths of
+            ``experiment.json``, which also has the spec and each step's
+            arguments and result, and ``experiment.log``.
 
         Raises
         ------
@@ -569,8 +609,9 @@ class _ExperimentBehavior:
         The mesh is made, and plotted, in the experiment's ``meshes``
         directory, as ``run_experiment`` makes it, so its cells are known: the
         forecast gets a rank for each ``cells_per_rank`` of them, on whole nodes
-        of ``cores_per_node`` cores if it takes more than one, and the initial
-        and boundary conditions as many, up to a node. ``run_experiment`` of
+        of ``cores_per_node`` cores, at least one, but at most a rank for each
+        100 cells, and the initial and boundary conditions as many, up to a
+        node. ``run_experiment`` of
         the spec then reuses the mesh, and partitions it for the ranks. A mesh
         the spec is changed to is made then, with ranks worked out for this
         one.
@@ -603,7 +644,7 @@ class _ExperimentBehavior:
             * ``cells_per_rank``: optionally, the forecast's cells a rank, by
               default 800
             * ``cores_per_node``: optionally, the cores of a node of the model
-              agent's ``mpi`` resource, which the ranks are rounded to
+              agent's ``mpi`` resource, whose whole nodes the forecast fills
         reasoning_effort : str, optional
             How much the model reasons before answering, as for the agents'
             prompt actions
@@ -741,8 +782,7 @@ class _ExperimentBehavior:
         Returns
         -------
         dict
-            The manifest, with the paths of the manifest and log, as
-            ``run_experiment()`` returns it
+            The run's result, as ``run_experiment()`` returns it
 
         Raises
         ------
@@ -916,7 +956,7 @@ class _ExperimentBehavior:
         finally:
             _close(log)
         return {
-            **content,
+            **_summary(content),
             "manifest": str(manifest.path),
             "log": str(cycle_dir / LOG),
         }

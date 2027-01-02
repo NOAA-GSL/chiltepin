@@ -259,7 +259,19 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     assert result["manifest"] == str(manifest)
     assert result["log"] == str(cycle / "experiment.log")
     content = json.loads(manifest.read_text())
-    assert {**content, "manifest": result["manifest"], "log": result["log"]} == result
+    # The result is the manifest without the spec and the steps' arguments and
+    # results, which can be too large for the exchange
+    assert set(result) == {"state", "started", "finished", "steps", "manifest", "log"}
+    for key in ("state", "started", "finished"):
+        assert result[key] == content[key]
+    assert result["steps"] == {
+        name: {
+            key: value
+            for key, value in step.items()
+            if key not in ("arguments", "result")
+        }
+        for name, step in content["steps"].items()
+    }
     assert content["state"] == "done"
     assert content["spec"] == spec_for(agents)
     needs = {name: step["needs"] for name, step in content["steps"].items()}
@@ -282,6 +294,37 @@ async def test_a_regional_experiment_runs_every_step(tmp_path):
     assert any(line.endswith("INFO forecast waiting for ics, lbcs") for line in lines)
     assert any(" INFO forecast started: " in line for line in lines)
     assert lines[-2].endswith("INFO mpassit done")
+
+
+async def test_the_result_says_which_steps_were_reused(tmp_path, monkeypatch):
+    def forecast(self, request):
+        return {"run_dir": request["run_dir"], "history": [], "reused": True}
+
+    monkeypatch.setattr(Agents, "forecast", forecast)
+    agents = Agents(tmp_path)
+    result = await agents.behavior().run_experiment(spec_for(agents))
+    assert result["steps"]["forecast"]["reused"] is True
+    assert "reused" not in result["steps"]["mpassit"]
+
+
+async def test_a_count_of_reused_files_is_not_whether_a_step_was_reused(
+    tmp_path, monkeypatch
+):
+    def fetch_input_data(self, request):
+        return {"complete": True, "reused": 3}
+
+    monkeypatch.setattr(Agents, "fetch_input_data", fetch_input_data)
+    agents = Agents(tmp_path)
+    result = await agents.behavior().run_experiment(spec_for(agents))
+    assert "reused" not in result["steps"]["input_data"]
+
+
+async def test_a_failed_step_s_error_is_in_the_result_s_manifest(tmp_path):
+    agents = Agents(tmp_path, fail={"forecast": RuntimeError("unstable")})
+    with pytest.raises(RuntimeError, match="The forecast step failed"):
+        await agents.behavior().run_experiment(spec_for(agents))
+    manifest = json.loads((agents.root / "2024060112" / "experiment.json").read_text())
+    assert manifest["steps"]["forecast"]["error"] == "RuntimeError: unstable"
 
 
 async def test_a_global_experiment_has_no_boundary_conditions(tmp_path):
@@ -656,9 +699,10 @@ async def test_a_prompt_gives_a_spec_with_its_mesh_made(tmp_path):
         "time_step": 60,
         "mpassit_ranks": 16,
         "upp_ranks": 16,
-        "forecast_ranks": 4,
-        "ics_ranks": 4,
-        "lbcs_ranks": 4,
+        # A whole node of 96 cores, at most a rank for each 100 of 2562 cells
+        "forecast_ranks": 25,
+        "ics_ranks": 25,
+        "lbcs_ranks": 25,
     }
     assert result["cells"] == 2562
     assert result["mesh"]["cells"] == 2562
@@ -666,7 +710,7 @@ async def test_a_prompt_gives_a_spec_with_its_mesh_made(tmp_path):
         "source": "GFS, since the prompt does not say"
     }
     assert result["defaults"]["time_step"] == "the template's"
-    assert "rounded up to nodes of 96 cores" in result["defaults"]["forecast_ranks"]
+    assert "whole nodes of 96 cores" in result["defaults"]["forecast_ranks"]
     assert not {"corrected", "fallback", "merged"} & set(result)
 
 

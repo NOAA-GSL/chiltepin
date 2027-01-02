@@ -163,8 +163,13 @@ Each experiment of a cycle writes two records of its steps:
    ``state``, the steps it ``needs``, its ``arguments``, its ``result`` or
    ``error``, and when it started and finished. It is written at each event,
    and is of the latest run.
-   ``run_experiment`` returns it, with the paths of both files as
-   ``manifest`` and ``log``.
+   ``run_experiment`` returns it without the spec and the steps' arguments
+   and results, which can be too large to send through the exchange, such as
+   the paths of every map of a long run. It has the experiment's ``state``,
+   when it started and finished, and each step's ``state``, ``needs``, times
+   and ``error``, and ``reused``, whether the step's agent reused what it had
+   done, if its result says whether. It also has the paths of both files, as
+   ``manifest`` and ``log``, to read the rest from.
 
 An invalid spec raises ``ValueError`` before any step. Each step's agent checks
 its own request. When a step fails, the steps that need it are skipped, and
@@ -201,9 +206,13 @@ experiment runs one.
 
 The mesh is then made, and plotted, in the experiment's ``meshes`` directory,
 as ``run_experiment`` would make it, so its number of cells is known. The
-forecast gets a rank for each ``cells_per_rank`` cells, rounded up, and, if
-that is more than a node of ``cores_per_node`` cores, whole nodes. The initial
-and boundary conditions get as many ranks, up to a node. ``run_experiment`` of
+forecast gets a rank for each ``cells_per_rank`` cells, rounded up. With
+``cores_per_node``, that is rounded up to whole nodes, at least one, since the
+cores of a node it leaves out go unused, but to no more than a rank for each
+100 cells, so a coarse mesh is not spread too thin: that limit is whole nodes
+above a node, and the ranks of a mesh too coarse for one. Without
+``cores_per_node``, the forecast gets the ranks ``cells_per_rank`` gives. The
+initial and boundary conditions get as many ranks, up to a node. ``run_experiment`` of
 the spec reuses the mesh and partitions it for the ranks.
 
 The ``template`` gives what the prompt leaves out:
@@ -228,8 +237,8 @@ The ``template`` gives what the prompt leaves out:
 ``cells_per_rank``
    Optionally, the forecast's cells for each rank, by default 800.
 ``cores_per_node``
-   Optionally, the cores of a node of the model agent's ``mpi`` resource. By
-   default the ranks are not rounded to nodes.
+   Optionally, the cores of a node of the model agent's ``mpi`` resource,
+   which the forecast fills. By default the ranks are not rounded to nodes.
 
 It returns a dictionary with:
 
@@ -282,6 +291,7 @@ manager, from a platform configuration that has ``service``, ``compute`` and
 .. code-block:: python
 
    import asyncio
+   import json
 
    import chiltepin.configure
    from chiltepin import AgentRuntime, Workflow
@@ -361,10 +371,12 @@ manager, from a platform configuration that has ``service``, ``compute`` and
                        "forecast_ranks": 64,
                    }
                )
-               print(result["steps"]["forecast"]["result"]["history"])
-               print(result["steps"]["mpassit"]["result"]["outputs"])
-               print(result["steps"]["upp"]["result"]["outputs"])
-               print(result["steps"]["plots"]["result"]["outputs"])
+               print(result["state"], result["log"])
+               # The manifest has each step's result
+               with open(result["manifest"]) as f:
+                   steps = json.load(f)["steps"]
+               print(steps["forecast"]["result"]["history"])
+               print(steps["plots"]["result"]["outputs"])
 
 
    asyncio.run(main())
