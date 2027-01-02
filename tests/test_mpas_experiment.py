@@ -73,15 +73,19 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "upp_ranks": 2,
     }
     async with launch_mpas_experiment("experiment") as agents:
+        # The manifest has each step's result, which the result leaves out,
+        # and is of the latest run, so it is read after each
         first = await agents["experiment"].run_experiment(spec)
+        first_steps = json.loads(Path(first["manifest"]).read_text())["steps"]
         again = await agents["experiment"].run_experiment(spec)
+        again_steps = json.loads(Path(again["manifest"]).read_text())["steps"]
         # A time step that is not stable on the 50 km mesh is refused by the
         # forecast step, once the steps before it are reused
         with pytest.raises(
             RuntimeError, match="The forecast step failed: .*not stable"
         ):
             await agents["experiment"].run_experiment({**spec, "time_step": 600})
-        steps = first["steps"]
+        steps = first_steps
         ics = steps["ics"]["result"]
         model = agents["model"]
         # Too few first-guess levels fail in init_atmosphere, with its error
@@ -150,8 +154,10 @@ async def test_real_regional_experiment(mesh_test_directory, launch_mpas_experim
         "plots",
     ):
         assert steps[name]["result"]["reused"] is False, name
-        assert again["steps"][name]["result"]["reused"] is True, name
-    assert again["steps"]["input_data"]["result"]["downloaded"] == 0
+        assert again_steps[name]["result"]["reused"] is True, name
+        # The result says so too
+        assert again["steps"][name]["reused"] is True, name
+    assert again_steps["input_data"]["result"]["downloaded"] == 0
     # The mesh, its static fields and their run, in the mesh's directory
     assert steps["mesh"]["result"]["grid"] == str(mesh_dir / "colorado.grid.nc")
     # Partitions for every step's ranks, made with the mesh

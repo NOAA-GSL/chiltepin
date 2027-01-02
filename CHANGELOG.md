@@ -182,15 +182,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `<cycle>/experiment.log` logs each step's events as they happen, and
     `<cycle>/experiment.json` records the spec and each step's state, the steps it needs, its
     arguments, and its result or error, for tools to read. A failed run's error gives both
-    paths
+    paths. `run_experiment` returns the state and each step's state, needs, times, error
+    and whether it was reused, with both paths, so a long run's result, without every
+    map's path, is small enough for the exchange
   - `spec_from_prompt` makes an experiment's spec from a prompt, such as "a 48 hour forecast
     on a 12 km mesh over central Europe from 12 UTC on September 12, 2024, with hourly
     output", and a template of what the prompt leaves out. The mesh agent reads the prompt
     for the mesh and the input data agent for the cycle, the length and the boundary
     conditions' interval, at once, with an LLM; the output interval is read from the
     prompt's words. The mesh is made first, so the forecast's ranks are worked out from its
-    cells, by default a rank for each 800, on whole nodes. The spec is checked before the
-    mesh is made, and returned for `run_experiment`, which reuses the mesh
+    cells, by default a rank for each 800, filling whole nodes, at least one, but with no
+    fewer than 100 cells a rank. The spec is checked before the mesh is made, and returned
+    for `run_experiment`, which reuses the mesh
 - **MPASSIT Agent**: New built-in agent, `chiltepin.agents.mpas.MPASSITAgent`, that builds
   MPASSIT and interpolates an MPAS forecast to a regular grid with it, in WRF's form, for UPP
   - `install_mpassit` downloads MPASSIT on the `service` resource and builds it on the
